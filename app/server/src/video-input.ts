@@ -10,25 +10,25 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** Datei (relativ zu data/) zu einem Video-Feld: Hash = hochgeladenes Video, UUID = Video eines Galerie-Eintrags. */
 export function videoInputPath(value: unknown, galleryVideo: (id: string) => string | null, exists: (rel: string) => boolean): string {
-  if (typeof value !== 'string') throw new Error('Video erwartet');
+  if (typeof value !== 'string') throw new Error('Video expected');
   if (HASH.test(value)) {
     const rel = EXTS.map((e) => `inputs/${value}${e}`).find(exists);
-    if (!rel) throw new Error('Hochgeladenes Video nicht gefunden – bitte neu hochladen');
+    if (!rel) throw new Error('Uploaded video not found – please upload it again');
     return rel;
   }
   if (UUID.test(value)) {
     const rel = galleryVideo(value);
-    if (!rel || !exists(rel)) throw new Error('Dieser Galerie-Eintrag hat kein fertiges Video');
+    if (!rel || !exists(rel)) throw new Error('This gallery item has no finished video');
     return rel;
   }
-  throw new Error('Video: Galerie-ID oder hochgeladenes Video erwartet');
+  throw new Error('Video: gallery ID or uploaded video expected');
 }
 
 /** Upload ablegen, gleicher Inhalt = gleiche ID; created sagt, ob die Datei erst jetzt entstand (nur dann darf der Aufrufer sie wieder löschen). */
 // grenze: Videos bleiben beim Löschen von Einträgen liegen (Parameter werden nicht abgeglichen), aufräumen wenn inputs/ wächst
 export function saveVideoInput(dataDir: string, data: Buffer, contentType: string): { inputId: string; rel: string; created: boolean } {
   const ext = VIDEO_TYPES[contentType.split(';')[0]?.trim().toLowerCase() ?? ''];
-  if (!ext) throw new Error('Video als MP4, WebM oder MOV erwartet');
+  if (!ext) throw new Error('Video expected as MP4, WebM or MOV');
   const inputId = contentHash(data);
   const rel = `inputs/${inputId}${ext}`;
   if (existsSync(join(dataDir, rel))) return { inputId, rel, created: false };

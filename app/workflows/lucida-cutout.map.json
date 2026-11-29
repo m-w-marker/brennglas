@@ -1,0 +1,27 @@
+{
+  "name": "lucida-cutout",
+  "label": {
+    "de": "Freistellen",
+    "en": "Remove background"
+  },
+  "submit": {
+    "de": "Freistellen",
+    "en": "Remove background"
+  },
+  "inputs": {
+    "image": {
+      "node": "IN_IMAGE",
+      "field": "image",
+      "type": "image",
+      "label": {
+        "de": "Bild",
+        "en": "Image"
+      }
+    }
+  },
+  "outputs": {
+    "image": {
+      "node": "OUT_IMAGE"
+    }
+  }
+}

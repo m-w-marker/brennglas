@@ -52,6 +52,7 @@ interface Callbacks {
   onRemix(g: Generation): void;
   /** Fehlt, wenn kein Upscale-Workflow geladen ist. */
   onUpscale?: (g: Generation) => void;
+  onCutout?: (g: Generation) => void;
   /** Fehlt, wenn kein Workflow Referenzbilder nimmt. */
   onReference?: (g: Generation) => void;
   /** Kurzname des Zielmodells für einen Knopf, null = ohne Zusatz. */
@@ -62,13 +63,14 @@ interface Callbacks {
   onVideo?: (g: Generation) => void;
   /** Video-Shots: Ergebnis liegt im Zielordner, die Vorschau ist nur der letzte Frame. */
   isVideo?: (g: Generation) => boolean;
+  isCutout?: (g: Generation) => boolean;
   /** Schnittplatz: Video hineinlegen, fertigen Schnitt wieder öffnen. */
   onAddCut?: (g: Generation) => void;
   onOpenCut?: (g: Generation) => void;
   onImageEdit?: (g: Generation) => void;
 }
 
-export function resultView({ onChange, onContinue, onRemix, onUpscale, onReference, onFigure, onVideo, targetName, isVideo, onAddCut, onOpenCut, onImageEdit }: Callbacks): ResultView {
+export function resultView({ onChange, onContinue, onRemix, onUpscale, onCutout, onReference, onFigure, onVideo, targetName, isVideo, isCutout, onAddCut, onOpenCut, onImageEdit }: Callbacks): ResultView {
   let current: string | null = null;
   let shown: Generation | null = null;
   let lastEventAt = 0;
@@ -210,7 +212,8 @@ export function resultView({ onChange, onContinue, onRemix, onUpscale, onReferen
     status.className = 'status';
     setPlayer(g);
     // Der Prompt steht unten mit Kopieren-Knopf; oben nur, was sonst nirgends steht
-    status.textContent = isVideo?.(g) ? t('res.videoDone') : g.prompt ? '' : t('res.upscaled', { w: g.width ?? 0, h: g.height ?? 0 });
+    const size = { w: g.width ?? 0, h: g.height ?? 0 };
+    status.textContent = isVideo?.(g) ? t('res.videoDone') : g.prompt ? '' : isCutout?.(g) ? t('res.cutoutDone', size) : t('res.upscaled', size);
     if (!g.video) {
       view.setImage(imageUrl(g.id, 'preview'), imageUrl(g.id, 'full'), g.width ?? 0, g.height ?? 0,
         g.hasInput ? imageUrl(g.id, 'input') : undefined);
@@ -259,6 +262,7 @@ export function resultView({ onChange, onContinue, onRemix, onUpscale, onReferen
       ...(onReference ? [h('button', { type: 'button', class: 'button ghost', title: t('res.asRefTitle'), onclick: () => onReference(g) }, ...to(t('res.asRef'), 'edit', null))] : []),
       ...(onFigure ? [h('button', { type: 'button', class: 'button ghost', title: t('fig.asTitle'), onclick: () => onFigure(g) }, t('fig.as'))] : []),
       ...(onUpscale ? [h('button', { type: 'button', class: 'button ghost', onclick: () => onUpscale(g) }, t('res.upscale'))] : []),
+      ...(onCutout ? [h('button', { type: 'button', class: 'button ghost', onclick: () => onCutout(g) }, t('res.cutout'))] : []),
       ...(onVideo ? [h('button', { type: 'button', class: 'button ghost', title: t('res.toVideoTitle'), onclick: () => onVideo(g) }, ...to(t('res.toVideo'), 'i2v'))] : []),
       h('a', { class: 'button', href: imageUrl(g.id, 'full'), download: `brennglas-${g.id.slice(0, 8)}.png` }, t('res.download')),
     );

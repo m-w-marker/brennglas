@@ -25,49 +25,75 @@ function el<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, 
   return e;
 }
 
-/** Farbgebung live über dem Player: SVG-Filter für die Farben, Ebenen für Vignette und Korn; eine Annäherung, genau ist erst die Vorschau. */
-export function gradeLive(player: HTMLVideoElement, screen: HTMLElement): { set(g: Grade, on: boolean): void } {
-  // eq rechnet auf Y/U/V (BT.601, begrenzter Bereich): dorthin, Kanal R = Y, G = Cb, B = Cr, und zurück; gegen ffmpeg ≤ 8/255 bei üblichen Werten
+/** Eine Farbstufe wie ffmpegs eq und colortemperature; eq rechnet auf Y/U/V (BT.601, begrenzter Bereich): dorthin, R = Y, G = Cb, B = Cr, und zurück. */
+function colorStage(): { nodes: SVGElement[]; apply(g: Grade): void } {
   const contrast = el('feFuncR', { type: 'linear' });
   const gamma = el('feFuncR', { type: 'gamma', amplitude: 1, offset: 0 });
   const chroma = [el('feFuncG', { type: 'linear' }), el('feFuncB', { type: 'linear' })];
   const temp = el('feColorMatrix', { type: 'matrix', values: '' });
-  // sRGB wie ffmpeg; der SVG-Standard rechnete in linearem RGB
-  screen.append(el('svg', { width: 0, height: 0, style: 'position:absolute', 'aria-hidden': 'true' },
-    el('filter', { id: FILTER_ID, 'color-interpolation-filters': 'sRGB' },
-      el('feColorMatrix', { type: 'matrix', values: TO_YUV }), el('feComponentTransfer', {}, contrast),
-      el('feComponentTransfer', {}, gamma, ...chroma), el('feColorMatrix', { type: 'matrix', values: FROM_YUV }), temp)));
+  return {
+    nodes: [el('feColorMatrix', { type: 'matrix', values: TO_YUV }), el('feComponentTransfer', {}, contrast),
+      el('feComponentTransfer', {}, gamma, ...chroma), el('feColorMatrix', { type: 'matrix', values: FROM_YUV }), temp],
+    apply(g) {
+      const n = gradeNumbers(g);
+      contrast.setAttribute('slope', String(n.contrast));
+      contrast.setAttribute('intercept', String(0.5 - 0.5 * n.contrast));
+      gamma.setAttribute('exponent', String(1 / n.gamma));
+      for (const f of chroma) {
+        f.setAttribute('slope', String(n.saturation));
+        f.setAttribute('intercept', String(C0 * (1 - n.saturation)));
+      }
+      const [r, gg, b] = kelvinRgb(n.kelvin);
+      // ffmpegs pl=1 hält die Helligkeit je Pixel; für Grau genau dieser Faktor. Ohne Wärme läuft kein colortemperature: Einheitsmatrix
+      const k = 2 / (Math.max(r, gg, b) + Math.min(r, gg, b));
+      temp.setAttribute('values', g.warmth ? `${r * k} 0 0 0 0 0 ${gg * k} 0 0 0 0 0 ${b * k} 0 0 0 0 0 1 0` : '1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 1 0');
+    },
+  };
+}
 
+let filters = 0;
+/** SVG-Filter aus einer Farbstufe, eingehängt in host; sRGB wie ffmpeg, der SVG-Standard rechnete in linearem RGB. */
+function colorFilter(host: HTMLElement): { url: string; apply(g: Grade | null): boolean } {
+  const stage = colorStage();
+  const id = `${FILTER_ID}-${++filters}`;
+  host.append(el('svg', { width: 0, height: 0, style: 'position:absolute', 'aria-hidden': 'true' },
+    el('filter', { id, 'color-interpolation-filters': 'sRGB' }, ...stage.nodes)));
+  return {
+    url: `url(#${id})`,
+    apply(g) {
+      if (!g || !gradeActive(g)) return false;
+      stage.apply(g);
+      return true;
+    },
+  };
+}
+
+/** Korrektur eines einzelnen Clips (Farbe je Clip) auf seinem Video-Element. */
+export function clipColor(video: HTMLElement, host: HTMLElement): { set(g: Grade | null): void } {
+  const f = colorFilter(host);
+  return { set: (g) => { video.style.filter = f.apply(g) ? f.url : ''; } };
+}
+
+/** Film-Look live über der ganzen Bildfläche: SVG-Filter für die Farben, Ebenen für Vignette und Korn; eine Annäherung,
+ *  genau ist erst die Vorschau. Die Fläche hat das Format des Films, Vignette und Korn decken sie ganz. */
+export function gradeLive(target: HTMLElement): { set(g: Grade): void; playing(on: boolean): void } {
+  const film = colorFilter(target);
   const vignette = document.createElement('div');
   const grain = document.createElement('canvas');
   for (const o of [vignette, grain]) o.className = 'cut-live hidden';
-  // direkt über das Video, unter das Rückwärts-Schild; Korn über der Vignette wie in ffmpeg
-  player.after(vignette, grain);
+  // direkt über die Bilder, unter Endkarte, Logo und Schilder; Korn über der Vignette wie in ffmpeg
+  target.after(vignette, grain);
   grain.style.mixBlendMode = 'overlay';
 
   let cur: Grade | null = null;
   let frames: HTMLCanvasElement[] = [];
   let frame = 0;
   let timer: number | undefined;
-
-  /** Ebenen auf das sichtbare Bild legen, der Player selbst hat schwarze Ränder (contain). */
-  function place() {
-    const vw = player.videoWidth;
-    const vh = player.videoHeight;
-    // ausgeblendete Ansicht (display:none) meldet 0 × 0: nichts zu legen, sonst scheitert createImageData
-    if (!vw || !vh || !player.clientWidth || !player.clientHeight) return;
-    const s = Math.min(player.clientWidth / vw, player.clientHeight / vh);
-    const w = Math.round(vw * s);
-    const h = Math.round(vh * s);
-    const box = { left: `${player.offsetLeft + (player.clientWidth - w) / 2}px`, top: `${player.offsetTop + (player.clientHeight - h) / 2}px`, width: `${w}px`, height: `${h}px` };
-    Object.assign(vignette.style, box);
-    Object.assign(grain.style, box);
-    if (cur?.grain) makeGrain(w, h, gradeNumbers(cur).grain);
-  }
+  let running = false;
 
   let grainKey = '';
   function makeGrain(w: number, h: number, amp: number) {
-    // grenze: Korn in Bildschirm- statt Videopixeln, bei stark verkleinertem Player wirkt es gröber als im Ergebnis
+    // grenze: Korn in Bildschirm- statt Videopixeln, bei stark verkleinerter Fläche wirkt es gröber als im Ergebnis
     const cw = Math.min(w, 1280);
     const ch = Math.round((h * cw) / w);
     const key = `${cw}x${ch}:${amp}`;
@@ -104,28 +130,22 @@ export function gradeLive(player: HTMLVideoElement, screen: HTMLElement): { set(
   function tick() {
     clearInterval(timer);
     timer = undefined;
-    // Korn läuft nur mit, solange das Video läuft; angehalten bleibt es stehen wie im Standbild
-    if (cur?.grain && !player.paused) timer = window.setInterval(draw, 1000 / 24);
+    // Korn läuft nur mit, solange abgespielt wird; angehalten bleibt es stehen wie im Standbild
+    if (cur?.grain && running) timer = window.setInterval(draw, 1000 / 24);
   }
 
-  function set(g: Grade, on: boolean) {
-    cur = on && gradeActive(g) ? { ...g } : null;
-    player.style.filter = cur ? `url(#${FILTER_ID})` : '';
+  function place() {
+    // ausgeblendete Fläche (display:none) meldet 0 × 0: nichts zu legen, sonst scheitert createImageData
+    if (cur?.grain && target.clientWidth && target.clientHeight) makeGrain(target.clientWidth, target.clientHeight, gradeNumbers(cur).grain);
+  }
+
+  function set(g: Grade) {
+    cur = gradeActive(g) ? { ...g } : null;
+    target.style.filter = cur && film.apply(cur) ? film.url : '';
     vignette.classList.toggle('hidden', !cur?.vignette);
     grain.classList.toggle('hidden', !cur?.grain);
     if (!cur) return void tick();
     const n = gradeNumbers(cur);
-    contrast.setAttribute('slope', String(n.contrast));
-    contrast.setAttribute('intercept', String(0.5 - 0.5 * n.contrast));
-    gamma.setAttribute('exponent', String(1 / n.gamma));
-    for (const f of chroma) {
-      f.setAttribute('slope', String(n.saturation));
-      f.setAttribute('intercept', String(C0 * (1 - n.saturation)));
-    }
-    const [r, gg, b] = kelvinRgb(n.kelvin);
-    // ffmpegs pl=1 hält die Helligkeit je Pixel; für Grau genau dieser Faktor
-    const k = 2 / (Math.max(r, gg, b) + Math.min(r, gg, b));
-    temp.setAttribute('values', `${r * k} 0 0 0 0 0 ${gg * k} 0 0 0 0 0 ${b * k} 0 0 0 0 0 1 0`);
     if (cur.vignette) {
       const from = n.vignetteFrom;
       const stops = [`transparent ${from * 100}%`];
@@ -140,11 +160,6 @@ export function gradeLive(player: HTMLVideoElement, screen: HTMLElement): { set(
     tick();
   }
 
-  player.addEventListener('loadedmetadata', place);
-  player.addEventListener('play', tick);
-  player.addEventListener('pause', tick);
-  // neue Quelle hält an, ohne pause zu melden
-  player.addEventListener('emptied', tick);
-  new ResizeObserver(place).observe(player);
-  return { set };
+  new ResizeObserver(place).observe(target);
+  return { set, playing: (on) => { running = on; tick(); } };
 }

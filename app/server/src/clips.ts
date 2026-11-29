@@ -14,7 +14,7 @@ function run(tool: 'ffmpeg' | 'ffprobe', args: string[]): Promise<string> {
     let err = '';
     child.stdout.on('data', (d: Buffer) => { out += d.toString(); });
     child.stderr.on('data', (d: Buffer) => { err += d.toString(); });
-    child.on('error', (e) => fail(new Error(`${tool}: ${e.message} – install.bat richtet es ein`)));
+    child.on('error', (e) => fail(new Error(`${tool}: ${e.message} – install.bat sets it up`)));
     child.on('close', (code) => (code === 0 ? ok(out) : fail(new Error(`${tool} Code ${String(code)}: ${err.trim().slice(-600)}`))));
   });
 }
@@ -29,7 +29,7 @@ export async function probe(file: string): Promise<ClipInfo> {
   // Länge der Videospur: ist sie kürzer als der Container, setzte xfade sonst hinter ihr Ende an und verlöre den Rest still
   const own = Number(v?.duration);
   const duration = own > 0 ? own : Number(j.format?.duration);
-  if (!v?.width || !v.height || !Number.isFinite(duration)) throw new Error(`Kein lesbares Video: ${file}`);
+  if (!v?.width || !v.height || !Number.isFinite(duration)) throw new Error(`No readable video: ${file}`);
   return { duration, width: v.width, height: v.height, fps: frameRate(v.avg_frame_rate, v.r_frame_rate), hasAudio: !!j.streams?.some((s) => s.codec_type === 'audio') };
 }
 
@@ -56,7 +56,7 @@ export interface ConcatOptions {
 async function probeImage(file: string): Promise<{ width: number; height: number }> {
   const raw = await run('ffprobe', ['-v', 'error', '-show_entries', 'stream=width,height', '-of', 'json', file]);
   const s = (JSON.parse(raw) as { streams?: { width?: number; height?: number }[] }).streams?.[0];
-  if (!s?.width || !s.height) throw new Error(`Kein lesbares Bild: ${file}`);
+  if (!s?.width || !s.height) throw new Error(`No readable image: ${file}`);
   return { width: s.width, height: s.height };
 }
 
@@ -74,7 +74,7 @@ export async function concatClips(files: string[], o: ConcatOptions, out: string
     ...(o.grade ? { grade: o.grade, endcard: !!o.endcard } : {}),
   };
   if (o.music) {
-    if (!(await probeHasAudio(o.music.file))) throw new Error(`Keine Tonspur in ${o.music.file}`);
+    if (!(await probeHasAudio(o.music.file))) throw new Error(`No audio track in ${o.music.file}`);
     extras.music = { input: clips.length, volume: o.music.volume, shotVolume: o.music.shotVolume };
     inputs.push('-i', o.music.file);
   }

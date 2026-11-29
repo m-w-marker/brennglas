@@ -1,0 +1,29 @@
+{
+  "id": "lucida",
+  "name": "Lucida",
+  "short": "Lucida",
+  "vendor": "egeorcun (BiRefNet)",
+  "order": 12,
+  "modes": {
+    "cutout": "lucida-cutout"
+  },
+  "license": {
+    "name": "MIT",
+    "url": "https://huggingface.co/egeorcun/lucida",
+    "commercial": "yes",
+    "summary": {
+      "de": "Freie Nutzung, auch kommerziell. Lizenzhinweis beim Weitergeben beilegen.",
+      "en": "Free to use, including commercially. Include the license notice when redistributing."
+    }
+  },
+  "bench": {
+    "speed": {
+      "cutout": 0.05
+    },
+    "basis": {
+      "de": "Foto 12 MP, Modell geladen",
+      "en": "12 MP photo, model loaded"
+    },
+    "ramGB": 16
+  }
+}

@@ -66,14 +66,14 @@ export class Jobs {
 
   async create(req: GenerateRequest): Promise<string> {
     const wf = this.workflows.get(req.workflow);
-    if (!wf) throw new BadRequest(`Unbekannter Workflow ${req.workflow}`);
-    if (wf.map.kind === 'video') throw new BadRequest(`${req.workflow} läuft über den Video-Job`);
-    if (wf.map.kind === 'text') throw new BadRequest(`${req.workflow} liefert Text, Aufruf über /api/enhance`);
+    if (!wf) throw new BadRequest(`Unknown workflow ${req.workflow}`);
+    if (wf.map.kind === 'video') throw new BadRequest(`${req.workflow} runs as a video job`);
+    if (wf.map.kind === 'text') throw new BadRequest(`${req.workflow} returns text, use /api/enhance`);
     const imageKey = Object.entries(wf.map.inputs).find(([, s]) => s.type === 'image')?.[0];
     const prompt = req.prompt?.trim() ?? '';
     const params: Record<string, ParamValue> = { ...req.params };
     if ('prompt' in wf.map.inputs) {
-      if (!prompt) throw new BadRequest('Prompt fehlt');
+      if (!prompt) throw new BadRequest('Prompt missing');
       params.prompt = prompt;
     }
     const scene = req.figures?.length ? this.scene(wf, req, prompt) : null;
@@ -81,11 +81,11 @@ export class Jobs {
     // Bild 1 ist bei Szenen die leere Fläche, als Startbild gäbe sie Grau
     if (scene) delete params.denoise;
     const sources = await this.materialize(scene?.images ?? req.images ?? []);
-    if (imageKey && sources.length === 0) throw new BadRequest('Eingabebild fehlt – erst hochladen');
+    if (imageKey && sources.length === 0) throw new BadRequest('Input image missing – upload it first');
     const series = req.series;
     if (series && !(typeof series.id === 'string' && series.id.length <= 64 && Number.isInteger(series.index) && Number.isInteger(series.size)
-      && series.index >= 1 && series.index <= series.size && series.size <= 64)) throw new BadRequest('Serie ungültig');
-    if (!imageKey && sources.length > 0) throw new BadRequest(`${req.workflow} nimmt keine Bilder`);
+      && series.index >= 1 && series.index <= series.size && series.size <= 64)) throw new BadRequest('Invalid series');
+    if (!imageKey && sources.length > 0) throw new BadRequest(`${req.workflow} takes no images`);
     const [input, ...refs] = sources.map((s, i) => this.resolveSource(s, i === 0));
     // Video-Felder (Layout zu Video): Wert bleibt die ID, ComfyUI bekommt die Datei
     const videos = Object.entries(wf.map.inputs).filter(([, s]) => s.type === 'video').map(([key]) => {
@@ -97,7 +97,7 @@ export class Jobs {
       }
     });
     const min = wf.map.refs?.min ?? 0;
-    if (refs.length < min) throw new BadRequest(min === 1 ? 'Zweites Bild fehlt' : `Mindestens ${min + 1} Bilder nötig`);
+    if (refs.length < min) throw new BadRequest(min === 1 ? 'Second image missing' : `At least ${min + 1} images needed`);
     if (imageKey) params[imageKey] = 'pruefung.png';
     if (Object.values(wf.map.inputs).some((s) => s.loras)) {
       await this.refreshLoras();
@@ -112,7 +112,7 @@ export class Jobs {
     } catch (e) {
       throw new BadRequest((e as Error).message);
     }
-    if (lora && !(await this.comfy.listModels('loras')).includes(lora)) throw new BadRequest(`LoRA-Datei fehlt: ${lora} (gehört in ComfyUIs models/loras)`);
+    if (lora && !(await this.comfy.listModels('loras')).includes(lora)) throw new BadRequest(`LoRA file missing: ${lora} (belongs in ComfyUI's models/loras)`);
 
     const id = randomUUID();
     if (imageKey && input) {
@@ -163,14 +163,14 @@ export class Jobs {
   /** Text-Workflow (Prompt-Assistent): läuft vor allen wartenden Jobs, kein Galerie-Eintrag, wartet aufs Ergebnis. */
   async enhance(req: GenerateRequest): Promise<string> {
     const wf = this.workflows.get(req.workflow);
-    if (wf?.map.kind !== 'text' || !wf.map.outputs.text) throw new BadRequest(`${req.workflow} ist kein Text-Workflow`);
+    if (wf?.map.kind !== 'text' || !wf.map.outputs.text) throw new BadRequest(`${req.workflow} is not a text workflow`);
     const prompt = req.prompt?.trim() ?? '';
-    if (!prompt) throw new BadRequest('Prompt fehlt');
+    if (!prompt) throw new BadRequest('Prompt missing');
     const params: Record<string, ParamValue> = { ...req.params, prompt };
     const image = Object.entries(wf.map.inputs).find(([, s]) => s.type === 'image');
     const sources = await this.materialize(req.images ?? []);
-    if (sources.length > (image ? 1 : 0)) throw new BadRequest(`${req.workflow} nimmt höchstens ${image ? 1 : 0} Bild`);
-    if (image && sources.length === 0 && !image[1].optional) throw new BadRequest('Eingabebild fehlt – erst hochladen');
+    if (sources.length > (image ? 1 : 0)) throw new BadRequest(`${req.workflow} takes at most ${image ? 1 : 0} image`);
+    if (image && sources.length === 0 && !image[1].optional) throw new BadRequest('Input image missing – upload it first');
     const src = sources[0] ? this.resolveSource(sources[0], true) : undefined;
     if (image) params[image[0]] = 'pruefung.png';
     let graph;
@@ -194,28 +194,28 @@ export class Jobs {
       if (!entry) continue;
       if (entry.status?.status_str === 'error') {
         const err = entry.status.messages?.find(([t]) => t === 'execution_error')?.[1];
-        throw new Error(String(err?.exception_message ?? 'Abgebrochen oder Fehler in ComfyUI'));
+        throw new Error(String(err?.exception_message ?? 'Cancelled or error in ComfyUI'));
       }
       const text = entry.outputs[outId]?.text?.[0];
       if (typeof text === 'string') return text.trim();
-      throw new Error('ComfyUI hat keinen Text geliefert');
+      throw new Error('ComfyUI returned no text');
     }
-    throw new Error('Keine Antwort von ComfyUI nach 10 Minuten');
+    throw new Error('No answer from ComfyUI after 10 minutes');
   }
 
   /** Figur in Szene: leere Fläche, je Figur Porträt (Referenz 1 des Blatt-Jobs) und Blatt, dann die Bilder der Leiste. */
   private scene(wf: Workflow, req: GenerateRequest, text: string): { images: ImageSource[]; prompt: string; params: Record<string, ParamValue> } {
     const token = wf.map.refs?.token;
     const ids = req.figures ?? [];
-    if (!token || !('prompt' in wf.map.inputs)) throw new BadRequest(`${req.workflow} kann keine Figuren in Szenen setzen`);
-    if (ids.length > 3) throw new BadRequest('Höchstens 3 Figuren je Szene');
+    if (!token || !('prompt' in wf.map.inputs)) throw new BadRequest(`${req.workflow} cannot place figures in scenes`);
+    if (ids.length > 3) throw new BadRequest('At most 3 figures per scene');
     const aspect = req.aspect ?? 16 / 9;
     const figs = ids.map((fid) => {
       const f = getFigure(this.db, fid);
-      if (!f) throw new BadRequest('Figur nicht gefunden');
+      if (!f) throw new BadRequest('Figure not found');
       const st = getRow(this.db, f.sheetId)?.status;
-      if (st === 'error' || st === 'cancelled') throw new BadRequest(`Das Blatt von „${f.name}“ ist gescheitert – Figur löschen und neu anlegen`);
-      if (st !== 'done') throw new BadRequest(`Das Blatt von „${f.name}“ ist noch nicht fertig`);
+      if (st === 'error' || st === 'cancelled') throw new BadRequest(`The sheet of "${f.name}" failed – delete the figure and create it again`);
+      if (st !== 'done') throw new BadRequest(`The sheet of "${f.name}" is not finished yet`);
       return f;
     });
     const extra = req.images ?? [];
@@ -231,31 +231,31 @@ export class Jobs {
     // grenze: Fläche wird vor den übrigen Prüfungen geschrieben, bei Ablehnung bleibt sie liegen (wenige KB, Dedup); aufräumen, falls inputs/ wächst
     return Promise.all(sources.map(async (s): Promise<ImageSource> => {
       if (s.kind !== 'blank') return s;
-      if (!Number.isFinite(s.aspect) || s.aspect < 0.25 || s.aspect > 4) throw new BadRequest('Seitenverhältnis der leeren Fläche muss zwischen 0,25 und 4 liegen');
+      if (!Number.isFinite(s.aspect) || s.aspect < 0.25 || s.aspect > 4) throw new BadRequest('Aspect ratio of the blank canvas must be between 0.25 and 4');
       return { kind: 'upload', id: (await saveInput(this.dataDir, await blankPng(s.aspect))).inputId };
     }));
   }
 
   private resolveSource(s: ImageSource, main: boolean): { path: string; preview: string; parentId: string | null } {
-    if (s.kind === 'blank') throw new BadRequest('Leere Fläche nicht aufbereitet');
+    if (s.kind === 'blank') throw new BadRequest('Blank canvas not prepared');
     if (s.kind === 'output') {
       const parent = getRow(this.db, s.id);
       if (!parent || parent.status !== 'done' || !parent.output_path || !parent.preview_path) {
-        throw new BadRequest('Ausgangsbild nicht gefunden oder noch nicht fertig');
+        throw new BadRequest('Source image not found or not finished yet');
       }
       return { path: parent.output_path, preview: parent.preview_path, parentId: main ? parent.id : null };
     }
     if (s.kind === 'input') {
       const src = getRow(this.db, s.id);
-      if (!src) throw new BadRequest('Job zum Eingabebild nicht gefunden');
+      if (!src) throw new BadRequest('Job of the input image not found');
       const hit = s.index === 0
         ? (src.input_path && src.input_preview_path ? { path: src.input_path, preview: src.input_preview_path } : undefined)
         : refsOf(src)[s.index - 1];
-      if (!hit) throw new BadRequest(`Dieser Job hat kein Eingabebild ${s.index + 1}`);
+      if (!hit) throw new BadRequest(`This job has no input image ${s.index + 1}`);
       return { ...hit, parentId: main && s.index === 0 ? src.parent_id : null };
     }
     const paths = inputPaths(s.id);
-    if (!paths || !existsSync(join(this.dataDir, paths.inputPath))) throw new BadRequest('Eingabebild fehlt – erst hochladen');
+    if (!paths || !existsSync(join(this.dataDir, paths.inputPath))) throw new BadRequest('Input image missing – upload it first');
     return { path: paths.inputPath, preview: paths.inputPreviewPath, parentId: null };
   }
 
@@ -282,11 +282,11 @@ export class Jobs {
   /** Wartend: aus der ComfyUI-Queue nehmen. Laufend: unterbrechen, execution_interrupted schließt ab. */
   async cancel(id: string): Promise<void> {
     const row = getRow(this.db, id);
-    if (!row) throw new BadRequest('Nicht gefunden');
-    if (row.status !== 'queued' && row.status !== 'running') throw new BadRequest('Job läuft nicht mehr');
+    if (!row) throw new BadRequest('Not found');
+    if (row.status !== 'queued' && row.status !== 'running') throw new BadRequest('Job is no longer running');
     const pid = row.comfy_prompt_id;
     if (!pid || !this.active.has(pid)) {
-      finishError(this.db, id, 'Abgebrochen', 'cancelled');
+      finishError(this.db, id, 'Cancelled', 'cancelled');
       broadcast({ type: 'status', id, status: 'cancelled' });
       return;
     }
@@ -295,7 +295,7 @@ export class Jobs {
       await this.comfy.interrupt(pid);
     } else {
       await this.comfy.deleteFromQueue(pid);
-      this.fail(pid, 'Abgebrochen', 'cancelled');
+      this.fail(pid, 'Cancelled', 'cancelled');
     }
   }
 
@@ -321,12 +321,12 @@ export class Jobs {
 
   async toFront(id: string): Promise<void> {
     const pid = getRow(this.db, id)?.comfy_prompt_id;
-    if (!pid || !this.active.has(pid)) throw new BadRequest('Wartet nicht in ComfyUI');
+    if (!pid || !this.active.has(pid)) throw new BadRequest('Not waiting in ComfyUI');
     try {
-      if (!(await this.comfy.toFront(pid))) throw new BadRequest('Läuft schon oder steht nicht mehr in der Queue');
+      if (!(await this.comfy.toFront(pid))) throw new BadRequest('Already running or no longer in the queue');
     } catch (e) {
       // Gelöscht, aber nicht neu eingereiht: sonst wartete der Job für immer
-      if (!(e instanceof BadRequest)) this.fail(pid, `Nach vorne holen fehlgeschlagen: ${(e as Error).message}`);
+      if (!(e instanceof BadRequest)) this.fail(pid, `Moving to the front failed: ${(e as Error).message}`);
       throw e;
     }
     const q = await this.comfy.queue();
@@ -396,10 +396,10 @@ export class Jobs {
       case 'execution_success':
         return this.finish(pid);
       case 'execution_error':
-        this.fail(pid, `${String(m.data.node_type ?? 'Node')}: ${String(m.data.exception_message ?? 'Fehler')}`);
+        this.fail(pid, `${String(m.data.node_type ?? 'Node')}: ${String(m.data.exception_message ?? 'Error')}`);
         break;
       case 'execution_interrupted':
-        this.fail(pid, 'Abgebrochen', 'cancelled');
+        this.fail(pid, 'Cancelled', 'cancelled');
         break;
     }
   }
@@ -438,21 +438,21 @@ export class Jobs {
       if (!entry) return; // noch nicht in der History; execution_success oder der Reconnect kommt wieder
       if (entry.status?.status_str === 'error') {
         // Ein Abbruch landet in der History ebenfalls als error – beim Reconnect nicht als Fehler zählen.
-        if (entry.status.messages?.some(([t]) => t === 'execution_interrupted')) return this.fail(pid, 'Abgebrochen', 'cancelled');
+        if (entry.status.messages?.some(([t]) => t === 'execution_interrupted')) return this.fail(pid, 'Cancelled', 'cancelled');
         const err = entry.status.messages?.find(([t]) => t === 'execution_error')?.[1];
-        return this.fail(pid, String(err?.exception_message ?? 'Fehler in ComfyUI'));
+        return this.fail(pid, String(err?.exception_message ?? 'Error in ComfyUI'));
       }
       const wf = this.workflows.get(job.workflow);
-      if (!wf) return this.fail(pid, `Workflow ${job.workflow} nicht mehr geladen`);
+      if (!wf) return this.fail(pid, `Workflow ${job.workflow} no longer loaded`);
       const imgOut = wf.map.outputs.image;
       const img = imgOut ? entry.outputs[findNodeId(wf.api, imgOut.node)]?.images?.[0] : undefined;
-      if (!img) return this.fail(pid, 'ComfyUI hat kein Bild geliefert');
+      if (!img) return this.fail(pid, 'ComfyUI returned no image');
 
       const vidOut = wf.map.outputs.video;
       const vids = vidOut ? entry.outputs[findNodeId(wf.api, vidOut.node)] : undefined;
       // SaveVideo meldet die Datei je nach Version unter images oder videos
       const vid = vids?.videos?.[0] ?? vids?.images?.[0];
-      if (vidOut && !vid) return this.fail(pid, 'ComfyUI hat kein Video geliefert');
+      if (vidOut && !vid) return this.fail(pid, 'ComfyUI returned no video');
       let videoPath: string | null = null;
       if (vid) {
         videoPath = `videos/${job.id}${extname(vid.filename) || '.mp4'}`;
@@ -467,7 +467,7 @@ export class Jobs {
       const row = getRow(this.db, job.id);
       if (row) broadcast({ type: 'done', generation: toApi(row) });
     } catch (e) {
-      this.fail(pid, `Ergebnis nicht übernommen: ${(e as Error).message}`);
+      this.fail(pid, `Result not saved: ${(e as Error).message}`);
     } finally {
       this.finishing.delete(pid);
       if (this.refinish.delete(pid)) await this.finish(pid);
@@ -490,8 +490,8 @@ export class Jobs {
     for (const r of listUnfinished(this.db)) {
       if (this.submitting.has(r.id) || this.workflows.get(r.workflow)?.map.kind === 'video') continue;
       if (!r.comfy_prompt_id) {
-        finishError(this.db, r.id, 'Nie an ComfyUI übergeben');
-        broadcast({ type: 'error', id: r.id, error: 'Nie an ComfyUI übergeben' });
+        finishError(this.db, r.id, 'Never handed to ComfyUI');
+        broadcast({ type: 'error', id: r.id, error: 'Never handed to ComfyUI' });
         continue;
       }
       const pid = r.comfy_prompt_id;
@@ -502,7 +502,7 @@ export class Jobs {
       }
       try {
         if (await this.comfy.history(pid)) await this.finish(pid);
-        else if (!queued.has(pid)) this.fail(pid, 'In ComfyUI nicht mehr auffindbar (ComfyUI neu gestartet?)');
+        else if (!queued.has(pid)) this.fail(pid, 'No longer found in ComfyUI (ComfyUI restarted?)');
       } catch (e) {
         console.error(`Wiederaufnahme ${r.id}:`, e); // ein Job darf die übrigen nicht blockieren
       }

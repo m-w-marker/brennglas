@@ -1,8 +1,8 @@
 {
   "mcpServers": {
     "brennglas": {
-      "command": "node",
-      "args": ["app/mcp/src/index.ts"]
+      "command": "cmd",
+      "args": ["/c", "app\\mcp\\start.cmd"]
     }
   }
 }

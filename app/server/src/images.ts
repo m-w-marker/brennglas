@@ -56,9 +56,9 @@ export async function saveInput(dataDir: string, data: Buffer): Promise<SavedInp
   try {
     meta = await sharp(data, { limitInputPixels: MAX_INPUT_PIXELS }).metadata();
   } catch {
-    throw new Error('Keine lesbare Bilddatei');
+    throw new Error('Not a readable image file');
   }
-  if (!meta.width || !meta.height) throw new Error('Keine lesbare Bilddatei');
+  if (!meta.width || !meta.height) throw new Error('Not a readable image file');
 
   // Gleicher Inhalt = gleiche ID: ein zweites Hochladen legt keine Kopie an
   const inputId = contentHash(data);

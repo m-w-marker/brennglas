@@ -161,7 +161,7 @@ export function viewer(): Viewer {
     const t = e.target as HTMLElement;
     // Verborgen (Schnitt, Bildbearbeitung): deren Tasten gehören nicht dem Ergebnis-Viewer
     if (!natW || e.ctrlKey || e.altKey || t.closest('input, textarea, select') || box.offsetParent === null) return;
-    if (e.key === 'f' || e.key === 'F') fit();
+    if (e.key === 'f' || e.key === 'F' || e.key === '0') fit();
     else if (e.key === '1') actual();
     else if (e.key === '+' || e.key === '=') zoomBy(STEP);
     else if (e.key === '-') zoomBy(1 / STEP);

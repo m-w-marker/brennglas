@@ -1,24 +1,36 @@
-import { GRADE_KEYS, GRADE_LOOKS, gradeActive, gradeMin, NEUTRAL_GRADE, parseGrade, type Generation, type Grade, type GradeLook, type ParamValue } from '@brennglas/shared';
+import { audioName, CLIP_GRADE_KEYS, cutHistory, cutLocate, cutSplit, cutTimeline, GRADE_KEYS, GRADE_LOOKS, gradeActive, gradeMin, NEUTRAL_GRADE, parseClipGrade, parseGrade, type Generation, type Grade, type GradeLook, type ParamValue } from '@brennglas/shared';
 import { api, GEN_DRAG, imageUrl, videoUrl } from '../api.ts';
 import { h } from '../dom.ts';
 import { lang, t } from '../i18n.ts';
-import { gradeLive } from './grade-live.ts';
+import { cutLive, type LiveFilm } from './cut-live.ts';
 
-/** Schnittplatz → plan_schnitt: links die Einstellungen, in der Mitte Player, Prüfbereich und Filmstreifen. */
+/** Schnittplatz → plan_schnitt, Aufbau → plan_bedienung Phase 2: links Reiter, Mitte Player, Steuerleiste und Zeitstrahl. */
 const STORE = 'brennglas.cut';
 const KINDS = ['cut', 'fade', 'fadeblack', 'fadewhite', 'wipeleft', 'slideleft'] as const;
 type Kind = (typeof KINDS)[number];
 const KIND_KEY = {
   cut: 'cut.kind.cut', fade: 'cut.kind.fade', fadeblack: 'cut.kind.fadeblack', fadewhite: 'cut.kind.fadewhite', wipeleft: 'cut.kind.wipeleft', slideleft: 'cut.kind.slideleft',
 } as const;
+/** Zeichen für den Übergangs-Knopf auf der Schnittkante. */
+const KIND_MARK: Record<Kind, string> = { cut: '|', fade: '⧖', fadeblack: '■', fadewhite: '□', wipeleft: '⇠', slideleft: '⇤' };
 const SPEEDS = [0.5, 0.75, 1, 1.5, 2];
+/** Wählbare Länge des Zeitstrahls in Sekunden. */
+const SPANS = [10, 20, 30, 60, 120];
 const DIRS = ['fwd', 'rev'] as const;
 const FADES = [0, 0.5, 1, 2];
 const CORNERS = ['tl', 'tr', 'bl', 'br'] as const;
 type Corner = (typeof CORNERS)[number];
 const CORNER_KEY = { tl: 'cut.pos.tl', tr: 'cut.pos.tr', bl: 'cut.pos.bl', br: 'cut.pos.br' } as const;
+const TABS = ['clip', 'film', 'sound', 'logo', 'color'] as const;
+type Tab = (typeof TABS)[number];
+const TAB_KEY = { clip: 'cut.tab.clip', film: 'cut.tab.film', sound: 'cut.tab.sound', logo: 'cut.tab.logo', color: 'cut.tab.color' } as const;
+/** Bildrate für Bild zurück/vor; LTX liefert 24 fps. */
+const FRAME = 1 / 24;
+/** Platzhalterlänge im Zeitstrahl, solange die Dauer eines Shots noch geladen wird. */
+const UNKNOWN_LEN = 5;
 
-interface Shot { id: string; duration: number | null; start: number; end: number | null; speed: number; reverse: boolean }
+/** color: Korrektur nur dieses Shots, der Film-Look liegt darüber. */
+interface Shot { id: string; duration: number | null; start: number; end: number | null; speed: number; reverse: boolean; color: Grade | null }
 interface Trans { kind: Kind; duration: number }
 interface State {
   shots: Shot[];
@@ -59,7 +71,7 @@ function sane(raw: unknown): State {
     const s = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>;
     if (typeof s.id !== 'string') return [];
     const duration = typeof s.duration === 'number' && s.duration > 0 ? s.duration : null;
-    return [{ id: s.id, duration, start: num(s.start, 0, 0, 1e6), end: typeof s.end === 'number' ? s.end : null, speed: SPEEDS.includes(s.speed as number) ? (s.speed as number) : 1, reverse: s.reverse === true }];
+    return [{ id: s.id, duration, start: num(s.start, 0, 0, 1e6), end: typeof s.end === 'number' ? s.end : null, speed: SPEEDS.includes(s.speed as number) ? (s.speed as number) : 1, reverse: s.reverse === true, color: parseClipGrade(s.color) }];
   });
   const def = trans(o.def, f.def);
   const m = (o.music && typeof o.music === 'object' ? o.music : {}) as Record<string, unknown>;
@@ -95,10 +107,21 @@ const sec = (x: number) => `${x.toLocaleString(lang, { minimumFractionDigits: 1,
 const pct = (x: number) => `${Math.round(x * 100)} %`;
 const len = (s: Shot) => (s.duration === null ? null : ((s.end ?? s.duration) - s.start) / s.speed);
 const blend = (j: Trans) => (j.kind === 'cut' ? 0 : j.duration);
+/** Stelle im Quellvideo zu Sekunde x des Shots im Film und zurück; rückwärts von hinten gezählt. */
+const srcAt = (s: Shot, x: number) => (s.reverse ? (s.end ?? s.duration ?? s.start) - x * s.speed : s.start + x * s.speed);
+const localAt = (s: Shot, src: number) => Math.max(0, (s.reverse ? (s.end ?? s.duration ?? src) - src : src - s.start) / s.speed);
+/** Uhrzeit im Film: 00:06,2 */
+const clock = (x: number) => {
+  const m = Math.floor(Math.max(0, x) / 60);
+  const s = Math.max(0, x) - m * 60;
+  return `${String(m).padStart(2, '0')}:${s.toLocaleString(lang, { minimumIntegerDigits: 2, minimumFractionDigits: 1, maximumFractionDigits: 1 })}`;
+};
 
 export interface Cut {
   settings: HTMLElement;
   stage: HTMLElement;
+  /** Steht in der Zeile neben „Rendern“. */
+  preview: HTMLElement;
   /** Galerie-Klick im Schnitt: Video hinein, schon drin → heraus. */
   toggle(g: Generation): void;
   add(g: Generation): void;
@@ -116,6 +139,7 @@ export function cutView(onMarks: () => void): Cut {
   /** Stand vor „Im Schnitt öffnen“, zum Zurückholen. */
   let prev: State | null = null;
   const missing = new Set<string>();
+  let tab: Tab = 'clip';
 
   function normalize() {
     while (st.joins.length < st.shots.length - 1) st.joins.push({ ...st.def });
@@ -123,7 +147,19 @@ export function cutView(onMarks: () => void): Cut {
   }
   normalize();
 
+  /** Dauer gehört nicht in den Verlauf: sie kommt nachgeladen und wäre sonst ein eigener Schritt. */
+  const known = new Map<string, number>();
+  // Feste Form wie beim Laden (sane): sonst wich der zurückgeholte Stand in Schlüssel-Reihenfolge ab und wurde ein neuer Schritt
+  const stamp = () => JSON.stringify(sane({ ...st, shots: st.shots.map((s) => ({ ...s, duration: null })) }));
+  const hist = cutHistory(stamp());
+  /** Regler melden beim Ziehen laufend: was dicht aufeinander folgt, ist ein Schritt. */
+  let lastCommit = 0;
+
   function save() {
+    if (hist.commit(stamp(), Date.now() - lastCommit < 700)) lastCommit = Date.now();
+    if (!st.shots.length && showing === 'live') showBlank();
+    undoBtn.disabled = !hist.canUndo();
+    redoBtn.disabled = !hist.canRedo();
     try {
       localStorage.setItem(STORE, JSON.stringify(st));
     } catch {
@@ -133,27 +169,78 @@ export function cutView(onMarks: () => void): Cut {
     drawStrip();
   }
 
-  // --- Mitte: Player, Prüfbereich, Filmstreifen ---
+  // --- Mitte: Player, Steuerleiste, Zeitstrahl ---
   const status = h('div', { class: 'status' });
   const total = h('div', { class: 'cut-total' });
+  /** Der Player zeigt nur fertige Filme (Vorschau, Ergebnis); den Schnitt selbst spielt die Live-Wiedergabe. */
   const player = h('video', { class: 'player cut-player', controls: true, playsinline: true, preload: 'metadata' });
-  // Browser spielen nicht rückwärts: Schild über dem Bild statt Hinweis im Prüfbereich
-  const flag = h('div', { class: 'cut-flag hidden' }, t('cut.reverseFlag'));
-  const screen = h('div', { class: 'cut-screen' }, player, flag);
-  const live = gradeLive(player, screen);
-  /** Farbgebung live nur auf einzelnen Shots; Vorschau und Ergebnis haben sie schon eingerechnet. */
-  let liveOn = false;
+  const liveView = cutLive(() => liveFilm(), () => drawHead(), t('cut.reverseFlag'));
+  // Leer: schwarze Fläche mit Hinweis statt eines leeren Browser-Players
+  const blank = h('div', { class: 'cut-blank' }, t('cut.empty'));
+  const screen = h('div', { class: 'cut-screen' }, player, liveView.el, blank);
+  let showing: 'live' | 'film' | null = null;
   const inspector = h('div', { class: 'cut-inspect' });
-  const strip = h('div', { class: 'cut-strip' });
   const error = h('p', { class: 'form-error' });
   const undo = h('button', { type: 'button', class: 'button ghost hidden' }, t('cut.undoOpen'));
-  const stage = h('section', { class: 'result cut-stage hidden' }, h('div', { class: 'cut-head' }, status, undo, total), screen, inspector, strip, error);
+  const clearBtn = h('button', { type: 'button', class: 'button ghost' }, t('cut.clear'));
+  const previewBtn = h('button', { type: 'button', class: 'button ghost cut-preview' }, t('cut.preview'));
+  const undoBtn = h('button', { type: 'button', class: 'button ghost', title: t('cut.undo'), 'aria-label': t('cut.undo'), disabled: true, onclick: () => restore(hist.undo()) }, '↶');
+  const redoBtn = h('button', { type: 'button', class: 'button ghost', title: t('cut.redo'), 'aria-label': t('cut.redo'), disabled: true, onclick: () => restore(hist.redo()) }, '↷');
 
-  // Nur beim Abspielen in der Kürzung schleifen; ein Seek ans Ende (Ende-Regler) löst selbst timeupdate aus
-  player.addEventListener('timeupdate', () => {
-    const s = sel?.kind === 'shot' ? st.shots[sel.i] : undefined;
-    if (s?.end != null && !player.paused && !player.seeking && player.currentTime >= s.end) player.currentTime = s.start;
+  const tbtn = (text: string, title: string, fn: () => void) => h('button', { type: 'button', class: 'button ghost', title, 'aria-label': title, onclick: fn }, text);
+  const timeEl = h('span', { class: 'cut-time' });
+  const playBtn = tbtn('▶', t('cut.play'), () => togglePlay());
+  const transport = h('div', { class: 'cut-transport' },
+    tbtn('⏮', t('cut.toStart'), () => seekEdge(false)),
+    tbtn('◂|', t('cut.frameBack'), () => step(-FRAME)),
+    playBtn,
+    tbtn('|▸', t('cut.frameFwd'), () => step(FRAME)),
+    tbtn('⏭', t('cut.toEnd'), () => seekEdge(true)),
+    timeEl);
+
+  const ruler = h('div', { class: 'cut-ruler', title: t('cut.rulerTitle') });
+  const joinRow = h('div', { class: 'cut-joins' });
+  const strip = h('div', { class: 'cut-strip' });
+  const logoTrack = h('div', { class: 'cut-track' });
+  const musicTrack = h('div', { class: 'cut-track music' });
+  const playhead = h('div', { class: 'cut-playhead hidden' });
+  const lanes = h('div', { class: 'cut-lanes' }, ruler, joinRow, strip, logoTrack, musicTrack, playhead);
+  const scroller = h('div', { class: 'cut-scroll' }, lanes);
+  let zoom = 1;
+  /** Sichtbare Länge des Zeitstrahls: Clips bleiben gleich breit, egal wie viel drin ist; erst was nicht passt, verlängert ihn. */
+  const SPAN_STORE = 'brennglas.cut.span';
+  let span = 20;
+  try {
+    const v = Number(localStorage.getItem(SPAN_STORE));
+    if (SPANS.includes(v)) span = v;
+  } catch {
+    // gesperrt: Vorgabe
+  }
+  const spanSel = h('select', { class: 'cut-span', title: t('cut.span') }, ...SPANS.map((x) => h('option', { value: x, selected: x === span }, `${x} s`)));
+  spanSel.addEventListener('change', () => {
+    span = Number(spanSel.value);
+    try {
+      localStorage.setItem(SPAN_STORE, String(span));
+    } catch {
+      // nur Bequemlichkeit
+    }
+    drawStrip();
   });
+  const zoomBy = (f: number) => { zoom = Math.min(16, Math.max(1, zoom * f)); drawStrip(); };
+  const timeline = h('div', { class: 'cut-tl' },
+    h('div', { class: 'cut-tlhead' }, h('span', { class: 'lbl' }, t('cut.tl')), h('span', { class: 'cut-hint' }, t('cut.tlHint')),
+      undoBtn, redoBtn, tbtn('✂', t('cut.split'), () => split()),
+      spanSel, tbtn('−', t('cut.zoomOut'), () => zoomBy(1 / 1.5)), tbtn('+', t('cut.zoomIn'), () => zoomBy(1.5))),
+    h('div', { class: 'cut-tlbody' },
+      h('div', { class: 'cut-labels' }, h('span', {}), h('span', {}, t('cut.track.trans')), h('span', {}, t('cut.track.video')), h('span', {}, t('cut.track.logo')), h('span', {}, t('cut.track.music'))),
+      scroller));
+  const stage = h('section', { class: 'result cut-stage hidden' }, h('div', { class: 'cut-head' }, status, undo, clearBtn, total), screen, transport, timeline, error);
+
+  player.addEventListener('timeupdate', () => drawHead());
+  let raf = 0;
+  const loop = () => { drawHead(); raf = player.paused ? 0 : requestAnimationFrame(loop); };
+  player.addEventListener('play', () => { if (!raf) raf = requestAnimationFrame(loop); });
+  for (const ev of ['pause', 'seeked', 'loadedmetadata']) player.addEventListener(ev, drawHead);
 
   /** Gelöschte Galerie-Videos auch dann erkennen, wenn die Dauer schon gemerkt ist. */
   function check(s: Shot) {
@@ -162,23 +249,77 @@ export function cutView(onMarks: () => void): Cut {
       .catch(() => { missing.add(s.id); drawStrip(); });
   }
 
-  function play(url: string, text: string, at = 0, rate = 1, reverse = false, shot = false) {
-    flag.classList.toggle('hidden', !reverse);
-    liveOn = shot;
-    live.set(st.grade, liveOn);
+  /** Fertigen Film im Player zeigen (Vorschau, Ergebnis, geöffneter Schnitt). */
+  function play(url: string, text: string) {
+    liveView.pause();
+    showing = 'film';
+    blank.classList.add('hidden');
+    liveView.el.classList.add('hidden');
+    player.classList.remove('hidden');
     if (player.getAttribute('src') !== url) player.src = url;
-    player.playbackRate = rate;
-    const seek = () => { player.currentTime = at; };
-    if (player.readyState >= 1) seek();
-    else player.addEventListener('loadedmetadata', seek, { once: true });
+    player.currentTime = 0;
     status.textContent = text;
   }
 
+  function showBlank() {
+    liveView.pause();
+    showing = null;
+    liveView.el.classList.add('hidden');
+    player.classList.add('hidden');
+    blank.classList.remove('hidden');
+    status.textContent = '';
+  }
+  /** Den Schnitt live zeigen: alle Shots am Stück, Übergänge, Farbe, Logo und Musik angenähert. */
+  function enterLive() {
+    if (showing === 'live') return;
+    player.pause();
+    showing = 'live';
+    blank.classList.add('hidden');
+    player.classList.add('hidden');
+    liveView.el.classList.remove('hidden');
+    status.textContent = t('cut.showLive');
+  }
+  function liveFilm(): LiveFilm {
+    const music = st.music ? audioName(st.music.path) : null;
+    return {
+      shots: st.shots.map((s) => ({ url: videoUrl(s.id), start: s.start, end: s.end ?? s.duration ?? s.start + UNKNOWN_LEN, speed: s.speed, reverse: s.reverse, color: s.color })),
+      starts: geo.starts,
+      lens: geo.end ? [...geo.lens, st.endcardSeconds] : geo.lens,
+      kinds: [...st.joins.map((j) => j.kind), ...(geo.end ? [st.def.kind] : [])],
+      total: geo.total,
+      endcard: geo.end && st.endcard ? imageUrl(st.endcard, 'full') : null,
+      logo: st.logo ? { url: imageUrl(st.logo, 'full'), position: st.logoPosition, scale: st.logoScale } : null,
+      music: music ? { url: `/api/audio/${music}`, volume: st.musicVolume } : null,
+      shotVolume: st.shotVolume,
+      fadeIn: st.fadeIn,
+      fadeOut: st.fadeOut,
+      grade: st.grade,
+    };
+  }
+  function togglePlay() {
+    if (showing === 'film') return void (player.paused ? player.play().catch(() => {}) : player.pause());
+    if (!st.shots.length) return;
+    enterLive();
+    if (liveView.playing()) liveView.pause();
+    else liveView.play();
+  }
+  /** Stelle src der Quelle von Shot i live zeigen (Klick, Kürzen, Regler). */
+  function showSrc(i: number, src: number) {
+    const s = st.shots[i];
+    if (!s) return;
+    enterLive();
+    liveView.pause();
+    // knapp vor dem Ende bleiben: genau dort liefe schon der nächste Clip
+    const len = geo.lens[i] ?? 0;
+    liveView.seek((geo.starts[i] ?? 0) + Math.min(Math.max(0, localAt(s, src)), Math.max(0, len - 0.01)), i);
+  }
+
   function probe(s: Shot) {
-    if (s.duration !== null) return;
+    if (s.duration !== null) return void known.set(s.id, s.duration);
     const v = h('video', { preload: 'metadata' });
     v.addEventListener('loadedmetadata', () => {
       s.duration = v.duration;
+      known.set(s.id, v.duration);
       v.removeAttribute('src');
       save();
       if (sel?.kind === 'shot' && st.shots[sel.i] === s) drawInspector();
@@ -187,15 +328,111 @@ export function cutView(onMarks: () => void): Cut {
     v.src = videoUrl(s.id);
   }
 
-  function select(kind: 'shot' | 'join', i: number) {
+  /** Shot oder Übergang wählen; der Reiter springt auf „Clip“. at = Stelle im Quellvideo. */
+  function select(kind: 'shot' | 'join', i: number, at?: number) {
     sel = { kind, i };
     const s = st.shots[kind === 'shot' ? i : i + 1];
-    if (kind === 'shot' && s) play(videoUrl(s.id), t('cut.showShot', { n: i + 1 }), s.start, s.speed, s.reverse, true);
-    // Übergang: den Anfang des zweiten Shots zeigen
-    if (kind === 'join' && s) play(videoUrl(s.id), t('cut.showJoin', { a: i + 1, b: i + 2 }), s.start, s.speed, s.reverse, true);
+    if (kind === 'shot' && s) showSrc(i, at ?? srcAt(s, 0));
+    // Übergang: vom Beginn der Blende an, Leertaste spielt ihn ab
+    if (kind === 'join' && s) {
+      enterLive();
+      liveView.pause();
+      liveView.seek(geo.starts[i + 1] ?? 0);
+    }
+    if (tab !== 'clip') {
+      tab = 'clip';
+      drawSettings();
+    }
     drawInspector();
     drawStrip();
   }
+
+  // --- Abspielkopf und Steuerleiste ---
+  /** Lage im Film: Shot-Starts aus derselben Rechnung wie der Server (cutTimeline), Endkarte hinten an. */
+  function layout() {
+    const lens = st.shots.map((s) => len(s) ?? UNKNOWN_LEN);
+    const blends = st.joins.map(blend);
+    const end = !!st.endcard && st.shots.length > 0;
+    const { starts, total: sum } = cutTimeline(end ? [...lens, st.endcardSeconds] : lens, end ? [...blends, blend(st.def)] : blends);
+    return { lens, starts, total: sum, end };
+  }
+  let geo = layout();
+  const shown = () => Math.max(span, geo.total);
+  const pps = () => (Math.max(160, scroller.clientWidth - 16) / shown()) * zoom;
+  function filmTime(): number | null {
+    if (showing === 'film') return player.currentTime;
+    return showing === 'live' ? liveView.time() : null;
+  }
+  function drawHead() {
+    const ft = filmTime();
+    playhead.classList.toggle('hidden', ft === null);
+    if (ft !== null) playhead.style.left = `${ft * pps()}px`;
+    const end = showing === 'film' && Number.isFinite(player.duration) ? player.duration : geo.total;
+    timeEl.innerHTML = '';
+    timeEl.append(clock(ft ?? 0), h('span', { class: 'cut-time-total' }, ` / ${clock(end)}`));
+    playBtn.textContent = (showing === 'film' ? player.paused : !liveView.playing()) ? '▶' : '❚❚';
+  }
+  function step(d: number) {
+    if (showing === 'film') {
+      player.pause();
+      player.currentTime = Math.max(0, player.currentTime + d);
+      return;
+    }
+    if (!st.shots.length) return;
+    enterLive();
+    liveView.pause();
+    liveView.seek(liveView.time() + d);
+  }
+  function seekEdge(toEnd: boolean) {
+    if (showing === 'film') {
+      player.currentTime = toEnd && Number.isFinite(player.duration) ? player.duration : 0;
+      return;
+    }
+    if (!st.shots.length) return;
+    enterLive();
+    liveView.seek(toEnd ? geo.total : 0);
+  }
+  /** Klick in den Zeitstrahl: im fertigen Film dorthin, sonst live an diese Stelle; der Shot dort wird gewählt. */
+  function seekFilm(x: number) {
+    const tt = Math.max(0, x / pps());
+    if (showing === 'film') {
+      player.currentTime = tt;
+      return;
+    }
+    if (!st.shots.length) return;
+    enterLive();
+    liveView.seek(tt);
+    const loc = cutLocate(geo.starts.slice(0, st.shots.length), geo.lens, tt);
+    // Bedienfeld nur bei einem anderen Shot neu bauen, beim Ziehen ruckelte das
+    if (loc && !(sel?.kind === 'shot' && sel.i === loc.i)) {
+      sel = { kind: 'shot', i: loc.i };
+      if (tab !== 'clip') {
+        tab = 'clip';
+        drawSettings();
+      }
+      drawInspector();
+      drawStrip();
+    }
+  }
+  // Von der Bildspur aus messen: Lineal, Spuren und Abspielkopf beginnen dort, nicht am Rand der Fläche
+  const xIn = (e: MouseEvent) => e.clientX - strip.getBoundingClientRect().left;
+  /** Ziehen an Lineal oder Abspielkopf: Zeiger festhalten, damit ringsum nichts markiert wird. */
+  let scrubbing = false;
+  for (const el of [ruler, playhead]) {
+    el.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      scrubbing = true;
+      if (showing === 'film') player.pause();
+      else liveView.pause();
+      el.setPointerCapture(e.pointerId);
+      seekFilm(xIn(e));
+    });
+    el.addEventListener('pointermove', (e) => { if (scrubbing) seekFilm(xIn(e)); });
+    el.addEventListener('pointerup', () => { scrubbing = false; });
+    el.addEventListener('pointercancel', () => { scrubbing = false; });
+  }
+  new ResizeObserver(() => { if (scroller.clientWidth) drawStrip(); }).observe(scroller);
 
   /** onInput darf den Wert begrenzen und zurückgeben; Regler und Anzeige folgen dann dem echten Wert. */
   function slider(label: string, min: number, max: number, step: number, value: number, show: (v: number) => string, onInput: (v: number) => number | void): HTMLElement {
@@ -217,6 +454,15 @@ export function cutView(onMarks: () => void): Cut {
     return h('div', { class: 'field' }, h('span', { class: 'lbl' }, label), h('div', { class: 'segs', style: `--n:${values.length}` }, ...buttons));
   }
 
+  /** Übergangsart als Auswahl, Dauer als Regler (bei hartem Schnitt ausgeblendet). */
+  function transFields(j: Trans, label: string): HTMLElement[] {
+    const dur = slider(t('cut.duration'), 0.1, 2, 0.1, j.duration, sec, (v) => { j.duration = v; save(); });
+    dur.classList.toggle('hidden', j.kind === 'cut');
+    const kindSel = h('select', {}, ...KINDS.map((k) => h('option', { value: k, selected: k === j.kind }, t(KIND_KEY[k]))));
+    kindSel.addEventListener('change', () => { j.kind = kindSel.value as Kind; dur.classList.toggle('hidden', j.kind === 'cut'); save(); });
+    return [h('label', {}, h('span', { class: 'lbl' }, label), kindSel), dur];
+  }
+
   function drawInspector() {
     const s = sel?.kind === 'shot' ? st.shots[sel.i] : undefined;
     const j = sel?.kind === 'join' ? st.joins[sel.i] : undefined;
@@ -224,9 +470,12 @@ export function cutView(onMarks: () => void): Cut {
       const n = sel.i + 1;
       if (s.duration === null) return void inspector.replaceChildren(h('p', { class: 'cut-hint' }, t('cut.loading')));
       const d = s.duration;
-      const seek = (x: number) => { player.pause(); player.currentTime = x; };
+      const i = sel.i;
+      const seek = (x: number) => showSrc(sel?.i ?? 0, x);
+      const next = st.joins[i];
       inspector.replaceChildren(
-        h('strong', { class: 'cut-inspect-title' }, t('cut.shot', { n })),
+        h('div', { class: 'cut-inspect-head' }, h('img', { src: imageUrl(s.id, 'thumb'), alt: '' }),
+          h('div', {}, h('strong', { class: 'cut-inspect-title' }, t('cut.shot', { n })), h('div', { class: 'cut-hint' }, `${sec(len(s) ?? d)} / ${sec(d)}`))),
         slider(t('cut.start'), 0, d, 0.04, s.start, sec, (v) => { s.start = Math.max(0, Math.min(v, (s.end ?? d) - 0.1)); seek(s.start); save(); return s.start; }),
         slider(t('cut.end'), 0, d, 0.04, s.end ?? d, sec, (v) => {
           s.end = v >= d - 0.02 ? null : Math.max(v, s.start + 0.1);
@@ -234,21 +483,28 @@ export function cutView(onMarks: () => void): Cut {
           save();
           return s.end ?? d;
         }),
-        segs(t('cut.speed'), SPEEDS, s.speed, (v) => `${v.toLocaleString(lang)}×`, (v) => { s.speed = v; player.playbackRate = v; save(); }),
-        segs(t('cut.direction'), DIRS, s.reverse ? 'rev' : 'fwd', (v) => t(v === 'rev' ? 'cut.dir.rev' : 'cut.dir.fwd'), (v) => { s.reverse = v === 'rev'; flag.classList.toggle('hidden', !s.reverse); save(); drawStrip(); }),
-        h('button', { type: 'button', class: 'button ghost', onclick: () => { s.start = 0; s.end = null; s.speed = 1; s.reverse = false; save(); select('shot', sel?.i ?? 0); } }, t('cut.whole')),
+        segs(t('cut.speed'), SPEEDS, s.speed, (v) => `${v.toLocaleString(lang)}×`, (v) => { s.speed = v; save(); }),
+        segs(t('cut.direction'), DIRS, s.reverse ? 'rev' : 'fwd', (v) => t(v === 'rev' ? 'cut.dir.rev' : 'cut.dir.fwd'), (v) => { s.reverse = v === 'rev'; save(); }),
+        h('div', { class: 'cut-sep' }),
+        h('span', { class: 'lbl' }, t('cut.clipColor')),
+        h('p', { class: 'cut-hint' }, t('cut.clipColorHint')),
+        ...CLIP_GRADE_KEYS.map((k) => slider(t(`cut.g.${k}`), -1, 1, 0.05, s.color?.[k] ?? 0, signed, (v) => {
+          const c = s.color ?? { ...NEUTRAL_GRADE };
+          c[k] = Math.round(v * 100) / 100;
+          s.color = gradeActive(c) ? c : null;
+          save();
+        })),
+        ...(s.color ? [h('button', { type: 'button', class: 'button ghost', onclick: () => { s.color = null; save(); drawInspector(); } }, t('cut.clipColorReset'))] : []),
+        h('div', { class: 'cut-sep' }),
+        h('div', { class: 'pg-actions' },
+          h('button', { type: 'button', class: 'button ghost', onclick: () => { s.start = 0; s.end = null; s.speed = 1; s.reverse = false; save(); select('shot', i); } }, t('cut.whole')),
+          h('button', { type: 'button', class: 'button ghost', onclick: () => remove(i) }, t('cut.removeShot'))),
+        ...(next ? [h('div', { class: 'cut-sep' }), ...transFields(next, t('cut.joinTo', { n: n + 1 }))] : []),
       );
       return;
     }
     if (j && sel) {
-      const i = sel.i;
-      const dur = slider(t('cut.duration'), 0.1, 2, 0.1, j.duration, sec, (v) => { j.duration = v; save(); });
-      dur.classList.toggle('hidden', j.kind === 'cut');
-      inspector.replaceChildren(
-        h('strong', { class: 'cut-inspect-title' }, t('cut.join', { a: i + 1, b: i + 2 })),
-        segs(t('cut.kind'), KINDS, j.kind, (k) => t(KIND_KEY[k]), (k) => { j.kind = k; dur.classList.toggle('hidden', k === 'cut'); save(); }),
-        dur,
-      );
+      inspector.replaceChildren(h('strong', { class: 'cut-inspect-title' }, t('cut.join', { a: sel.i + 1, b: sel.i + 2 })), ...transFields(j, t('cut.kind')));
       return;
     }
     inspector.replaceChildren(h('p', { class: 'cut-hint' }, t(st.shots.length ? 'cut.hintSelect' : 'cut.hintEmpty')));
@@ -265,53 +521,126 @@ export function cutView(onMarks: () => void): Cut {
   }
 
   let dragFrom: number | null = null;
+  /** Am Abspielkopf teilen: zwei Shots aus derselben Quelle, harter Schnitt dazwischen. */
+  function split() {
+    const ft = showing === 'live' ? liveView.time() : null;
+    // Liegt der Abspielkopf im gewählten Shot, gilt dieser; in einer Blende fände cutLocate sonst den späteren
+    const k = sel?.kind === 'shot' ? sel.i : -1;
+    const inSel = ft !== null && k >= 0 && ft >= (geo.starts[k] ?? 0) && ft <= (geo.starts[k] ?? 0) + (geo.lens[k] ?? 0);
+    const loc = ft === null ? null : inSel ? { i: k, local: ft - (geo.starts[k] ?? 0) } : cutLocate(geo.starts.slice(0, st.shots.length), geo.lens, ft);
+    const s = loc ? st.shots[loc.i] : undefined;
+    if (!loc || !s || s.duration === null) return void (error.textContent = t('cut.splitNoHead'));
+    const parts = cutSplit({ ...s, duration: s.duration }, loc.local);
+    if (!parts) return void (error.textContent = t('cut.splitTooShort'));
+    error.textContent = '';
+    const [a, b] = parts;
+    const second: Shot = { ...s, ...b, color: s.color && { ...s.color } };
+    st.shots.splice(loc.i, 1, { ...s, ...a }, second);
+    st.joins.splice(loc.i, 0, { kind: 'cut', duration: st.def.duration });
+    save();
+    select('shot', loc.i + 1, srcAt(second, 0));
+  }
+
+  /** Stand aus dem Verlauf; die Dauer der Quellen kommt aus dem Gemerkten statt neu geladen. */
+  function restore(snap: string | null) {
+    if (snap === null) return;
+    lastCommit = 0;
+    st = sane(JSON.parse(snap));
+    st.shots.forEach((s) => { s.duration = known.get(s.id) ?? null; probe(s); });
+    normalize();
+    if (sel && sel.i >= (sel.kind === 'shot' ? st.shots.length : st.joins.length)) sel = null;
+    save();
+    drawSettings();
+    drawInspector();
+  }
+
+  window.addEventListener('keydown', (e) => {
+    if (stage.classList.contains('hidden') || (e.target as HTMLElement | null)?.closest('input:not([type=range]), textarea, select')) return;
+    const k = e.key.toLowerCase();
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && k === 'z') { e.preventDefault(); return restore(e.shiftKey ? hist.redo() : hist.undo()); }
+    if (mod && k === 'y') { e.preventDefault(); return restore(hist.redo()); }
+    if (k === 's' && !mod && !e.altKey) { e.preventDefault(); split(); }
+    // Der Player selbst schaltet mit Leertaste schon um; sonst liefe es doppelt
+    if (k === ' ' && !mod && !e.altKey && e.target !== player) { e.preventDefault(); togglePlay(); }
+  });
+  /** Zeitstrahl: Clips so breit wie lang, Übergänge auf der Schnittkante, Spuren für Logo und Musik. */
   function drawStrip() {
+    geo = layout();
+    const p = pps();
+    lanes.style.width = `${Math.ceil(shown() * p) + 16}px`;
+    // Lineal: kleinster Abstand, bei dem zwei Marken mindestens 50 px auseinander liegen
+    const every = [0.5, 1, 2, 5, 10, 15, 30, 60].find((x) => x * p >= 50) ?? 120;
+    const ticks: HTMLElement[] = [];
+    for (let x = 0; x <= shown() + 1e-6; x += every) ticks.push(h('span', { style: `left:${x * p}px` }, x ? `${x.toLocaleString(lang)}` : '0 s'));
+    ruler.replaceChildren(...ticks);
+
+    const items: HTMLElement[] = [];
     const cards: HTMLElement[] = [];
+    /** Vorschaubild in seinem Format wiederholt wie ein Filmstreifen, nicht auf die Clipbreite gestreckt. */
+    const frames = (id: string) => h('div', { class: 'cut-frames', style: `background-image:url("${imageUrl(id, 'thumb')}")` });
     st.shots.forEach((s, i) => {
-      if (i > 0) {
-        const j = st.joins[i - 1] as Trans;
-        const chip = h('button', {
-          type: 'button', class: `cut-join${tooLong(i - 1) ? ' bad' : ''}${sel?.kind === 'join' && sel.i === i - 1 ? ' on' : ''}`,
-          title: tooLong(i - 1) ? t('cut.tooLong') : t('cut.joinTitle'), onclick: () => select('join', i - 1),
-        }, h('span', {}, t(KIND_KEY[j.kind])), j.kind === 'cut' ? null : h('small', {}, sec(j.duration)));
-        // Ablegen auf einem Übergang = vor den Shot dahinter
-        chip.dataset.before = String(i);
-        cards.push(chip);
-      }
       const l = len(s);
       const rm = h('button', { type: 'button', class: 'drop-clear', title: t('drop.remove') }, '×');
       rm.addEventListener('click', (e) => { e.stopPropagation(); remove(i); });
       const card = h('div', {
         class: `cut-shot${sel?.kind === 'shot' && sel.i === i ? ' on' : ''}${missing.has(s.id) ? ' gone' : ''}`, draggable: true, title: missing.has(s.id) ? t('cut.gone') : '',
-      }, h('img', { src: imageUrl(s.id, 'thumb'), alt: '' }), h('span', { class: 'bar-n' }, String(i + 1)),
-      h('span', { class: 'cut-len' }, l === null ? '…' : sec(l), s.speed !== 1 ? ` · ${s.speed.toLocaleString(lang)}×` : '', s.reverse ? ' · ⟲' : ''), rm);
+        style: `left:${(geo.starts[i] ?? 0) * p}px;width:${Math.max(18, (geo.lens[i] ?? 0) * p)}px`,
+      }, frames(s.id),
+      ...(s.color ? [h('span', { class: 'cut-dot', title: t('cut.colorDot') })] : []),
+      h('span', { class: 'cut-len' }, `${i + 1} · `, l === null ? '…' : sec(l), s.speed !== 1 ? ` · ${s.speed.toLocaleString(lang)}×` : '', s.reverse ? ' · ⟲' : ''), rm);
       card.dataset.i = String(i);
-      card.addEventListener('click', () => select('shot', i));
+      // Klick zeigt den Shot an genau dieser Stelle
+      card.addEventListener('click', (e) => {
+        const local = Math.min(Math.max(0, (xIn(e) / p) - (geo.starts[i] ?? 0)), geo.lens[i] ?? 0);
+        select('shot', i, srcAt(s, local));
+      });
       card.addEventListener('dragstart', (e) => { dragFrom = i; e.dataTransfer?.setData('text/plain', String(i)); });
       card.addEventListener('dragend', () => { dragFrom = null; });
-      cards.push(card);
+      items.push(card);
     });
+    /** Überlappung zweier Clips als Band (harter Schnitt = Strich), Karte mit Name und Dauer mittig darüber in eigener Zeile. */
+    const joinAt = (k: number, j: Trans, bad: boolean, room: number, extra: { cls: string; title: string; on?: boolean; pick?: () => void }) => {
+      const from = (geo.starts[k] ?? 0) * p;
+      const w = blend(j) * p;
+      items.push(h('div', { class: `cut-blend${w ? '' : ' hard'}${bad ? ' bad' : ''}`, style: `left:${from}px;width:${w}px` }));
+      const text = `${KIND_MARK[j.kind]} ${t(KIND_KEY[j.kind])}${j.kind === 'cut' ? '' : ` ${sec(j.duration)}`}`;
+      cards.push(h(extra.pick ? 'button' : 'span', {
+        type: 'button', class: `cut-join ${extra.cls}${bad ? ' bad' : ''}${extra.on ? ' on' : ''}`,
+        style: `left:${from + w / 2}px;max-width:${Math.max(28, room * p - 4)}px`, title: `${text}${bad ? ` – ${t('cut.tooLong')}` : ''}${extra.title}`,
+        ...(extra.pick ? { onclick: extra.pick } : {}),
+      }, text));
+    };
+    st.joins.forEach((j, i) => joinAt(i + 1, j, tooLong(i), Math.min(geo.lens[i] ?? 0, geo.lens[i + 1] ?? 0), { cls: '', title: '', on: sel?.kind === 'join' && sel.i === i, pick: () => select('join', i) }));
     const lastLen = st.shots.length ? len(st.shots[st.shots.length - 1] as Shot) : null;
     const endBad = !!st.endcard && lastLen !== null && blend(st.def) >= Math.min(lastLen, st.endcardSeconds);
-    if (st.endcard && st.shots.length) {
-      cards.push(h('span', { class: `cut-join fixed${endBad ? ' bad' : ''}`, title: endBad ? t('cut.tooLong') : t('cut.endJoin') },
-        h('span', {}, t(KIND_KEY[st.def.kind])), st.def.kind === 'cut' ? null : h('small', {}, sec(st.def.duration))));
-      cards.push(h('div', { class: 'cut-shot fixed' }, h('img', { src: imageUrl(st.endcard, 'thumb'), alt: '' }), h('span', { class: 'cut-len' }, `${t('cut.endcard')} · ${sec(st.endcardSeconds)}`)));
+    if (geo.end && st.endcard) {
+      const k = st.shots.length;
+      items.push(h('div', { class: 'cut-shot fixed', style: `left:${(geo.starts[k] ?? 0) * p}px;width:${Math.max(18, st.endcardSeconds * p)}px`, onclick: () => { tab = 'logo'; drawSettings(); } },
+        frames(st.endcard), h('span', { class: 'cut-len' }, `${t('cut.endcard')} · ${sec(st.endcardSeconds)}`)));
+      joinAt(k, st.def, endBad, Math.min(geo.lens[k - 1] ?? 0, st.endcardSeconds), { cls: 'fixed', title: ` · ${t('cut.endJoin')}` });
     }
-    strip.replaceChildren(...(cards.length ? cards : [h('p', { class: 'cut-empty' }, t('cut.empty'))]));
+    strip.replaceChildren(...(items.length ? items : [h('p', { class: 'cut-empty' }, t('cut.empty'))]));
+    joinRow.replaceChildren(...cards);
+
+    const bar = (cls: string, text: string, to: Tab) => h('div', { class: `cut-bar ${cls}`, style: `width:${Math.max(40, geo.total * p)}px`, onclick: () => { tab = to; drawSettings(); } }, text);
+    logoTrack.replaceChildren(...(st.logo && st.shots.length ? [bar('logo', `${t('cut.track.logo')} · ${t(CORNER_KEY[st.logoPosition])} · ${pct(st.logoScale)}`, 'logo')] : []));
+    musicTrack.replaceChildren(...(st.music && st.shots.length ? [bar('music', `♪ ${st.music.name} · ${pct(st.musicVolume)}`, 'sound')] : []));
+
     const lengths = st.shots.map(len);
     total.classList.remove('bad');
     total.title = '';
     if (lengths.some((l) => l === null) || !lengths.length) total.textContent = st.shots.length ? '…' : '';
     else {
-      const end = st.endcard ? st.endcardSeconds - blend(st.def) : 0;
-      const sum = (lengths as number[]).reduce((a, b) => a + b, 0) - st.joins.reduce((a, j) => a + blend(j), 0) + end;
-      total.textContent = t('cut.total', { d: sec(Math.max(0, sum)) });
+      const sum = Math.max(0, geo.total);
+      total.textContent = t('cut.total', { d: sec(sum) });
       if (st.fadeIn + st.fadeOut > sum) {
         total.classList.add('bad');
         total.title = t('cut.fadesTooLong');
       }
     }
+    if (showing === 'live') liveView.refresh();
+    drawHead();
   }
 
   strip.addEventListener('dragover', (e) => { e.preventDefault(); strip.classList.add('over'); });
@@ -326,11 +655,9 @@ export function cutView(onMarks: () => void): Cut {
       return void api.generation(id).then((g) => add(g)).catch((err: Error) => { error.textContent = err.message; });
     }
     if (dragFrom === null) return;
-    const hit = (e.target as HTMLElement).closest<HTMLElement>('.cut-shot[data-i], .cut-join[data-before]');
+    const hit = (e.target as HTMLElement).closest<HTMLElement>('.cut-shot[data-i]');
     // Übergänge bleiben an ihrer Stelle im Streifen, nur die Shots wandern
-    let to = st.shots.length - 1;
-    if (hit?.dataset.i !== undefined) to = Number(hit.dataset.i);
-    else if (hit?.dataset.before !== undefined) to = Number(hit.dataset.before) - (dragFrom < Number(hit.dataset.before) ? 1 : 0);
+    const to = hit?.dataset.i !== undefined ? Number(hit.dataset.i) : st.shots.length - 1;
     const [moved] = st.shots.splice(dragFrom, 1);
     if (moved) st.shots.splice(to, 0, moved);
     dragFrom = null;
@@ -343,9 +670,10 @@ export function cutView(onMarks: () => void): Cut {
     if (!g.video || g.status !== 'done') return void (error.textContent = t('cut.onlyVideo'));
     error.textContent = '';
     if (st.shots.length) st.joins.push({ ...st.def });
-    const s: Shot = { id: g.id, duration: null, start: 0, end: null, speed: 1, reverse: false };
+    const s: Shot = { id: g.id, duration: null, start: 0, end: null, speed: 1, reverse: false, color: null };
     st.shots.push(s);
     probe(s);
+    if (showing === null) enterLive();
     save();
     drawInspector();
   }
@@ -371,11 +699,9 @@ export function cutView(onMarks: () => void): Cut {
     return new Map([...m].map(([id, n]) => [id, n.join(',')]));
   }
 
-  // --- Links: Einstellungen ---
+  // --- Links: Reiter ---
   const settings = h('div', { class: 'section cut-settings hidden' });
   const musicInput = h('input', { type: 'file', accept: 'audio/*,.mp3,.wav,.m4a,.aac,.flac,.ogg', class: 'hidden' });
-  const previewBtn = h('button', { type: 'button', class: 'button ghost' }, t('cut.preview'));
-  const clearBtn = h('button', { type: 'button', class: 'button ghost' }, t('cut.clear'));
 
   function imageDrop(label: string, value: string | null, onSet: (id: string | null) => void): HTMLElement {
     const box = value
@@ -402,60 +728,72 @@ export function cutView(onMarks: () => void): Cut {
     const looks = segs<'neutral' | GradeLook | ''>(t('cut.look'), LOOKS, current, (l) => t(`cut.look.${l || 'neutral'}`), (l) => {
       if (!l) return;
       st.grade = { ...(l === 'neutral' ? NEUTRAL_GRADE : GRADE_LOOKS[l]) };
-      live.set(st.grade, liveOn);
       redraw();
     });
     return [
-      h('span', { class: 'lbl' }, t('cut.grade')),
+      h('p', { class: 'cut-hint' }, t('cut.gradeHint')),
       looks,
       ...GRADE_KEYS.map((k) => slider(t(`cut.g.${k}`), gradeMin(k), 1, 0.05, st.grade[k], signed, (v) => {
         st.grade[k] = Math.round(v * 100) / 100;
         looks.querySelectorAll('.seg.on').forEach((b) => b.classList.remove('on'));
-        live.set(st.grade, liveOn);
         save();
       })),
-      h('p', { class: 'cut-hint' }, t('cut.gradeHint')),
+      h('button', { type: 'button', class: 'button ghost', onclick: () => { st.grade = { ...NEUTRAL_GRADE }; redraw(); } }, t('cut.gradeReset')),
     ];
+  }
+
+  function tabContent(redraw: () => void): HTMLElement[] {
+    if (tab === 'clip') return [inspector];
+    if (tab === 'film') {
+      const fadeSel = (value: number, onPick: (v: number) => void) => {
+        const s = h('select', {}, ...FADES.map((f) => h('option', { value: f, selected: f === value }, f ? sec(f) : t('cut.off'))));
+        s.addEventListener('change', () => { onPick(Number(s.value)); save(); });
+        return s;
+      };
+      return [
+        ...transFields(st.def, t('cut.defJoin')),
+        h('button', { type: 'button', class: 'button ghost', onclick: () => { st.joins = st.joins.map(() => ({ ...st.def })); save(); drawInspector(); } }, t('cut.applyAll')),
+        h('div', { class: 'cut-grid' },
+          h('label', {}, h('span', { class: 'lbl' }, t('cut.fadeIn')), fadeSel(st.fadeIn, (v) => { st.fadeIn = v; })),
+          h('label', {}, h('span', { class: 'lbl' }, t('cut.fadeOut')), fadeSel(st.fadeOut, (v) => { st.fadeOut = v; }))),
+      ];
+    }
+    if (tab === 'sound') {
+      const musicRow = st.music
+        ? h('div', { class: 'bar-tile' }, h('span', { class: 'drop-name' }, `♪ ${st.music.name}`),
+          h('button', { type: 'button', class: 'drop-clear', title: t('drop.remove'), onclick: () => { st.music = null; redraw(); } }, '×'))
+        : h('button', { type: 'button', class: 'button ghost', onclick: () => musicInput.click() }, t('cut.musicPick'));
+      return [
+        h('div', { class: 'field' }, h('span', { class: 'lbl' }, t('cut.music')), musicRow, musicInput),
+        ...(st.music ? [
+          slider(t('cut.musicVolume'), 0, 1.5, 0.05, st.musicVolume, pct, (v) => { st.musicVolume = v; save(); }),
+          slider(t('cut.shotVolume'), 0, 1, 0.05, st.shotVolume, pct, (v) => { st.shotVolume = v; save(); }),
+        ] : [h('p', { class: 'cut-hint' }, t('cut.musicHint'))]),
+      ];
+    }
+    if (tab === 'logo') {
+      const posSel = h('select', {}, ...CORNERS.map((c) => h('option', { value: c, selected: c === st.logoPosition }, t(CORNER_KEY[c]))));
+      posSel.addEventListener('change', () => { st.logoPosition = posSel.value as Corner; save(); });
+      return [
+        imageDrop(t('cut.logo'), st.logo, (id) => { st.logo = id; redraw(); }),
+        ...(st.logo ? [h('label', {}, h('span', { class: 'lbl' }, t('cut.logoPos')), posSel),
+          slider(t('cut.logoSize'), 0.05, 0.3, 0.01, st.logoScale, pct, (v) => { st.logoScale = v; save(); })] : []),
+        h('div', { class: 'cut-sep' }),
+        imageDrop(t('cut.endcard'), st.endcard, (id) => { st.endcard = id; redraw(); }),
+        ...(st.endcard ? [slider(t('cut.endcardSeconds'), 1, 5, 0.5, st.endcardSeconds, sec, (v) => { st.endcardSeconds = v; save(); })] : []),
+      ];
+    }
+    return gradeFields(redraw);
   }
 
   function drawSettings() {
     const redraw = () => { save(); drawSettings(); };
-    const defDur = slider(t('cut.duration'), 0.1, 2, 0.1, st.def.duration, sec, (v) => { st.def.duration = v; save(); });
-    defDur.classList.toggle('hidden', st.def.kind === 'cut');
-    const kindSel = h('select', {}, ...KINDS.map((k) => h('option', { value: k, selected: k === st.def.kind }, t(KIND_KEY[k]))));
-    kindSel.addEventListener('change', () => { st.def.kind = kindSel.value as Kind; defDur.classList.toggle('hidden', st.def.kind === 'cut'); save(); });
-    const fadeSel = (value: number, onPick: (v: number) => void) => {
-      const s = h('select', {}, ...FADES.map((f) => h('option', { value: f, selected: f === value }, f ? sec(f) : t('cut.off'))));
-      s.addEventListener('change', () => { onPick(Number(s.value)); save(); });
-      return s;
-    };
-    const musicRow = st.music
-      ? h('div', { class: 'bar-tile' }, h('span', { class: 'drop-name' }, `♪ ${st.music.name}`),
-        h('button', { type: 'button', class: 'drop-clear', title: t('drop.remove'), onclick: () => { st.music = null; redraw(); } }, '×'))
-      : h('button', { type: 'button', class: 'button ghost', onclick: () => musicInput.click() }, t('cut.musicPick'));
-    const posSel = h('select', {}, ...CORNERS.map((c) => h('option', { value: c, selected: c === st.logoPosition }, t(CORNER_KEY[c]))));
-    posSel.addEventListener('change', () => { st.logoPosition = posSel.value as Corner; save(); });
-
     settings.replaceChildren(
-      h('div', { class: 'field' }, h('span', { class: 'lbl' }, t('cut.defJoin')), kindSel),
-      defDur,
-      h('button', { type: 'button', class: 'button ghost', onclick: () => { st.joins = st.joins.map(() => ({ ...st.def })); save(); drawInspector(); } }, t('cut.applyAll')),
-      h('div', { class: 'cut-grid' },
-        h('label', {}, h('span', { class: 'lbl' }, t('cut.fadeIn')), fadeSel(st.fadeIn, (v) => { st.fadeIn = v; })),
-        h('label', {}, h('span', { class: 'lbl' }, t('cut.fadeOut')), fadeSel(st.fadeOut, (v) => { st.fadeOut = v; }))),
-      h('div', { class: 'field' }, h('span', { class: 'lbl' }, t('cut.music')), musicRow, musicInput),
-      ...(st.music ? [
-        slider(t('cut.musicVolume'), 0, 1.5, 0.05, st.musicVolume, pct, (v) => { st.musicVolume = v; save(); }),
-        slider(t('cut.shotVolume'), 0, 1, 0.05, st.shotVolume, pct, (v) => { st.shotVolume = v; save(); }),
-      ] : []),
-      imageDrop(t('cut.logo'), st.logo, (id) => { st.logo = id; redraw(); }),
-      ...(st.logo ? [h('label', {}, h('span', { class: 'lbl' }, t('cut.logoPos')), posSel),
-        slider(t('cut.logoSize'), 0.05, 0.3, 0.01, st.logoScale, pct, (v) => { st.logoScale = v; save(); })] : []),
-      imageDrop(t('cut.endcard'), st.endcard, (id) => { st.endcard = id; redraw(); }),
-      ...(st.endcard ? [slider(t('cut.endcardSeconds'), 1, 5, 0.5, st.endcardSeconds, sec, (v) => { st.endcardSeconds = v; save(); })] : []),
-      ...gradeFields(redraw),
-      segs(t('cut.format'), ['mp4', 'webm'] as const, st.format, (f) => f.toUpperCase(), (f) => { st.format = f; save(); }),
-      h('div', { class: 'pg-actions' }, previewBtn, clearBtn),
+      h('div', { class: 'cut-tabs', role: 'tablist' }, ...TABS.map((k) => h('button', {
+        type: 'button', role: 'tab', 'aria-selected': k === tab ? 'true' : 'false', class: `cut-tab${k === tab ? ' on' : ''}`, onclick: () => { tab = k; drawSettings(); },
+      }, t(TAB_KEY[k])))),
+      ...tabContent(redraw),
+      h('div', { class: 'cut-foot' }, segs(t('cut.format'), ['mp4', 'webm'] as const, st.format, (f) => f.toUpperCase(), (f) => { st.format = f; save(); })),
     );
   }
 
@@ -483,11 +821,13 @@ export function cutView(onMarks: () => void): Cut {
     prev = null;
     undo.classList.add('hidden');
     sel = null;
+    liveView.pause();
+    liveView.el.classList.add('hidden');
     player.removeAttribute('src');
-    flag.classList.add('hidden');
-    liveOn = false;
-    live.set(st.grade, false);
+    showing = null;
     player.load();
+    player.classList.add('hidden');
+    blank.classList.remove('hidden');
     status.textContent = '';
     save();
     drawSettings();
@@ -504,7 +844,7 @@ export function cutView(onMarks: () => void): Cut {
       fade: blend(st.def),
       joins: st.joins.map(join),
       endJoin: join(st.def),
-      edits: st.shots.map((s) => ({ ...(s.start > 0 ? { start: s.start } : {}), ...(s.end !== null ? { end: s.end } : {}), ...(s.speed !== 1 ? { speed: s.speed } : {}), ...(s.reverse ? { reverse: true } : {}) })),
+      edits: st.shots.map((s) => ({ ...(s.start > 0 ? { start: s.start } : {}), ...(s.end !== null ? { end: s.end } : {}), ...(s.speed !== 1 ? { speed: s.speed } : {}), ...(s.reverse ? { reverse: true } : {}), ...(s.color ? { grade: s.color } : {}) })),
       fadeIn: st.fadeIn,
       fadeOut: st.fadeOut,
       format: st.format,
@@ -567,7 +907,7 @@ export function cutView(onMarks: () => void): Cut {
     };
     const num = (v: ParamValue | undefined, d: number) => (typeof v === 'number' ? v : d);
     const joins = json<{ duration: number; type?: Kind }[]>(p.joins);
-    const edits = json<{ start?: number; end?: number; speed?: number; reverse?: boolean }[]>(p.edits);
+    const edits = json<{ start?: number; end?: number; speed?: number; reverse?: boolean; grade?: unknown }[]>(p.edits);
     const fade = num(p.fade, 0);
     const end = json<{ duration: number; type?: Kind }>(p.endJoin);
     const asTrans = (j: { duration: number; type?: Kind }): Trans => (j.duration ? { kind: j.type ?? 'fade', duration: j.duration } : { kind: 'cut', duration: 0.5 });
@@ -580,7 +920,7 @@ export function cutView(onMarks: () => void): Cut {
     st = {
       ...fresh(),
       def,
-      shots: ids.map((id, i) => ({ id, duration: null, start: edits?.[i]?.start ?? 0, end: edits?.[i]?.end ?? null, speed: edits?.[i]?.speed ?? 1, reverse: edits?.[i]?.reverse === true })),
+      shots: ids.map((id, i) => ({ id, duration: null, start: edits?.[i]?.start ?? 0, end: edits?.[i]?.end ?? null, speed: edits?.[i]?.speed ?? 1, reverse: edits?.[i]?.reverse === true, color: parseClipGrade(edits?.[i]?.grade) })),
       joins: ids.slice(1).map((_, i) => {
         const j = joins?.[i];
         return j ? asTrans(j) : { ...def };
@@ -614,7 +954,6 @@ export function cutView(onMarks: () => void): Cut {
     undo.classList.add('hidden');
     sel = null;
     st.shots.forEach((s) => { probe(s); check(s); });
-    live.set(st.grade, liveOn);
     status.textContent = '';
     save();
     drawSettings();
@@ -624,6 +963,9 @@ export function cutView(onMarks: () => void): Cut {
   st.shots.forEach((s) => { probe(s); check(s); });
   drawSettings();
   drawInspector();
+  // Mit Schnitt gleich live am Anfang stehen, ohne leer
+  player.classList.add('hidden');
+  if (st.shots.length) enterLive();
   drawStrip();
-  return { settings, stage, toggle, add, marks, render, open };
+  return { settings, stage, preview: previewBtn, toggle, add, marks, render, open };
 }

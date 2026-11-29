@@ -39,14 +39,15 @@ It is also an MCP server, so Claude can direct whole clips for you.
 - Text to video, image to video, first plus last frame, with sound. Camera presets, or exact camera paths with Wan Fun Camera.
 - [Layout to video](#layout-to-video): a grey 3D animation sets camera and motion, one rendered frame sets the look.
 - Upscaling of images to 8K, and of videos and render sequences to 4K.
+- Background removal (BiRefNet, Lucida) with transparency, also as a layer mask in the image editor.
 - A video editor for cuts, transitions, trimming, speed, reverse, color grading with film grain and vignette, music, logo and end card.
-- An image editor to rework results between generations: layers, blend modes, opacity, hue/saturation and levels adjustment layers, brush and eraser, snapping, crop. Save to the gallery or send straight to an edit model.
+- An image editor to rework results between generations: layers with masks, blend modes, opacity, hue/saturation and levels adjustment layers, brush and eraser, lasso cut-outs, snapping, crop. Save to the gallery or send straight to an edit model.
 - A prompt assistant that writes good English prompts from short notes in any language.
 - Gallery with search and series, live preview, queue. English and German interface.
 
 ## Setup
 
-You need Windows 10 or 11, an NVIDIA GPU (tested with 24 GB) and about 10 GB plus 5 to 50 GB per model.
+You need Windows 10 or 11, an NVIDIA GPU with 12 GB or more (tested on 24 GB, simulated on 12 GB) and about 10 GB plus 5 to 50 GB per model. On 12 to 16 GB cards, plan 32 GB RAM for images and 64 GB for video.
 
 1. `git clone https://github.com/m-w-marker/brennglas.git` or download the ZIP. Pick a drive with free space, not your user folder.
 2. Double click `install.bat`. It sets up Node.js, ComfyUI, optionally ffmpeg, and the models you pick (nothing system wide).
@@ -131,6 +132,7 @@ Each model has its own license; Brennglas shows it before first use. Short summa
 | LTX-2.5 22B, Layout-To-Render | video with sound, layout to video | [LTX-2.x Community](https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2_x) | Below USD 10M yearly revenue. |
 | Wan 2.2 Fun Camera 14B | video with camera path | [Apache 2.0](https://huggingface.co/alibaba-pai/Wan2.2-Fun-A14B-Control-Camera) | Yes. |
 | SeedVR2 7B | upscaling | [Apache 2.0](https://huggingface.co/ByteDance-Seed/SeedVR2-7B) | Yes. |
+| BiRefNet, Lucida | background removal | [MIT](https://huggingface.co/ZhengPeng7/BiRefNet) | Yes. |
 | Gemma 4 E2B, Qwen 3.5 9B | prompt assistant | [Apache 2.0](https://huggingface.co/Qwen/Qwen3.5-9B) | Yes. |
 
 Missing a model? [Open an issue](https://github.com/m-w-marker/brennglas/issues).
@@ -142,9 +144,10 @@ Times measured on an RTX 3090 at 2 MP (video: the stated size). RTX 3060/4060-cl
 
 Every model also ran on a simulated 12 GB card at about the same speed: ComfyUI keeps the weights in system RAM and streams
 them to the GPU. On smaller cards RAM is the limit, not VRAM. For video on 12 GB cards NVIDIA recommends 540p.
+The RAM column is estimated from the measured memory use, not tested on a computer with that little RAM.
 
 <!-- model-speed:start -->
-| Model | RTX 3090 | With prompt enhancer | RAM for 12 to 16 GB cards |
+| Model | RTX 3090 | With prompt enhancer | Recommended RAM for 12 to 16 GB cards |
 |---|---|---|---|
 | Z-Image Turbo | image ~10 s | image ~38 s | 32 GB |
 | Krea 2 Turbo | image ~35 s | image ~38 s | 32 GB |
@@ -154,6 +157,8 @@ them to the GPU. On smaller cards RAM is the limit, not VRAM. For video on 12 GB
 | Wan 2.2 Fun Camera 14B | image to video ~1.6 min (480p, 5 s; 720p ~5.5 min) |  | 64 GB |
 | LTX-2.5 Layout-To-Render | layout to video ~1.7 min (720p, 5 s) |  | 64 GB |
 | SeedVR2 7B | upscale ~13 s (image to 4k) |  | 32 GB |
+| BiRefNet | background removal ~1 s (12 MP photo, model loaded) |  | 16 GB |
+| Lucida | background removal ~1 s (12 MP photo, model loaded) |  | 16 GB |
 <!-- model-speed:end -->
 
 ## Model files
@@ -261,6 +266,22 @@ Log in, open the model page and accept the license once. Then their links work i
 |---|---|---|
 | [gemma4_e2b_it_int8_convrot.safetensors](https://huggingface.co/Comfy-Org/gemma-4/resolve/main/text_encoders/gemma4_e2b_it_int8_convrot.safetensors) | `text_encoders` | language model |
 | [qwen3.5_9b_w4a8_gptq.safetensors](https://huggingface.co/Comfy-Org/Qwen3.5/resolve/main/text_encoders/qwen3.5_9b_w4a8_gptq.safetensors) | `text_encoders` | language model |
+
+</details>
+
+<details><summary>BiRefNet</summary>
+
+| File | Folder | Purpose |
+|---|---|---|
+| [birefnet.safetensors](https://huggingface.co/Comfy-Org/BiRefNet/resolve/main/background_removal/birefnet.safetensors) | `background_removal` | model |
+
+</details>
+
+<details><summary>Lucida</summary>
+
+| File | Folder | Purpose |
+|---|---|---|
+| [lucida.safetensors](https://huggingface.co/Comfy-Org/BiRefNet/resolve/main/background_removal/lucida.safetensors) | `background_removal` | model |
 
 </details>
 <!-- model-files:end -->

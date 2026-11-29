@@ -4,7 +4,7 @@ import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, rmS
 import { join } from 'node:path';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import sharp from 'sharp';
-import { gradeActive, MAX_EXTRA_VIEWS, parseEditProject, parseGrade, SHEET_PANELS, SHEET_SIZE, sheetTemplateDefault } from '@brennglas/shared';
+import { AUDIO_NAME, gradeActive, MAX_EXTRA_VIEWS, parseClipGrade, parseEditProject, parseGrade, SHEET_PANELS, SHEET_SIZE, sheetTemplateDefault } from '@brennglas/shared';
 import type { ClaudeConfig, FigureKind, FigureSheetRequest, GenerateRequest, ImageSource, ModelInfo, UploadResult, WorkflowInfo } from '@brennglas/shared';
 import type { Workflow } from '../comfy/workflow.ts';
 import { concatClips, frameAt, probe, type ConcatOptions } from '../clips.ts';
@@ -49,11 +49,11 @@ const AUDIO_EXT: Record<string, string> = {
   'audio/flac': 'flac', 'audio/x-flac': 'flac', 'audio/ogg': 'ogg',
 };
 
-/** Video mit Range-Anfragen, sonst kann der Player nicht springen. */
-function sendVideo(range: string | undefined, reply: FastifyReply, file: string) {
+/** Video (oder Ton) mit Range-Anfragen, sonst kann der Player nicht springen. */
+function sendVideo(range: string | undefined, reply: FastifyReply, file: string, type = file.endsWith('.webm') ? 'video/webm' : 'video/mp4') {
   const size = statSync(file).size;
   const m = /^bytes=(\d*)-(\d*)$/.exec(range ?? '');
-  reply.type(file.endsWith('.webm') ? 'video/webm' : 'video/mp4').header('accept-ranges', 'bytes');
+  reply.type(type).header('accept-ranges', 'bytes');
   if (!m || (m[1] === '' && m[2] === '')) return reply.header('content-length', size).send(createReadStream(file));
   const start = m[1] === '' ? Math.max(0, size - Number(m[2])) : Number(m[1]);
   const end = m[1] !== '' && m[2] !== '' ? Math.min(Number(m[2]), size - 1) : size - 1;
@@ -65,22 +65,22 @@ function sendVideo(range: string | undefined, reply: FastifyReply, file: string)
 /** Fremde Daten: nur wohlgeformte Quellen durchlassen. */
 function parseImages(raw: unknown): ImageSource[] | undefined {
   if (raw === undefined) return undefined;
-  if (!Array.isArray(raw)) throw new BadRequest('images muss eine Liste sein');
+  if (!Array.isArray(raw)) throw new BadRequest('images must be a list');
   return raw.map((x: unknown) => {
     const s = x as { kind?: unknown; id?: unknown; index?: unknown; aspect?: unknown } | null;
     if (s?.kind === 'blank' && typeof s.aspect === 'number') return { kind: 'blank', aspect: s.aspect };
-    if (typeof s?.id !== 'string') throw new BadRequest('Bildquelle ohne id');
+    if (typeof s?.id !== 'string') throw new BadRequest('Image source without id');
     if (s.kind === 'upload' || s.kind === 'output') return { kind: s.kind, id: s.id };
     if (s.kind === 'input' && typeof s.index === 'number' && Number.isInteger(s.index) && s.index >= 0) return { kind: 'input', id: s.id, index: s.index };
-    throw new BadRequest(`Unbekannte Bildquelle ${String(s.kind)}`);
+    throw new BadRequest(`Unknown image source ${String(s.kind)}`);
   });
 }
 
 export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, models, loras, listFolder, dataDir }: Deps): void {
   app.addHook('onRequest', async (req, reply) => {
-    if (!allowedHost(req.headers.host, config.host)) return reply.code(403).send({ error: 'Unbekannter Host abgelehnt' });
+    if (!allowedHost(req.headers.host, config.host)) return reply.code(403).send({ error: 'Unknown host rejected' });
     if (!allowedWrite(req.method, req.headers.origin, req.headers.host)) {
-      return reply.code(403).send({ error: 'Anfrage von fremder Seite abgelehnt' });
+      return reply.code(403).send({ error: 'Request from a foreign site rejected' });
     }
   });
 
@@ -105,7 +105,7 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
   app.get<{ Params: { workflow: string } }>('/api/loras/:workflow', async (req, reply) => {
     const wf = workflows.get(req.params.workflow);
     const spec = wf && Object.values(wf.map.inputs).find((x) => x.loras);
-    if (!wf || !spec) return reply.code(404).send({ error: 'Workflow ohne LoRA-Auswahl' });
+    if (!wf || !spec) return reply.code(404).send({ error: 'Workflow without LoRA choice' });
     await loras.refresh([wf]);
     return { options: spec.options ?? [], optionLabels: spec.optionLabels ?? {}, triggers: spec.triggers ?? {} };
   });
@@ -115,7 +115,7 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
 
   app.post('/api/upload', { bodyLimit: MAX_UPLOAD }, async (req, reply) => {
     if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
-      return reply.code(415).send({ error: 'Erwartet ein Bild oder Video als Body (Content-Type image/… oder video/…)' });
+      return reply.code(415).send({ error: 'Expects an image or video as body (Content-Type image/… or video/…)' });
     }
     // Layout-Videos: Ablage nach Inhalt, ffprobe prüft, dass es wirklich ein Video ist
     const type = String(req.headers['content-type'] ?? '');
@@ -147,23 +147,31 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
   app.post('/api/audio', { bodyLimit: MAX_UPLOAD }, async (req, reply) => {
     const ext = AUDIO_EXT[String(req.headers['content-type']).split(';')[0]?.trim() ?? ''];
     if (!ext || !Buffer.isBuffer(req.body) || req.body.length === 0) {
-      return reply.code(415).send({ error: 'Erwartet eine Tondatei (mp3, wav, m4a, aac, flac, ogg)' });
+      return reply.code(415).send({ error: 'Expects an audio file (mp3, wav, m4a, aac, flac, ogg)' });
     }
     mkdirSync(join(dataDir, 'audio'), { recursive: true });
     const file = join(dataDir, 'audio', `${createHash('sha256').update(req.body).digest('hex').slice(0, 32)}.${ext}`);
     if (!existsSync(file)) writeFileSync(file, req.body);
     return { path: file };
   });
+  // Musik für die Live-Wiedergabe im Schnitt; nur Namen wie beim Hochladen, kein Pfad
+  app.get('/api/audio/:name', async (req, reply) => {
+    const name = (req.params as { name: string }).name;
+    const file = AUDIO_NAME.test(name) ? join(dataDir, 'audio', name) : '';
+    if (!file || !existsSync(file)) return reply.code(404).send({ error: 'Music not found' });
+    const ext = name.split('.').pop() ?? '';
+    return sendVideo(req.headers.range, reply, file, Object.entries(AUDIO_EXT).find(([, e]) => e === ext)?.[0] ?? 'application/octet-stream');
+  });
 
   app.post('/api/generate', async (req, reply) => {
     const body = req.body as Partial<GenerateRequest> | undefined;
     if (typeof body?.workflow !== 'string' || (body.prompt !== undefined && typeof body.prompt !== 'string')) {
-      return reply.code(400).send({ error: 'workflow ist Pflicht, prompt muss Text sein' });
+      return reply.code(400).send({ error: 'workflow is required, prompt must be text' });
     }
     const params = body.params && typeof body.params === 'object' ? body.params : {};
     try {
       if (video && body.workflow === video.name) {
-        if (body.figures?.length) return reply.code(400).send({ error: 'Video-Upscale kann keine Figuren in Szenen setzen' });
+        if (body.figures?.length) return reply.code(400).send({ error: 'Video upscale cannot place figures in scenes' });
         return { id: video.create(params) };
       }
       const figures = Array.isArray(body.figures) ? body.figures.filter((x): x is string => typeof x === 'string') : undefined;
@@ -179,12 +187,12 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
 
   app.get('/api/figures', async () => listFigures(db));
 
-  // FLUX zeichnet Blätter erst in 4 MP sauber (Büste statt Schultern, grobe kleine Gesichter in 2 MP, gemessen 23.11.2026)
-  const SHEET_MEGAPIXELS: Record<string, number> = { 'flux3-edit': 4 };
+  // FLUX und Qwen zeichnen Blätter erst in 4 MP sauber (grobe Augen und Münder in 2 MP, FLUX gemessen 23.11.2026)
+  const SHEET_MEGAPIXELS: Record<string, number> = { 'flux3-edit': 4, 'qwen21-edit': 4 };
 
   const parseKind = (k: unknown): FigureKind => {
     if (k === 'person' || k === 'creature' || k === 'product') return k;
-    throw new BadRequest('kind: person, creature oder product');
+    throw new BadRequest('kind: person, creature or product');
   };
 
   /** Blatt als Galerie-Eintrag, Porträt als Referenz 1: fertiges Blatt, Fotos je Feld oder per Modell auf der Vorlage. → plan_figurenblatt */
@@ -192,19 +200,19 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
     const kind = parseKind(body.kind);
     const map = typeof body.workflow === 'string' ? workflows.get(body.workflow)?.map : undefined;
     if (!map || !('prompt' in map.inputs) || !map.refs?.token || map.refs.max < 1) {
-      throw new BadRequest('workflow muss ein Bearbeiten-Workflow mit Referenzbildern sein');
+      throw new BadRequest('workflow must be an edit workflow with reference images');
     }
     const [portrait] = parseImages([body.portrait]) ?? [];
-    if (!portrait || portrait.kind === 'blank') throw new BadRequest('Porträt fehlt');
+    if (!portrait || portrait.kind === 'blank') throw new BadRequest('Portrait missing');
     const photos = (raw: unknown) => (parseImages(raw) ?? []).map((s) => {
-      if (s.kind === 'blank') throw new BadRequest('Leere Fläche ist kein Foto');
+      if (s.kind === 'blank') throw new BadRequest('A blank canvas is not a photo');
       return s;
     });
     const extra = photos(body.extra);
     const views = photos(body.views);
     const [sheet] = photos(body.sheet === undefined ? undefined : [body.sheet]);
-    if (extra.length > MAX_EXTRA_VIEWS) throw new BadRequest(`Höchstens ${MAX_EXTRA_VIEWS} weitere Ansichten`);
-    if (1 + extra.length > map.refs.max) throw new BadRequest(`${map.name} nimmt höchstens ${map.refs.max} Referenzbilder`);
+    if (extra.length > MAX_EXTRA_VIEWS) throw new BadRequest(`At most ${MAX_EXTRA_VIEWS} extra views`);
+    if (1 + extra.length > map.refs.max) throw new BadRequest(`${map.name} takes at most ${map.refs.max} reference images`);
     const refs = [portrait, ...extra];
     if (sheet) {
       const png = await sharp(jobs.readSource(sheet)).png().toBuffer();
@@ -212,7 +220,7 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
     }
     if (views.length) {
       // grenze: nur volle Felder, Lücken füllt erst Phase 3 von plan_figurenblatt
-      if (views.length !== SHEET_PANELS[kind].length) throw new BadRequest(`Je Feld ein Foto, ${SHEET_PANELS[kind].length} nötig`);
+      if (views.length !== SHEET_PANELS[kind].length) throw new BadRequest(`One photo per panel, ${SHEET_PANELS[kind].length} needed`);
       const png = await composeSheet(kind, views.map((s) => jobs.readSource(s)));
       return jobs.importImage(png, { workflow: map.name, prompt: 'Blatt aus Fotos', refs });
     }
@@ -240,8 +248,8 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
   /** Claude wählt Figuren per Name, darum eindeutig; selfId = die Figur, die gerade umbenannt wird. */
   const parseName = (raw: unknown, selfId?: string): string => {
     const name = typeof raw === 'string' ? raw.trim() : '';
-    if (!name || name.length > 60) throw new BadRequest('Name fehlt oder ist länger als 60 Zeichen');
-    if (listFigures(db).some((f) => f.id !== selfId && f.name.toLowerCase() === name.toLowerCase())) throw new BadRequest(`Eine Figur „${name}“ gibt es schon`);
+    if (!name || name.length > 60) throw new BadRequest('Name missing or longer than 60 characters');
+    if (listFigures(db).some((f) => f.id !== selfId && f.name.toLowerCase() === name.toLowerCase())) throw new BadRequest(`A figure "${name}" already exists`);
     return name;
   };
 
@@ -250,7 +258,7 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
     const row = getRow(db, sheetId);
     const own = selfId !== undefined && getFigure(db, selfId)?.sheetId === sheetId;
     const problem = sheetProblem(row?.status, row ? refsOf(row).length : 0, row && !own ? figureUsing(db, row.id) : null);
-    if (problem || !row) throw new BadRequest(problem ?? 'Blatt nicht gefunden');
+    if (problem || !row) throw new BadRequest(problem ?? 'Sheet not found');
     return row.id;
   };
 
@@ -278,10 +286,10 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
   // Ändern: Name, Art und/oder ein fertiges neues Blatt; das alte Blatt bleibt in der Galerie
   app.patch('/api/figures/:id', async (req, reply) => {
     const id = (req.params as { id: string }).id;
-    if (!getFigure(db, id)) return reply.code(404).send({ error: 'Nicht gefunden' });
+    if (!getFigure(db, id)) return reply.code(404).send({ error: 'Not found' });
     const body = (req.body ?? {}) as { name?: unknown; kind?: unknown; sheetId?: unknown };
     try {
-      if (body.sheetId !== undefined && typeof body.sheetId !== 'string') throw new BadRequest('sheetId muss eine ID sein');
+      if (body.sheetId !== undefined && typeof body.sheetId !== 'string') throw new BadRequest('sheetId must be an ID');
       updateFigure(db, id, {
         ...(body.name === undefined ? {} : { name: parseName(body.name, id) }),
         ...(body.kind === undefined ? {} : { kind: parseKind(body.kind) }),
@@ -295,7 +303,7 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
   });
 
   app.delete('/api/figures/:id', async (req, reply) => {
-    if (!deleteFigure(db, (req.params as { id: string }).id)) return reply.code(404).send({ error: 'Nicht gefunden' });
+    if (!deleteFigure(db, (req.params as { id: string }).id)) return reply.code(404).send({ error: 'Not found' });
     broadcast({ type: 'figures' });
     return { ok: true };
   });
@@ -314,16 +322,16 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
 
   app.get('/api/generations/:id', async (req, reply) => {
     const row = getRow(db, (req.params as { id: string }).id);
-    return row ? toApi(row) : reply.code(404).send({ error: 'Nicht gefunden' });
+    return row ? toApi(row) : reply.code(404).send({ error: 'Not found' });
   });
 
   app.delete('/api/generations/:id', async (req, reply) => {
     const id = (req.params as { id: string }).id;
     const row = getRow(db, id);
-    if (!row) return reply.code(404).send({ error: 'Nicht gefunden' });
-    if (row.status === 'queued' || row.status === 'running') return reply.code(400).send({ error: 'Läuft noch – erst abbrechen' });
+    if (!row) return reply.code(404).send({ error: 'Not found' });
+    if (row.status === 'queued' || row.status === 'running') return reply.code(400).send({ error: 'Still running – cancel it first' });
     const figure = figureUsing(db, id);
-    if (figure) return reply.code(400).send({ error: `Referenzblatt der Figur „${figure}“ – erst die Figur löschen` });
+    if (figure) return reply.code(400).send({ error: `Reference sheet of figure "${figure}" – delete the figure first` });
     // Erst die DB, dann die Dateien: bricht das Löschen ab, bleibt höchstens eine verwaiste Datei, nie ein Eintrag ohne Bild
     for (const rel of deleteGeneration(db, id) ?? []) {
       try {
@@ -339,8 +347,8 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
   app.patch('/api/generations/:id', async (req, reply) => {
     const id = (req.params as { id: string }).id;
     const fav = (req.body as { favorite?: unknown } | undefined)?.favorite;
-    if (typeof fav !== 'boolean') return reply.code(400).send({ error: 'favorite (true/false) erwartet' });
-    if (!setFavorite(db, id, fav)) return reply.code(404).send({ error: 'Nicht gefunden' });
+    if (typeof fav !== 'boolean') return reply.code(400).send({ error: 'favorite (true/false) expected' });
+    if (!setFavorite(db, id, fav)) return reply.code(404).send({ error: 'Not found' });
     broadcast({ type: 'favorite', id, favorite: fav });
     return { id, favorite: fav };
   });
@@ -373,7 +381,7 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
   // Anschluss-Shot: der letzte Frame wird ein Eingabebild wie ein Upload
   app.post('/api/generations/:id/last-frame', async (req, reply) => {
     const file = videoOf((req.params as { id: string }).id);
-    if (!file) return reply.code(404).send({ error: 'Kein fertiges Video unter dieser ID' });
+    if (!file) return reply.code(404).send({ error: 'No finished video under this ID' });
     try {
       const saved = await saveInput(dataDir, await frameAt(file, null));
       const res: UploadResult = { inputId: saved.inputId, width: saved.width, height: saved.height };
@@ -392,7 +400,7 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
       return typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : d;
     };
     const fade = num('fade', 0, 0, 3);
-    if (ids.length < 2 || ids.length > 30) return reply.code(400).send({ error: '2 bis 30 Video-IDs nötig' });
+    if (ids.length < 2 || ids.length > 30) return reply.code(400).send({ error: '2 to 30 video IDs needed' });
     // Schnittplatz: Übergang je Shot-Paar (Zahl = Überblenden), Kürzen/Tempo je Shot
     const joinOf = (x: unknown): Join | null => {
       const j = typeof x === 'number' ? { duration: x } : (x as { duration?: unknown; type?: unknown } | null);
@@ -402,23 +410,24 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
     };
     const joins = Array.isArray(body.joins) ? body.joins.map(joinOf) : undefined;
     if (joins && (joins.length !== ids.length - 1 || joins.includes(null))) {
-      return reply.code(400).send({ error: `joins braucht ${ids.length - 1} Übergänge ({ duration, type: ${TRANSITIONS.join(' | ')} })` });
+      return reply.code(400).send({ error: `joins needs ${ids.length - 1} transitions ({ duration, type: ${TRANSITIONS.join(' | ')} })` });
     }
     const endJoin = body.endJoin === undefined ? undefined : joinOf(body.endJoin);
-    if (endJoin === null) return reply.code(400).send({ error: 'endJoin: { duration, type } erwartet' });
+    if (endJoin === null) return reply.code(400).send({ error: 'endJoin: { duration, type } expected' });
     const edits = Array.isArray(body.edits) ? body.edits.map((x): ShotEdit => {
       const e = (x ?? {}) as Record<string, unknown>;
       const n = (k: string) => (typeof e[k] === 'number' && Number.isFinite(e[k]) ? { [k]: e[k] as number } : {});
-      return { ...n('start'), ...n('end'), ...n('speed'), ...(e.reverse === true ? { reverse: true } : {}) };
+      const grade = parseClipGrade(e.grade);
+      return { ...n('start'), ...n('end'), ...n('speed'), ...(e.reverse === true ? { reverse: true } : {}), ...(grade ? { grade } : {}) };
     }) : undefined;
-    if (edits && edits.length !== ids.length) return reply.code(400).send({ error: `edits braucht ${ids.length} Einträge, einen je Shot` });
+    if (edits && edits.length !== ids.length) return reply.code(400).send({ error: `edits needs ${ids.length} entries, one per shot` });
     const grade = body.grade === undefined ? null : parseGrade(body.grade);
-    if (body.grade !== undefined && !grade) return reply.code(400).send({ error: 'grade: { brightness, contrast, saturation, warmth, vignette, grain } erwartet' });
+    if (body.grade !== undefined && !grade) return reply.code(400).send({ error: 'grade: { brightness, contrast, saturation, warmth, vignette, grain } expected' });
     const format: CutFormat = body.format === 'webm' ? 'webm' : 'mp4';
     const preview = body.preview === true;
     const files = ids.map(videoOf);
     const fehlt = ids.filter((_, i) => !files[i]);
-    if (fehlt.length) return reply.code(400).send({ error: `Kein fertiges Video: ${fehlt.join(', ')}` });
+    if (fehlt.length) return reply.code(400).send({ error: `No finished video: ${fehlt.join(', ')}` });
     // Logo und Endkarte: Galerie-ID oder lokaler Pfad; Musik: lokaler Pfad (Backend und Aufrufer sind derselbe Rechner)
     const fileOf = (ref: unknown, image: boolean): string | null | undefined => {
       if (typeof ref !== 'string' || !ref) return undefined;
@@ -431,7 +440,7 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
     const endcard = fileOf(body.endcard, true);
     const music = fileOf(body.music, false);
     const kaputt = [logo === null && 'logo', endcard === null && 'endcard', music === null && 'music'].filter(Boolean);
-    if (kaputt.length) return reply.code(400).send({ error: `Nicht gefunden oder falsches Format: ${kaputt.join(', ')}` });
+    if (kaputt.length) return reply.code(400).send({ error: `Not found or wrong format: ${kaputt.join(', ')}` });
     const position = ['tl', 'tr', 'bl', 'br'].includes(String(body.logoPosition)) ? (body.logoPosition as 'tl' | 'tr' | 'bl' | 'br') : 'br';
     const id = randomUUID();
     const fadeIn = num('fadeIn', 0, 0, 5);
@@ -505,21 +514,24 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
   app.post('/api/image-edit', async (req, reply) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const paths = typeof body.image === 'string' ? inputPaths(body.image) : null;
-    if (!paths || !existsSync(join(dataDir, paths.inputPath))) return reply.code(400).send({ error: 'image: hochgeladenes Bild (inputId) fehlt' });
+    if (!paths || !existsSync(join(dataDir, paths.inputPath))) return reply.code(400).send({ error: 'image: uploaded image (inputId) missing' });
     const project = parseEditProject(body.project);
-    if (!project?.layers.length) return reply.code(400).send({ error: 'project: Arbeitsfläche mit mindestens einer Ebene erwartet' });
+    if (!project?.layers.length) return reply.code(400).send({ error: 'project: canvas with at least one layer expected' });
     // Was der Parser verwirft, stünde im Bild, aber nicht im Projekt: lieber ablehnen als still verlieren
     const sent = (body.project as { layers?: unknown } | null)?.layers;
     if (Array.isArray(sent) && sent.length !== project.layers.length) {
-      return reply.code(400).send({ error: `project: ${sent.length - project.layers.length} Ebene(n) ungültig (Bildebene ohne Quelle?)` });
+      return reply.code(400).send({ error: `project: ${sent.length - project.layers.length} layer(s) invalid (image layer without source?)` });
     }
+    const masks = Array.isArray(sent) ? sent.filter((l) => (l as { mask?: unknown } | null)?.mask != null).length : 0;
+    if (masks !== project.layers.filter((l) => l.mask).length) return reply.code(400).send({ error: 'project: layer mask invalid' });
+    const inputOk = (id: string) => { const rel = inputPaths(id)?.inputPath; return !!rel && existsSync(join(dataDir, rel)); };
     const gone = project.layers.flatMap((l) => {
-      if (!l.src) return [];
-      const rel = l.src.kind === 'input' ? inputPaths(l.src.id)?.inputPath : undefined;
-      const ok = l.src.kind === 'output' ? getRow(db, l.src.id)?.status === 'done' : !!rel && existsSync(join(dataDir, rel));
-      return ok ? [] : [l.src.id];
+      const out = l.mask && !inputOk(l.mask.id) ? [l.mask.id] : [];
+      if (!l.src) return out;
+      const ok = l.src.kind === 'output' ? getRow(db, l.src.id)?.status === 'done' : inputOk(l.src.id);
+      return ok ? out : [...out, l.src.id];
     });
-    if (gone.length) return reply.code(400).send({ error: `Ebenen-Quelle nicht gefunden: ${gone.join(', ')}` });
+    if (gone.length) return reply.code(400).send({ error: `Layer source not found: ${gone.join(', ')}` });
     const id = randomUUID();
     try {
       const saved = await saveOutput(dataDir, id, readFileSync(join(dataDir, paths.inputPath)));
@@ -542,14 +554,14 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
   app.get('/api/inputs/:id', async (req, reply) => {
     const paths = inputPaths((req.params as { id: string }).id);
     const file = paths ? join(dataDir, paths.inputPath) : '';
-    if (!file || !existsSync(file)) return reply.code(404).send({ error: 'Bild nicht gefunden' });
+    if (!file || !existsSync(file)) return reply.code(404).send({ error: 'Image not found' });
     return reply.type('image/png').header('cache-control', 'public, max-age=31536000, immutable').send(createReadStream(file));
   });
 
   app.get('/api/concat/preview/:id', async (req, reply) => {
     const id = (req.params as { id: string }).id;
     const file = /^[0-9a-f-]{36}$/.test(id) ? join(dataDir, 'cut-preview', `${id}.mp4`) : '';
-    if (!file || !existsSync(file)) return reply.code(404).send({ error: 'Vorschau nicht mehr da – neu erstellen' });
+    if (!file || !existsSync(file)) return reply.code(404).send({ error: 'Preview gone – create it again' });
     return sendVideo(req.headers.range, reply, file);
   });
 
@@ -594,7 +606,7 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
     const row = getRow(db, id);
     const ref = row ? refsOf(row)[Number(n) - 1] : undefined;
     const file = ref ? join(dataDir, ref.preview) : undefined;
-    if (!file || !existsSync(file)) return reply.code(404).send({ error: 'Bild nicht gefunden' });
+    if (!file || !existsSync(file)) return reply.code(404).send({ error: 'Image not found' });
     return reply.type('image/webp').header('cache-control', 'public, max-age=31536000, immutable').send(createReadStream(file));
   });
 
@@ -602,7 +614,7 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
   app.get('/api/images/:id/video', async (req, reply) => {
     const rel = getRow(db, (req.params as { id: string }).id)?.video_path;
     const file = rel ? join(dataDir, rel) : undefined;
-    if (!file || !existsSync(file)) return reply.code(404).send({ error: 'Video nicht gefunden' });
+    if (!file || !existsSync(file)) return reply.code(404).send({ error: 'Video not found' });
     return sendVideo(req.headers.range, reply, file);
   });
 
@@ -610,7 +622,7 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
   app.get('/api/images/:id/crop', async (req, reply) => {
     const rel = getRow(db, (req.params as { id: string }).id)?.output_path;
     const file = rel ? join(dataDir, rel) : undefined;
-    if (!file || !existsSync(file)) return reply.code(404).send({ error: 'Bild nicht gefunden' });
+    if (!file || !existsSync(file)) return reply.code(404).send({ error: 'Image not found' });
     const q = req.query as Record<string, string | undefined>;
     const f = (k: string, d: number) => { const v = Number(q[k]); return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : d; };
     try {
@@ -625,7 +637,7 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
     const k = KINDS[kind as keyof typeof KINDS];
     const rel = k ? getRow(db, id)?.[k.col] : undefined;
     const file = rel ? join(dataDir, rel) : undefined;
-    if (!k || !file || !existsSync(file)) return reply.code(404).send({ error: 'Bild nicht gefunden' });
+    if (!k || !file || !existsSync(file)) return reply.code(404).send({ error: 'Image not found' });
     return reply
       .type(k.mime)
       .header('cache-control', 'public, max-age=31536000, immutable')

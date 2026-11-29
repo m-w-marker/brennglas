@@ -78,7 +78,7 @@ export interface WorkflowMap {
   job?: Record<string, FieldSpec>;
 }
 
-export type Mode = 't2i' | 'edit' | 'upscale' | 'video' | 't2v' | 'i2v' | 'flf2v' | 'l2v' | 'prompt';
+export type Mode = 't2i' | 'edit' | 'upscale' | 'video' | 't2v' | 'i2v' | 'flf2v' | 'l2v' | 'prompt' | 'cutout';
 
 export interface ModelLicense {
   name: string;
@@ -377,7 +377,12 @@ export interface EditLayer {
   src?: LayerSource;
   /** Nur Einstellungsebene. */
   adjust?: Adjust;
+  /** Nur Einstellungsebene: wirkt allein auf die Bild- oder Farbebene direkt darunter (Schnittmaske). */
+  clip?: boolean;
+  /** Ebenenmaske als Upload (Deckkraft = sichtbar); bei Bildebenen in deren Pixeln, sonst in Größe der Arbeitsfläche. */
+  mask?: LayerMask;
 }
+export type LayerMask = { kind: 'input'; id: string };
 export interface EditProject { width: number; height: number; layers: EditLayer[] }
 
 /** Fremde Daten (Request, alter Galerie-Eintrag): unbrauchbare Ebenen fallen weg, Werte werden begrenzt; null = keine Arbeitsfläche. */
@@ -388,6 +393,12 @@ export function parseEditProject(raw: unknown): EditProject | null {
   const height = size(o.height);
   if (width === null || height === null || width * height > EDIT_MAX_PIXELS) return null;
   const num = (v: unknown, d: number, min: number, max: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : d);
+  const idOk = (id: unknown): id is string => typeof id === 'string' && /^[0-9a-f-]{36,64}$/.test(id);
+  // Kaputte Maske fällt weg, die Ebene bleibt (sichtbar wie ohne Maske)
+  const maskOf = (m: unknown): { mask: LayerMask } | null => {
+    const r = (m && typeof m === 'object' ? m : {}) as Record<string, unknown>;
+    return r.kind === 'input' && idOk(r.id) ? { mask: { kind: 'input', id: r.id } } : null;
+  };
   const layers = (Array.isArray(o.layers) ? o.layers : []).slice(0, EDIT_MAX_LAYERS).flatMap((x): EditLayer[] => {
     const l = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>;
     const base = {
@@ -399,17 +410,107 @@ export function parseEditProject(raw: unknown): EditProject | null {
       y: num(l.y, 0, -1e5, 1e5),
       scale: num(l.scale, 1, 0.01, 20),
       flip: l.flip === true,
+      ...(maskOf(l.mask) ?? {}),
     };
     if (l.kind === 'adjust') {
       const adjust = parseAdjust(l.adjust);
-      return adjust ? [{ kind: 'adjust', ...base, adjust }] : [];
+      return adjust ? [{ kind: 'adjust', ...base, adjust, ...(l.clip === true ? { clip: true } : {}) }] : [];
     }
     if (l.kind === 'fill') return [{ kind: 'fill', ...base, color: typeof l.color === 'string' && /^#[0-9a-f]{6}$/i.test(l.color) ? l.color : '#ffffff' }];
     const s = (l.src && typeof l.src === 'object' ? l.src : {}) as Record<string, unknown>;
-    if (l.kind !== 'image' || (s.kind !== 'output' && s.kind !== 'input') || typeof s.id !== 'string' || !/^[0-9a-f-]{36,64}$/.test(s.id)) return [];
+    if (l.kind !== 'image' || (s.kind !== 'output' && s.kind !== 'input') || !idOk(s.id)) return [];
     return [{ kind: 'image', ...base, src: { kind: s.kind, id: s.id } }];
   });
   return { width, height, layers };
+}
+
+/** Zeitstrahl im Schnitt: Shot k beginnt, wo das bisher Zusammengesetzte endet, minus seiner Blende (wie der xfade-Offset). */
+export function cutTimeline(lengths: number[], blends: number[]): { starts: number[]; total: number } {
+  const starts: number[] = [];
+  let at = 0;
+  lengths.forEach((l, k) => {
+    if (k) at -= blends[k - 1] ?? 0;
+    starts.push(at);
+    at += l;
+  });
+  return { starts, total: at };
+}
+/** Welcher Shot zur Zeit t läuft und wie weit er ist; in einer Blende der spätere, außerhalb an den Rand geklemmt. */
+export function cutLocate(starts: number[], lengths: number[], t: number): { i: number; local: number } | null {
+  if (!starts.length) return null;
+  let i = 0;
+  starts.forEach((s, k) => { if (t >= s) i = k; });
+  return { i, local: Math.min(Math.max(0, t - (starts[i] as number)), lengths[i] as number) };
+}
+
+/** Live-Wiedergabe zur Filmzeit t: welche Clips ein Element brauchen (live = läuft, sonst in höchstens ahead Sekunden fällig, also
+ *  vorladen) und wie weit eine Blende ist (p 0 → 1, a = der frühere Clip); local = Sekunde im Clip. */
+export function cutPlayAt(starts: number[], lengths: number[], t: number, ahead = 1.5): {
+  slots: { i: number; local: number; live: boolean }[];
+  blend: { a: number; b: number; p: number } | null;
+} {
+  const slots: { i: number; local: number; live: boolean }[] = [];
+  let blend: { a: number; b: number; p: number } | null = null;
+  starts.forEach((s, i) => {
+    const end = s + (lengths[i] ?? 0);
+    const last = i === starts.length - 1;
+    if (t >= s - ahead && (t < end || (last && t <= end))) slots.push({ i, local: Math.min(Math.max(0, t - s), lengths[i] ?? 0), live: t >= s });
+    const next = starts[i + 1];
+    if (next !== undefined && t >= next && t < end) blend = { a: i, b: i + 1, p: (t - next) / (end - next) };
+  });
+  return { slots, blend };
+}
+
+/** Musik für die Live-Wiedergabe: nur hochgeladene Dateien (Inhalts-Hash im Datenordner), nie ein beliebiger Pfad. */
+export const AUDIO_NAME = /^[0-9a-f]{32}\.(mp3|wav|m4a|aac|flac|ogg)$/;
+export function audioName(path: string): string | null {
+  const name = path.split(/[\\/]/).pop() ?? '';
+  return AUDIO_NAME.test(name) ? name : null;
+}
+
+/** Ausschnitt eines Shots im Schnitt: start/end in Sekunden der Quelle (end null = bis zum Ende), rückwärts von hinten gezählt. */
+export interface CutRange { start: number; end: number | null; duration: number; speed: number; reverse: boolean }
+/** Shot an Sekunde local seiner Filmzeit teilen: zwei Ausschnitte derselben Quelle in Filmreihenfolge; ein Teil unter 0,1 s → null. */
+export function cutSplit(s: CutRange, local: number): [{ start: number; end: number | null }, { start: number; end: number | null }] | null {
+  const end = s.end ?? s.duration;
+  const src = Math.round((s.reverse ? end - local * s.speed : s.start + local * s.speed) * 1000) / 1000;
+  if (!(src - s.start >= 0.1 && end - src >= 0.1)) return null;
+  const head = { start: s.start, end: src };
+  const tail = { start: src, end: s.end };
+  return s.reverse ? [tail, head] : [head, tail];
+}
+
+/** Rückgängig/Wiederholen über Schnappschüsse (Text, damit nichts nachträglich mitverändert wird); group = selber Vorgang, kein neuer Schritt. */
+export function cutHistory(initial: string, limit = 200) {
+  const past: string[] = [];
+  const future: string[] = [];
+  let now = initial;
+  return {
+    commit(next: string, group = false): boolean {
+      if (next === now) return false;
+      if (!group || !past.length) {
+        past.push(now);
+        if (past.length > limit) past.shift();
+      }
+      future.length = 0;
+      now = next;
+      return true;
+    },
+    undo(): string | null {
+      const p = past.pop();
+      if (p === undefined) return null;
+      future.push(now);
+      return (now = p);
+    },
+    redo(): string | null {
+      const f = future.pop();
+      if (f === undefined) return null;
+      past.push(now);
+      return (now = f);
+    },
+    canUndo: () => past.length > 0,
+    canRedo: () => future.length > 0,
+  };
 }
 
 /** Einrasten auf einer Achse: nächste Zielkante zu Anfang oder Ende der Ebene innerhalb thr → [neue Lage, Kante | null]. */
@@ -463,6 +564,16 @@ export function parseGrade(raw: unknown): Grade | null {
 }
 
 export const gradeActive = (g: Grade): boolean => GRADE_KEYS.some((k) => g[k] !== 0);
+
+/** Korrektur je Clip (Shots aneinander angleichen): nur Helligkeit, Kontrast, Sättigung, Wärme; neutral oder kein Objekt → null. */
+export const CLIP_GRADE_KEYS = ['brightness', 'contrast', 'saturation', 'warmth'] as const;
+export function parseClipGrade(raw: unknown): Grade | null {
+  const g = parseGrade(raw);
+  if (!g) return null;
+  g.vignette = 0;
+  g.grain = 0;
+  return gradeActive(g) ? g : null;
+}
 
 /** Zahlen hinter den Reglern, eine Quelle für ffmpeg und die Live-Ansicht. Vignette: Maske 1 − depth·smoothstep(from, 1, r), r = 1 in den Ecken. */
 export function gradeNumbers(g: Grade) {

@@ -88,7 +88,7 @@ export class ComfyClient extends EventEmitter {
     });
     const body = (await res.json()) as { prompt_id?: string; error?: { message?: string }; node_errors?: unknown };
     if (!res.ok || !body.prompt_id) {
-      throw new Error(`ComfyUI lehnt ab: ${body.error?.message ?? res.status} ${JSON.stringify(body.node_errors ?? '')}`);
+      throw new Error(`ComfyUI rejected: ${body.error?.message ?? res.status} ${JSON.stringify(body.node_errors ?? '')}`);
     }
     return body.prompt_id;
   }
@@ -99,7 +99,7 @@ export class ComfyClient extends EventEmitter {
     form.append('image', new Blob([new Uint8Array(data)]), filename);
     form.append('overwrite', 'true');
     const res = await this.req('/upload/image', { method: 'POST', body: form });
-    if (!res.ok) throw new Error(`Upload zu ComfyUI fehlgeschlagen: ${res.status}`);
+    if (!res.ok) throw new Error(`Upload to ComfyUI failed: ${res.status}`);
     const up = (await res.json()) as { name: string; subfolder: string };
     return up.subfolder ? `${up.subfolder}/${up.name}` : up.name;
   }
@@ -183,7 +183,7 @@ export class ComfyClient extends EventEmitter {
   async view(img: ComfyImageRef): Promise<Buffer> {
     const q = new URLSearchParams({ filename: img.filename, subfolder: img.subfolder, type: img.type });
     const res = await this.req(`/view?${q}`);
-    if (!res.ok) throw new Error(`Bild nicht abrufbar: ${res.status}`);
+    if (!res.ok) throw new Error(`Could not fetch image: ${res.status}`);
     return Buffer.from(await res.arrayBuffer());
   }
 }

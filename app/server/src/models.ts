@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import type { Mode, ModelSpec } from '@brennglas/shared';
 import type { ApiGraph, Workflow } from './comfy/workflow.ts';
 
-const MODES: readonly Mode[] = ['t2i', 'edit', 'upscale', 'video', 't2v', 'i2v', 'flf2v', 'l2v', 'prompt'];
+const MODES: readonly Mode[] = ['t2i', 'edit', 'upscale', 'video', 't2v', 'i2v', 'flf2v', 'l2v', 'prompt', 'cutout'];
 
 /** Loader-Node → ComfyUI-Modellordner und das Feld mit dem Dateinamen. */
 const LOADERS: Record<string, { folder: string; field: string }> = {
@@ -15,6 +15,7 @@ const LOADERS: Record<string, { folder: string; field: string }> = {
   LoraLoader: { folder: 'loras', field: 'lora_name' },
   LTXAVTextEncoderLoader: { folder: 'text_encoders', field: 'text_encoder' },
   LatentUpscaleModelLoader: { folder: 'latent_upscale_models', field: 'model_name' },
+  LoadBackgroundRemovalModel: { folder: 'background_removal', field: 'bg_removal_name' },
 };
 
 export interface ModelFile {
@@ -57,9 +58,9 @@ export function loadModels(dir: string, workflows: Map<string, Workflow>): Model
     const spec = JSON.parse(readFileSync(join(dir, f), 'utf8')) as ModelSpec;
     const files = new Map<string, ModelFile>();
     for (const [mode, wfName] of Object.entries(spec.modes)) {
-      if (!MODES.includes(mode as Mode)) throw new Error(`${f}: unbekannter Modus ${mode}`);
+      if (!MODES.includes(mode as Mode)) throw new Error(`${f}: unknown mode ${mode}`);
       const wf = wfName ? workflows.get(wfName) : undefined;
-      if (!wf) throw new Error(`${f}: Workflow ${String(wfName)} fehlt`);
+      if (!wf) throw new Error(`${f}: workflow ${String(wfName)} missing`);
       for (const file of requiredFiles(wf.api)) files.set(`${file.folder}/${file.name}`, file);
     }
     const downloads: Record<string, string> = {};

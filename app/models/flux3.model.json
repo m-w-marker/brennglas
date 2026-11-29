@@ -31,6 +31,28 @@
       "t2i": 1.4,
       "edit": 2.7
     },
-    "ramGB": 32
+    "ramGB": 32,
+    "speedAt": {
+      "1": {
+        "speed": {
+          "t2i": 0.4,
+          "edit": 1
+        },
+        "speedEnhanced": {
+          "t2i": 0.9,
+          "edit": 1.6
+        }
+      },
+      "4": {
+        "speed": {
+          "t2i": 2.4,
+          "edit": 6.4
+        },
+        "speedEnhanced": {
+          "t2i": 2.8,
+          "edit": 7
+        }
+      }
+    }
   }
 }

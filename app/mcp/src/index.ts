@@ -1,10 +1,10 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import { GRADE_KEYS, GRADE_LOOKS, gradeMin, MAX_EXTRA_VIEWS } from '@brennglas/shared';
+import { CLIP_GRADE_KEYS, GRADE_KEYS, GRADE_LOOKS, gradeMin, MAX_EXTRA_VIEWS } from '@brennglas/shared';
 import type { FieldSpec, Grade, GradeLook, Figure, FigureKind, FigureSheetRequest, Generation, ImageSource, ParamValue, WorkflowInfo } from '@brennglas/shared';
 import { z } from 'zod';
-import { BASE, backend, en, galleryVideoFile, resolveEnum, toSource, toVideo, upscaleKind } from './backend.ts';
+import { BASE, backend, en, removeReport, galleryVideoFile, resolveEnum, toSource, toVideo, upscaleKind } from './backend.ts';
 
 // Regie-Anleitung: Claude bekommt sie in jedem Projekt, sobald der Server verbunden ist
 const INSTRUCTIONS = `Brennglas renders images and videos locally on the user's GPU; every result shows up live in the user's gallery.
@@ -25,8 +25,13 @@ Work like a director when asked for a film, spot or sequence:
    as a sharp overlay (logo) and an end card image (endcard). Never let the video model render logos or lettering; it smears.
    A dip to black (transition fadeblack) separates scenes, fade_in/fade_out open from and end on black. Trim, speed up or reverse
    single shots with edits. Give the whole film one look with grade (or a ready look), not shot by shot in the prompts: the same
-   grade over all shots ties them together; logo and end card stay ungraded. The user can open the result in Brennglas' editor
-   (tab "Video editor" / "Schnitt" in the top bar) to trim shots, change single transitions or the grading and render again.
+   grade over all shots ties them together; logo and end card stay ungraded. A single shot that is brighter, warmer or more
+   saturated than its neighbours gets its own correction in edits (grade per shot), the film grade lies on top. The user can open the result in Brennglas' editor
+   (tab "Video editor" / "Schnitt" in the top bar), play it live, trim or split shots, change single transitions, the grading or one
+   shot's color and render again.
+Background removal (cut-out with transparency, e.g. a product or person for a montage): generate_media with workflow
+birefnet-cutout (solid objects, products, clean edges) or lucida-cutout (hair, fur, glass and other see-through things; may make
+opaque but bright areas partly transparent), images=[the id]. The result is a PNG with alpha in the gallery.
 Known LTX limits and what helps:
 - Camera presets are text appended to the prompt, not a camera path. "Tracking shot" is a sideways move; for a subject walking
   towards the camera use "Lead shot (subject walks towards camera)" or "Slow pull out" and say "full body in frame".
@@ -64,7 +69,7 @@ Edit strength (denoise, 0.8 to 1): 1 is the free edit, below that the edit start
 perspective. Around 0.9 turns a 3D render into a photo without rebuilding it; below 0.85 hardly anything changes.
 Call list_models first to see models, fields and option names. Prefer English prompts. Tell the user the gallery ids and links.`;
 
-const server = new McpServer({ name: 'brennglas', version: '0.11.0' }, { instructions: INSTRUCTIONS });
+const server = new McpServer({ name: 'brennglas', version: '0.13.0' }, { instructions: INSTRUCTIONS });
 
 const text = (t: string): CallToolResult => ({ content: [{ type: 'text', text: t }] });
 const fail = (e: unknown): CallToolResult => ({ content: [{ type: 'text', text: (e as Error).message }], isError: true });
@@ -145,7 +150,8 @@ server.registerTool('list_models', {
   description: 'Lists the local image and video models with their modes, the workflow name per mode, and every input field (type, default, range, options). '
     + 'Call this first. Enum options can be passed by their shown name (e.g. camera "Arc left"). Models with "missing" files cannot run. '
     + 'speed is the measured time per mode as a factor (1 = FLUX text to image at 2 MP, about 10 s on an RTX 3090), enhanced = with prompt enhancer; '
-    + 'use it to plan waiting times. ramGB is the recommended system RAM for 12–16 GB graphics cards.',
+    + 'use it to plan waiting times. speedAt holds the same factors for other megapixel stages (key = megapixels, e.g. "4"); '
+    + 'speed and enhanced are for 2 MP. ramGB is the recommended system RAM for 12–16 GB graphics cards.',
   annotations: { readOnlyHint: true },
 }, async () => {
   try {
@@ -153,6 +159,7 @@ server.registerTool('list_models', {
     const out = models.map((m) => ({
       id: m.id, name: typeof m.name === 'string' ? m.name : m.name.en, license: `${m.license.name} (commercial: ${m.license.commercial})`,
       ...(m.bench ? { speed: m.bench.speed, ...(m.bench.speedEnhanced ? { enhanced: m.bench.speedEnhanced } : {}),
+        ...(m.bench.speedAt ? { speedAt: m.bench.speedAt } : {}),
         ...(m.bench.basis ? { speedBasis: typeof m.bench.basis === 'string' ? m.bench.basis : m.bench.basis.en } : {}), ramGB: m.bench.ramGB } : {}),
       ...(m.missing?.length ? { missing: m.missing.map((f) => (m.downloads[f] ? `${f} (download: ${m.downloads[f]})` : f)) } : {}),
       modes: Object.fromEntries(Object.entries(m.modes).filter(([, w]) => w && byName.get(w)?.kind !== 'video').map(([mode, w]) => {
@@ -455,19 +462,22 @@ server.registerTool('cancel_job', {
 });
 
 server.registerTool('delete_item', {
-  title: 'Delete a gallery item',
-  description: 'Permanently deletes a finished, failed or cancelled gallery item together with its image and video files; this cannot be undone. '
-    + 'Only call it when the user asks to delete that item. Returns "Deleted <id>"; fails with the reason on an unknown id, on a running '
-    + 'job (cancel it first with cancel_job) and on the reference sheet of a figure (delete the figure first with delete_figure).',
-  inputSchema: { id: z.string().describe('Gallery id of the item to delete') },
+  title: 'Delete gallery items',
+  description: 'Permanently deletes finished, failed or cancelled gallery items together with their image and video files; this cannot be undone. '
+    + 'Only call it when the user asks to delete those items. Give one id or a list in ids (e.g. all rejected takes of a shot at once). '
+    + 'Each item is deleted on its own: one that cannot be deleted does not stop the others. Returns the deleted ids and, per failed id, '
+    + 'the reason: unknown id, a running job (cancel it first with cancel_job) or the reference sheet of a figure (delete the figure first with delete_figure). '
+    + 'If the backend is unreachable or the MCP server is outdated it stops at once and says so. Fails only when nothing could be deleted.',
+  inputSchema: {
+    id: z.string().optional().describe('Gallery id of one item to delete'),
+    ids: z.array(z.string()).min(1).max(100).optional().describe('Several gallery ids to delete in one call (up to 100)'),
+  },
   annotations: { destructiveHint: true, idempotentHint: true },
-}, async ({ id }) => {
-  try {
-    await backend.remove(id);
-    return text(`Deleted ${id}.`);
-  } catch (e) {
-    return fail(e);
-  }
+}, async ({ id, ids }) => {
+  const all = [...(id ? [id] : []), ...(ids ?? [])];
+  if (!all.length) return fail(new Error('Give id or ids.'));
+  const { text: report, isError } = removeReport(await backend.removeMany(all));
+  return { content: [{ type: 'text', text: report }], ...(isError ? { isError: true } : {}) };
 });
 
 server.registerTool('enhance_prompt', {
@@ -547,7 +557,8 @@ server.registerTool('concat_videos', {
     + 'Renders right away (seconds to a few minutes) and returns '
     + 'the new gallery id with a preview; fails if an id is unknown or not a finished video, or a music/logo file cannot be read.',
   inputSchema: {
-    ids: z.array(z.string()).min(2).max(30).describe('Gallery ids of finished videos, in playing order'),
+    ids: z.array(z.string()).min(2).max(30).describe('Gallery ids of finished videos, in playing order; the same id may appear several times, '
+      + 'e.g. two parts of one shot with different start/end in edits (a split)'),
     fade: z.number().min(0).max(3).default(0).describe('Seconds of each transition; 0 = hard cut'),
     transition: z.enum(['fade', 'fadeblack', 'fadewhite', 'wipeleft', 'slideleft']).default('fade')
       .describe('Kind of transition when fade > 0: fade = cross-dissolve, fadeblack/fadewhite = dip to black/white, wipeleft, slideleft'),
@@ -567,7 +578,9 @@ server.registerTool('concat_videos', {
       end: z.number().min(0).optional().describe('Seconds into the source where the shot ends'),
       speed: z.number().min(0.5).max(2).optional().describe('Playback speed, 1 = unchanged'),
       reverse: z.boolean().optional().describe('Play backwards; the shot loses its own sound'),
-    })).optional().describe('One entry per id, same order ({} = unchanged): trim, speed and direction of each shot'),
+      grade: z.object(Object.fromEntries(CLIP_GRADE_KEYS.map((k) => [k, z.number().min(-1).max(1).optional()])) as Record<(typeof CLIP_GRADE_KEYS)[number], z.ZodOptional<z.ZodNumber>>)
+        .optional().describe('Correction of this shot only, to match it to its neighbours (-1 to 1, 0 = unchanged); the film grade is applied on top'),
+    })).optional().describe('One entry per id, same order ({} = unchanged): trim, speed, direction and color correction of each shot'),
     look: z.enum(Object.keys(GRADE_LOOKS) as [GradeLook, ...GradeLook[]]).optional()
       .describe('Ready grading: warm, cool, film (contrast, slight vignette and grain), muted (desaturated); grade values override it'),
     grade: z.object(Object.fromEntries(GRADE_KEYS.map((k) => [k, z.number().min(gradeMin(k)).max(1).optional()])) as Record<keyof Grade, z.ZodOptional<z.ZodNumber>>)

@@ -87,6 +87,8 @@ export interface Tool {
   enter(): void;
   leave(): void;
   submit(): Promise<void>;
+  /** Steht links neben dem Absende-Knopf, solange das Werkzeug offen ist (Schnitt: Vorschau). */
+  beside?: HTMLElement;
 }
 
 const lbl = (spec: FieldSpec, key: string) => h('span', { class: 'lbl' }, tx(spec.label) ?? key);
@@ -405,17 +407,17 @@ function videoField(key: string, spec: FieldSpec, onError: (msg: string) => void
   return { el: h('div', { class: 'field' }, lbl(spec, key), box, fileInput, spec.hint ? h('small', { class: 'opt-hint' }, tx(spec.hint) ?? '') : null), get: () => value, set };
 }
 
-const MODES: readonly Mode[] = ['t2i', 'edit', 't2v', 'i2v', 'flf2v', 'l2v', 'upscale', 'video', 'prompt'];
+const MODES: readonly Mode[] = ['t2i', 'edit', 't2v', 'i2v', 'flf2v', 'l2v', 'upscale', 'video', 'prompt', 'cutout'];
 const MODE_KEY = {
-  t2i: 'mode.t2i', edit: 'mode.edit', upscale: 'mode.upscale', video: 'mode.video', t2v: 'mode.t2v', i2v: 'mode.i2v', flf2v: 'mode.flf2v', l2v: 'mode.l2v', prompt: 'mode.prompt',
+  t2i: 'mode.t2i', edit: 'mode.edit', upscale: 'mode.upscale', video: 'mode.video', t2v: 'mode.t2v', i2v: 'mode.i2v', flf2v: 'mode.flf2v', l2v: 'mode.l2v', prompt: 'mode.prompt', cutout: 'mode.cutout',
 } as const;
 const PICK = 'brennglas.model';
 
 /** Gruppe im Dropdown, abgeleitet aus den Modi des Modells. */
-const GROUPS = ['image', 'movie', 'upscale', 'text'] as const;
-const GROUP_KEY = { image: 'group.image', movie: 'group.movie', upscale: 'group.upscale', text: 'group.text' } as const;
+const GROUPS = ['image', 'movie', 'upscale', 'cutout', 'text'] as const;
+const GROUP_KEY = { image: 'group.image', movie: 'group.movie', upscale: 'group.upscale', cutout: 'group.cutout', text: 'group.text' } as const;
 const groupOf = (m: ModelInfo): (typeof GROUPS)[number] =>
-  m.modes.t2i || m.modes.edit ? 'image' : m.modes.t2v || m.modes.i2v || m.modes.l2v ? 'movie' : m.modes.prompt ? 'text' : 'upscale';
+  m.modes.t2i || m.modes.edit ? 'image' : m.modes.t2v || m.modes.i2v || m.modes.l2v ? 'movie' : m.modes.prompt ? 'text' : m.modes.cutout ? 'cutout' : 'upscale';
 
 function remembered(): string | null {
   try {
@@ -551,6 +553,7 @@ export function inputPanel(
   const submit = h('button', { type: 'submit', class: 'primary' });
   const count = h('select', { class: 'count', title: t('form.countTitle') }, ...[1, 2, 4, 8].map((n) => h('option', { value: n }, `${n}×`)));
   const sections = h('div', { class: 'sections' });
+  const submitRow = h('div', { class: 'submit-row' }, submit, count);
   // Prompt-Assistent: Ergebnis zum Kopieren oder zurück ins Formular, aus dem man kam
   const pgOut = h('textarea', { rows: 9, class: 'pg-out' });
   const pgCopy = h('button', { type: 'button', class: 'button ghost' }, t('res.copy'));
@@ -614,6 +617,7 @@ export function inputPanel(
     toolOn = true;
     for (const x of [modelRow, tabsEl, count, pgBox, ...[...forms.values()].map((o) => o.section)]) x.classList.add('hidden');
     tool.section.classList.remove('hidden');
+    if (tool.beside) submitRow.prepend(tool.beside);
     submit.textContent = busy ? tool.busyLabel : tool.submitLabel;
     submit.disabled = busy;
     setError('');
@@ -624,6 +628,7 @@ export function inputPanel(
     if (!tool || !toolOn) return;
     toolOn = false;
     tool.section.classList.add('hidden');
+    tool.beside?.remove();
     modelRow.classList.remove('hidden');
     tabsEl.classList.remove('hidden');
     tool.leave();
@@ -911,7 +916,7 @@ export function inputPanel(
   for (const x of tools) sections.append(x.section);
   const el = h('form', { class: 'panel input-panel', onsubmit: (e: Event) => void send(e) },
     modelRow, tabsEl,
-    sections, h('div', { class: 'submit-row' }, submit, count), error, pgBox);
+    sections, submitRow, error, pgBox);
   // select() stellt Modell-Zeile, Formular und Absende-Knopf wieder her
   const leaveTool = () => toolOn && select(model?.id, mode);
   return { el, continueFrom, remix, addReference, hasMode: (md) => modes.includes(md), targetName: (g, md) => targetFor(g, md)?.short ?? null, setFigures, setModels, useFigure, openTool, closeTool: leaveTool,

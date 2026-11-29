@@ -16,11 +16,11 @@ export function readHeader(file: string): Record<string, unknown> {
     const len = Buffer.alloc(8);
     readSync(fd, len, 0, 8, 0);
     const n = Number(len.readBigUInt64LE());
-    if (!(n > 0 && n < 100 * 1024 * 1024)) throw new Error('kein safetensors-Kopf');
+    if (!(n > 0 && n < 100 * 1024 * 1024)) throw new Error('no safetensors header');
     const buf = Buffer.alloc(n);
     readSync(fd, buf, 0, n, 8);
     const v: unknown = JSON.parse(buf.toString('utf8'));
-    if (!v || typeof v !== 'object') throw new Error('kein safetensors-Kopf');
+    if (!v || typeof v !== 'object') throw new Error('no safetensors header');
     return v as Record<string, unknown>;
   } finally {
     closeSync(fd);

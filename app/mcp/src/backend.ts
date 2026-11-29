@@ -16,11 +16,14 @@ const version = (): string | null => {
 };
 const LOADED = version();
 
+/** Fehler vor jeder Antwort des Backends (veraltet, nicht erreichbar, Zeitüberschreitung): trifft jede weitere Anfrage genauso. */
+export class TransportError extends Error {}
+
 /** Der Client hält den MCP-Prozess über ein Update hinweg; ohne Neustart fehlten neue Werkzeuge und Parameter still. */
 function staleCheck() {
   const now = version();
   if (LOADED && now && now !== LOADED) {
-    throw new Error(`Brennglas was updated to ${now}, but this MCP server still runs ${LOADED} and does not know the new tools and parameters. `
+    throw new TransportError(`Brennglas was updated to ${now}, but this MCP server still runs ${LOADED} and does not know the new tools and parameters. `
       + 'Tell the user to restart the Claude app completely (also from the tray), or in Claude Code run /mcp, pick brennglas and Reconnect.');
   }
 }
@@ -33,9 +36,9 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   } catch (e) {
     // fetch gibt nach 5 min ohne Antwort auf (z. B. langer Schnitt) – das Backend läuft dann noch
     if ((e as { cause?: { code?: string } }).cause?.code === 'UND_ERR_HEADERS_TIMEOUT') {
-      throw new Error(`No answer from the Brennglas backend on ${path} within 5 minutes; it may still finish, check gallery.`);
+      throw new TransportError(`No answer from the Brennglas backend on ${path} within 5 minutes; it may still finish, check gallery.`);
     }
-    throw new Error(`Brennglas backend not reachable at ${BASE} – start it with start.bat (or "pnpm dev" in app/).`);
+    throw new TransportError(`Brennglas backend not reachable at ${BASE} – start it with start.bat (or "pnpm dev" in app/).`);
   }
   const body = (await res.json().catch(() => ({}))) as T & { error?: string };
   if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status} on ${path}`);
@@ -60,6 +63,23 @@ export const backend = {
   generation: (id: string) => call<Generation>(`/api/generations/${encodeURIComponent(id)}`),
   cancel: (id: string) => call<{ ok: true }>(`/api/generations/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
   remove: (id: string) => call<{ ok: true }>(`/api/generations/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  /** Nacheinander, doppelte IDs einmal; eine Ablehnung des Backends hält die übrigen nicht auf, ein TransportError beendet (träfe alle gleich). */
+  async removeMany(ids: string[]): Promise<RemoveResult> {
+    const r: RemoveResult = { deleted: [], failed: [], stopped: null };
+    for (const id of new Set(ids)) {
+      try {
+        await backend.remove(id);
+        r.deleted.push(id);
+      } catch (e) {
+        if (e instanceof TransportError) {
+          r.stopped = e.message;
+          break;
+        }
+        r.failed.push({ id, error: (e as Error).message });
+      }
+    }
+    return r;
+  },
   gallery: (limit: number, q?: string, cursor?: number) =>
     call<Page<Generation>>(`/api/generations?${new URLSearchParams({ limit: String(limit), ...(q ? { q } : {}), ...(cursor ? { cursor: String(cursor) } : {}) })}`),
   async crop(id: string, r: { x: number; y: number; w: number; h: number }): Promise<string> {
@@ -74,6 +94,18 @@ export const backend = {
     return res?.ok ? Buffer.from(await res.arrayBuffer()).toString('base64') : null;
   },
 };
+
+export interface RemoveResult { deleted: string[]; failed: { id: string; error: string }[]; stopped: string | null }
+
+/** Antwort von delete_item: Gelöschtes, je Ablehnung der Grund, ein Abbruch einmal; Fehler nur, wenn nichts gelöscht wurde. */
+export function removeReport(r: RemoveResult): { text: string; isError: boolean } {
+  const lines = [
+    ...(r.deleted.length ? [`Deleted ${r.deleted.length}: ${r.deleted.join(', ')}.`] : []),
+    ...r.failed.map((f) => `Not deleted ${f.id}: ${f.error}`),
+    ...(r.stopped ? [`Stopped, the rest was not tried: ${r.stopped}`] : []),
+  ];
+  return { text: lines.join('\n'), isError: r.deleted.length === 0 };
+}
 
 const MIME: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.bmp': 'image/bmp', '.tif': 'image/tiff', '.tiff': 'image/tiff' };
 

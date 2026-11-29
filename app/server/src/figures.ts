@@ -80,11 +80,11 @@ function freeSheetPrompt(kind: FigureKind, canvas: string, ref: string, further:
 
 /** Warum ein vorhandenes Bild nicht als Blatt einer neuen Figur taugt, sonst null; refs = Zahl der Referenzen, owner = Figur, die es schon nutzt. */
 export function sheetProblem(status: string | undefined, refs: number, owner: string | null): string | null {
-  if (status === undefined) return 'Blatt nicht gefunden';
-  if (status !== 'done') return 'Das Blatt ist noch nicht fertig oder gescheitert';
-  if (owner) return `Das Blatt gehört schon zur Figur „${owner}“`;
+  if (status === undefined) return 'Sheet not found';
+  if (status !== 'done') return 'The sheet is not finished yet or failed';
+  if (owner) return `The sheet already belongs to figure "${owner}"`;
   // Szenen holen das Porträt als Referenz 1 des Blatts
-  if (refs < 1) return 'Das Bild ist kein Figurenblatt (Porträt fehlt)';
+  if (refs < 1) return 'The image is not a figure sheet (portrait missing)';
   return null;
 }
 
@@ -105,7 +105,7 @@ export function fitInto(w: number, h: number, p: SheetPanel): { left: number; to
 /** Ein Foto je Feld zu einem Blatt auf Weiß. */
 export async function composeSheet(kind: FigureKind, images: Buffer[]): Promise<Buffer> {
   const panels = SHEET_PANELS[kind];
-  if (images.length !== panels.length) throw new Error(`Je Feld ein Foto, ${panels.length} erwartet`);
+  if (images.length !== panels.length) throw new Error(`One photo per panel, ${panels.length} expected`);
   const layers = await Promise.all(images.map(async (img, i) => {
     const meta = await sharp(img).metadata();
     const at = fitInto(meta.width ?? 1, meta.height ?? 1, panels[i] as SheetPanel);

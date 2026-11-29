@@ -108,10 +108,12 @@ try {
   type View = 'generate' | 'cut' | 'image';
   let view: View = 'generate';
   const cut = cutView(() => gal?.setMarks(view === 'cut' ? cut.marks() : new Map()));
-  const edit = imageEditView((g) => input?.continueFrom(g, 'edit'));
+  // Freistellen in der Bildbearbeitung: installierte Modelle, BiRefNet zuerst (order)
+  const cutouts = models.filter((m) => m.modes.cutout && !m.missing?.length).map((m) => ({ name: m.short, workflow: m.modes.cutout as string }));
+  const edit = imageEditView((g) => input?.continueFrom(g, 'edit'), cutouts);
   const tools: Record<'cut' | 'image', Tool> = {
     cut: {
-      section: cut.settings, submitLabel: t('cut.render'), busyLabel: t('cut.rendering'),
+      section: cut.settings, beside: cut.preview, submitLabel: t('cut.render'), busyLabel: t('cut.rendering'),
       enter: () => showView('cut'), leave: () => showView('generate'), submit: () => cut.render(),
     },
     image: {
@@ -134,11 +136,13 @@ try {
     onContinue: (g) => input?.continueFrom(g, 'edit'),
     onRemix: (g) => input?.remix(g),
     onUpscale: models.some((m) => m.modes.upscale) ? (g) => input?.continueFrom(g, 'upscale') : undefined,
+    onCutout: models.some((m) => m.modes.cutout) ? (g) => input?.continueFrom(g, 'cutout') : undefined,
     onReference: workflows.some((w) => w.refs > 0) ? (g) => input?.addReference(g) : undefined,
     onFigure: models.some((m) => m.modes.edit && (workflows.find((w) => w.name === m.modes.edit)?.refs ?? 0) > 0) ? (g) => figs?.create(g) : undefined,
     onVideo: models.some((m) => m.modes.i2v) ? (g) => input?.continueFrom(g, 'i2v') : undefined,
     targetName: (g, md) => input?.targetName(g, md) ?? null,
     isVideo: (g) => videoWfs.has(g.workflow),
+    isCutout: (g) => models.some((m) => m.modes.cutout === g.workflow),
     onAddCut: (g) => toCut(g),
     onOpenCut: (g) => toCut(g, true),
     onImageEdit: toEdit,

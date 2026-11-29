@@ -1,4 +1,4 @@
-// Workflow-Test ohne UI: pnpm comfy:test <workflow> "<prompt>" [feld=wert …] [ref=bild.png …]
+// Workflow-Test ohne UI: pnpm comfy:test <workflow> "<prompt>" (ohne Prompt-Feld: "-") [feld=wert …] [ref=bild.png …]
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -36,7 +36,7 @@ try {
 }
 
 const wf = loadWorkflow(config.workflowsDir, name, loadLoras(config.modelsDir));
-const params: Record<string, ParamValue> = { prompt };
+const params: Record<string, ParamValue> = 'prompt' in wf.map.inputs ? { prompt } : {};
 const refs: string[] = [];
 for (const kv of rest) {
   const i = kv.indexOf('=');

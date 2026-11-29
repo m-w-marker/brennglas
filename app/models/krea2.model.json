@@ -27,6 +27,24 @@
     "speedEnhanced": {
       "t2i": 3.7
     },
-    "ramGB": 32
+    "ramGB": 32,
+    "speedAt": {
+      "1": {
+        "speed": {
+          "t2i": 1.5
+        },
+        "speedEnhanced": {
+          "t2i": 2
+        }
+      },
+      "4": {
+        "speed": {
+          "t2i": 7.4
+        },
+        "speedEnhanced": {
+          "t2i": 8
+        }
+      }
+    }
   }
 }

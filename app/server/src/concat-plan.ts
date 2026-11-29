@@ -1,4 +1,4 @@
-import { gradeNumbers, type Grade } from '@brennglas/shared';
+import { gradeNumbers, parseClipGrade, type Grade } from '@brennglas/shared';
 
 /** Eckdaten eines Shots laut ffprobe. */
 export interface ClipInfo {
@@ -37,6 +37,8 @@ export interface ShotEdit {
   end?: number;
   speed?: number;
   reverse?: boolean;
+  /** Korrektur nur dieses Shots, vor dem Film-Grading (nur Helligkeit, Kontrast, Sättigung, Wärme). */
+  grade?: Grade;
 }
 
 /** Zusätze nach dem Schnitt; input = Index der ffmpeg-Eingabe (nach den Shots). */
@@ -99,10 +101,10 @@ export function shotLength(c: ClipInfo, e: ShotEdit = {}): number {
  *  joins: eine Blende für alle Übergänge oder eine je Übergang (Zahl = Überblenden), 0 = harter Schnitt. */
 export function planConcat(clips: ClipInfo[], joins: number | (number | Join)[], extras: ConcatExtras = {}, edits: ShotEdit[] = []): ConcatPlan {
   const first = clips[0];
-  if (!first || clips.length < 2) throw new PlanError('Mindestens zwei Shots');
+  if (!first || clips.length < 2) throw new PlanError('At least two shots');
   const steps: Join[] = (typeof joins === 'number' ? clips.slice(1).map(() => joins) : joins)
     .map((j) => (typeof j === 'number' ? { duration: j } : j));
-  if (steps.length !== clips.length - 1) throw new PlanError(`${clips.length - 1} Überblendungen für ${clips.length} Shots nötig`);
+  if (steps.length !== clips.length - 1) throw new PlanError(`${clips.length - 1} transitions needed for ${clips.length} shots`);
   // Ende auf die Länge der Videospur deckeln: der Browser meldet die Container-Dauer, die kann ein paar ms länger sein
   const cuts = clips.map((c, i) => {
     const e = edits[i] ?? {};
@@ -110,15 +112,15 @@ export function planConcat(clips: ClipInfo[], joins: number | (number | Join)[],
     const start = cut.start ?? 0;
     const end = cut.end ?? c.duration;
     const speed = cut.speed ?? 1;
-    if (!(start >= 0 && end - start >= 0.1)) throw new PlanError(`Shot ${i + 1}: Anfang/Ende außerhalb von 0 – ${c.duration.toFixed(2)} s`);
-    if (!(speed >= SPEED_MIN && speed <= SPEED_MAX)) throw new PlanError(`Shot ${i + 1}: Tempo ${SPEED_MIN}× – ${SPEED_MAX}×`);
+    if (!(start >= 0 && end - start >= 0.1)) throw new PlanError(`Shot ${i + 1}: start/end outside 0 – ${c.duration.toFixed(2)} s`);
+    if (!(speed >= SPEED_MIN && speed <= SPEED_MAX)) throw new PlanError(`Shot ${i + 1}: speed ${SPEED_MIN}× – ${SPEED_MAX}×`);
     return cut;
   });
   const lengths = clips.map((c, i) => shotLength(c, cuts[i]));
   steps.forEach((s, k) => {
     const short = Math.min(lengths[k] as number, lengths[k + 1] as number);
-    if (!(s.duration >= 0) || (s.duration > 0 && s.duration >= short)) throw new PlanError(`Überblendung ${k + 1} muss kürzer sein als ihre beiden Shots (${short.toFixed(2)} s)`);
-    if (s.type && !TRANSITIONS.includes(s.type)) throw new PlanError(`Unbekannter Übergang: ${String(s.type)}`);
+    if (!(s.duration >= 0) || (s.duration > 0 && s.duration >= short)) throw new PlanError(`Transition ${k + 1} must be shorter than both its shots (${short.toFixed(2)} s)`);
+    if (s.type && !TRANSITIONS.includes(s.type)) throw new PlanError(`Unknown transition: ${String(s.type)}`);
   });
   // yuv420p braucht gerade Kanten; die Vorschau rechnet kleiner
   const shrink = extras.maxHeight && first.height > extras.maxHeight ? extras.maxHeight / first.height : 1;
@@ -136,7 +138,9 @@ export function planConcat(clips: ClipInfo[], joins: number | (number | Join)[],
     const vPre = cut || speed !== 1 || e.reverse
       ? `${cut ? `trim=start=${e.start ?? 0}:end=${e.end ?? c.duration},` : ''}${e.reverse ? 'setpts=PTS-STARTPTS,reverse,' : ''}setpts=${speed === 1 ? 'PTS-STARTPTS' : `(PTS-STARTPTS)/${speed}`},` : '';
     const aPre = `${cut ? `atrim=start=${e.start ?? 0}:end=${e.end ?? c.duration},asetpts=PTS-STARTPTS,` : ''}${speed !== 1 ? `atempo=${speed},` : ''}`;
-    parts.push(`[${i}:v]${vPre}scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps},format=yuv420p${extras.grade && i < graded ? gradeFilter(extras.grade, w, h, fps, i) : ''},settb=AVTB[v${i}]`);
+    // erst die Korrektur des Shots, dann der Film-Look über alle; parseClipGrade lässt Vignette und Korn weg (deren Labels gehören dem Film-Look)
+    const own = e.grade ? parseClipGrade(e.grade) : null;
+    parts.push(`[${i}:v]${vPre}scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps},format=yuv420p${own ? gradeFilter(own, w, h, fps, i) : ''}${extras.grade && i < graded ? gradeFilter(extras.grade, w, h, fps, i) : ''},settb=AVTB[v${i}]`);
     parts.push(c.hasAudio && !e.reverse
       // apad: LTX-Ton ist ~30 ms kürzer als das Bild; ohne Auffüllen läuft der Ton bei jeder Blende weiter vor
       ? `[${i}:a]${aPre}aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=duration=${len},apad=whole_dur=${len}[a${i}]`
@@ -145,7 +149,7 @@ export function planConcat(clips: ClipInfo[], joins: number | (number | Join)[],
   const total = round(lengths.reduce((s, l) => s + l, 0) - steps.reduce((s, j) => s + j.duration, 0));
   const fadeIn = extras.fadeIn ?? 0;
   const fadeOut = extras.fadeOut ?? 0;
-  if (fadeIn < 0 || fadeOut < 0 || fadeIn + fadeOut > total) throw new PlanError(`Auf- und Abblende zusammen länger als der Schnitt (${total} s)`);
+  if (fadeIn < 0 || fadeOut < 0 || fadeIn + fadeOut > total) throw new PlanError(`Fade-in and fade-out together longer than the cut (${total} s)`);
 
   // Nach dem Schnitt: je Spur eine Kette von Schritten, der letzte schreibt [v] bzw. [a]
   type Step = (src: string, dst: string) => string;

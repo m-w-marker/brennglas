@@ -17,13 +17,13 @@ const FILE = /^[\w.-]+\.(jpg|png|webp)$/;
 
 function parseSamples(text: string): Sample[] {
   const list: unknown = JSON.parse(text);
-  if (!Array.isArray(list)) throw new Error('samples.json: Liste erwartet');
+  if (!Array.isArray(list)) throw new Error('samples.json: list expected');
   return list.map((s: unknown, i): Sample => {
     const o = (s ?? {}) as Partial<Sample>;
     const ok = typeof o.file === 'string' && FILE.test(o.file)
       && typeof o.workflow === 'string' && typeof o.prompt === 'string'
       && typeof o.params === 'object' && o.params !== null && !Array.isArray(o.params);
-    if (!ok) throw new Error(`samples.json: Eintrag ${i} unvollständig`);
+    if (!ok) throw new Error(`samples.json: entry ${i} incomplete`);
     return o as Sample;
   });
 }
@@ -61,19 +61,19 @@ interface SampleScene extends Sample {
 
 function parseFigures(text: string): { figures: SampleFigure[]; scenes: SampleScene[] } {
   const o = JSON.parse(text) as { figures?: unknown; scenes?: unknown };
-  if (!Array.isArray(o.figures) || !Array.isArray(o.scenes)) throw new Error('figures.json: figures und scenes als Listen erwartet');
+  if (!Array.isArray(o.figures) || !Array.isArray(o.scenes)) throw new Error('figures.json: figures and scenes expected as lists');
   const figures = o.figures.map((x: unknown, i): SampleFigure => {
     const f = (x ?? {}) as Partial<SampleFigure>;
     const ok = typeof f.name === 'string' && (f.kind === 'person' || f.kind === 'product') && typeof f.workflow === 'string'
       && typeof f.portrait === 'string' && FILE.test(f.portrait) && typeof f.sheet === 'string' && FILE.test(f.sheet) && typeof f.sheetPrompt === 'string';
-    if (!ok) throw new Error(`figures.json: Figur ${i} unvollständig`);
+    if (!ok) throw new Error(`figures.json: figure ${i} incomplete`);
     return f as SampleFigure;
   });
   const names = new Set(figures.map((f) => f.name));
   const scenes = parseSamples(JSON.stringify(o.scenes)).map((sc, i): SampleScene => {
     const r = (o.scenes as Partial<SampleScene>[])[i] ?? {};
     if (!Array.isArray(r.figures) || !r.figures.length || !r.figures.every((n) => typeof n === 'string' && names.has(n)) || typeof r.aspect !== 'number') {
-      throw new Error(`figures.json: Szene ${i} nennt unbekannte Figuren oder kein Format`);
+      throw new Error(`figures.json: scene ${i} names unknown figures or no format`);
     }
     return { ...sc, figures: r.figures, aspect: r.aspect };
   });

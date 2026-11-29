@@ -59,7 +59,7 @@ export class VideoJobs {
     this.dataDir = dataDir;
     // Nach einem Backend-Neustart läuft nichts mehr; die fertigen Frames liegen aber im Ziel
     for (const r of listUnfinished(db)) {
-      if (r.workflow === wf.map.name) finishError(db, r.id, 'Unterbrochen – erneut starten setzt beim letzten fertigen Frame fort');
+      if (r.workflow === wf.map.name) finishError(db, r.id, 'Interrupted – starting again resumes at the last finished frame');
     }
     try {
       rmSync(join(dataDir, 'video-tmp'), { recursive: true, force: true });
@@ -80,7 +80,7 @@ export class VideoJobs {
       for (const [key, spec] of Object.entries(job)) values[key] = coerce(key, spec, params[key], Math.random);
       for (const key of Object.keys(params)) {
         if (key in job) continue;
-        if (this.wf.map.inputs[key]?.hidden || !(key in this.wf.map.inputs)) throw new Error(`Unbekannter Parameter ${key}`);
+        if (this.wf.map.inputs[key]?.hidden || !(key in this.wf.map.inputs)) throw new Error(`Unknown parameter ${key}`);
         graphParams[key] = params[key] as ParamValue;
       }
       Object.assign(values, Object.fromEntries(Object.entries(applyParams(this.wf, graphParams).values).filter(([k]) => !this.wf.map.inputs[k]?.hidden)));
@@ -91,29 +91,29 @@ export class VideoJobs {
     const dst = String(values.dst).trim();
     const isVideo = isAbsolute(src) && existsSync(src) && statSync(src).isFile() && isVideoFile(src);
     if (!isAbsolute(src) || !existsSync(src) || !(isVideo || statSync(src).isDirectory())) {
-      throw new BadRequest(`Quelle nicht gefunden – Ordner mit Einzelbildern oder Videodatei (mp4, mov, mkv, webm): ${src}`);
+      throw new BadRequest(`Source not found – folder of frames or video file (mp4, mov, mkv, webm): ${src}`);
     }
-    if (!isAbsolute(dst)) throw new BadRequest('Zielordner als vollständigen Pfad angeben');
+    if (!isAbsolute(dst)) throw new BadRequest('Give the target folder as a full path');
     const hasFfmpeg = () => spawnSync(toolPath('ffmpeg'), ['-version'], { stdio: 'ignore' }).status === 0;
     if (isVideo) {
-      if (!hasFfmpeg()) throw new BadRequest('Für eine Videodatei als Quelle braucht es ffmpeg – install.bat richtet es ein');
+      if (!hasFfmpeg()) throw new BadRequest('A video file as source needs ffmpeg – install.bat sets it up');
       const marker = markerOf(dst, src);
       const stem = `${videoStem(parse(src).base)}_`.toLowerCase();
       // Ohne Marker, aber mit Frames gleichen Namens: Herkunft unbekannt, also auch ablehnen
       const foreign = existsSync(marker)
         ? readFileSync(marker, 'utf8').trim() !== sourceId(src)
         : existsSync(dst) && readdirSync(dst).some((f) => f.toLowerCase().startsWith(stem) && !isVideoFile(f));
-      if (foreign) throw new BadRequest('Im Zielordner liegen Frames eines anderen Videos mit gleichem Namen – anderen Zielordner wählen');
+      if (foreign) throw new BadRequest('The target folder holds frames of another video with the same name – choose another target folder');
     } else {
       // Gleicher Ordner: die Ergebnisse trügen die Namen der Quelle und überschrieben PNG-Originale
-      if (samePath(src, dst)) throw new BadRequest('Zielordner muss ein anderer sein als der Quellordner');
+      if (samePath(src, dst)) throw new BadRequest('Target folder must differ from the source folder');
       const frames = listFrames(readdirSync(src), String(values.pattern));
-      if (frames.length === 0) throw new BadRequest(`Keine Bilder in ${src} passen zu „${String(values.pattern)}“`);
+      if (frames.length === 0) throw new BadRequest(`No images in ${src} match "${String(values.pattern)}"`);
       const twice = sameBase(frames);
-      if (twice.length) throw new BadRequest(`Gleicher Name, andere Endung – ergäbe dieselbe Zieldatei: ${twice.slice(0, 3).join(', ')}`);
+      if (twice.length) throw new BadRequest(`Same name, different extension – would give the same target file: ${twice.slice(0, 3).join(', ')}`);
       if (values.format !== 'png') {
-        if (!hasFfmpeg()) throw new BadRequest('Für ein Video braucht es ffmpeg – install.bat richtet es ein');
-        if (!sequencePattern(frames.map((f) => parse(f).name))) throw new BadRequest('Video nur bei lückenlos durchnummerierten Frames – sonst Ausgabe PNG wählen');
+        if (!hasFfmpeg()) throw new BadRequest('A video needs ffmpeg – install.bat sets it up');
+        if (!sequencePattern(frames.map((f) => parse(f).name))) throw new BadRequest('Video only with consecutively numbered frames – otherwise choose PNG output');
       }
     }
     values.src = src;
@@ -132,7 +132,7 @@ export class VideoJobs {
     const i = this.waiting.indexOf(id);
     if (i >= 0) {
       this.waiting.splice(i, 1);
-      finishError(this.db, id, 'Abgebrochen', 'cancelled');
+      finishError(this.db, id, 'Cancelled', 'cancelled');
       broadcast({ type: 'status', id, status: 'cancelled' });
       return true;
     }
@@ -158,7 +158,7 @@ export class VideoJobs {
       await this.run(this.running, tmp);
     } catch (e) {
       const cancelled = e instanceof Cancelled;
-      const msg = cancelled ? 'Abgebrochen' : (e as Error).message;
+      const msg = cancelled ? 'Cancelled' : (e as Error).message;
       finishError(this.db, id, msg, cancelled ? 'cancelled' : 'error');
       if (!cancelled) broadcast({ type: 'error', id, error: msg });
       broadcast({ type: 'status', id, status: cancelled ? 'cancelled' : 'error' });
@@ -171,7 +171,7 @@ export class VideoJobs {
 
   private async run(job: Running, tmp: string): Promise<void> {
     const row = getRow(this.db, job.id);
-    if (!row) throw new Error('Job verschwunden');
+    if (!row) throw new Error('Job vanished');
     const p = JSON.parse(row.params_json) as Record<string, ParamValue>;
     const src = String(p.src);
     const dst = String(p.dst);
@@ -197,7 +197,7 @@ export class VideoJobs {
       writeFileSync(markerOf(dst, src), sourceId(src));
     }
     const frames = listFrames(readdirSync(dir), dir === src ? String(p.pattern) : '*');
-    if (frames.length === 0) throw new Error(dir === src ? 'Keine passenden Frames mehr im Quellordner' : 'ffmpeg hat keine Frames geliefert');
+    if (frames.length === 0) throw new Error(dir === src ? 'No matching frames left in the source folder' : 'ffmpeg returned no frames');
     const bases = frames.map((f) => parse(f).name);
     const still = STILL[String(p.still)] ?? STILL.png16 as { ext: string; depth: string };
     const out = (i: number) => join(dst, `${bases[i]}.${still.ext}`);
@@ -271,11 +271,11 @@ export class VideoJobs {
         if (entry.status?.status_str !== 'error') return;
         if (job.cancel || entry.status.messages?.some(([t]) => t === 'execution_interrupted')) throw new Cancelled();
         const err = entry.status.messages?.find(([t]) => t === 'execution_error')?.[1];
-        throw new Error(`${String(err?.node_type ?? 'ComfyUI')}: ${String(err?.exception_message ?? 'Fehler')}`);
+        throw new Error(`${String(err?.node_type ?? 'ComfyUI')}: ${String(err?.exception_message ?? 'Error')}`);
       }
       if (queued) { lost = 0; continue; }
       if (job.cancel) throw new Cancelled();
-      if (++lost >= 3) throw new Error('ComfyUI hat den Block verloren (neu gestartet?) – erneut starten setzt fort');
+      if (++lost >= 3) throw new Error('ComfyUI lost the block (restarted?) – starting again resumes');
     }
   }
 }
@@ -283,7 +283,7 @@ export class VideoJobs {
 /** Bildfolge → Video neben den Frames; Name aus dem Präfix der Frames, mit Zähler statt zu überschreiben. */
 async function encode(dst: string, bases: string[], ext: string, format: string, fps: number, audio: string | null): Promise<void> {
   const seq = sequencePattern(bases);
-  if (!seq) throw new Error('Frames nicht lückenlos nummeriert – Video übersprungen');
+  if (!seq) throw new Error('Frames not consecutively numbered – video skipped');
   const name = seq.prefix.replace(/[_\-. ]+$/, '') || 'video';
   const codec = format === 'prores'
     ? ['-c:v', 'prores_ks', '-profile:v', '3', '-pix_fmt', 'yuv422p10le']

@@ -16,7 +16,7 @@ export interface Workflow {
 
 export function findNodeId(api: ApiGraph, title: string): string {
   const ids = Object.keys(api).filter((id) => api[id]?._meta?.title === title);
-  if (ids.length !== 1) throw new Error(`Titel ${title}: ${ids.length} Nodes statt genau einem`);
+  if (ids.length !== 1) throw new Error(`Title ${title}: ${ids.length} nodes instead of exactly one`);
   return ids[0] as string;
 }
 
@@ -109,9 +109,9 @@ export function applyLora(graph: ApiGraph): string | null {
 export function addRefs(graph: ApiGraph, map: WorkflowMap, names: string[]): void {
   if (names.length === 0) return;
   const spec = map.refs;
-  if (!spec) throw new Error(`${map.name} nimmt keine Referenzbilder`);
-  if (names.length > spec.max) throw new Error(`Höchstens ${spec.max} Referenzbilder, nicht ${names.length}`);
-  if ('field' in (spec.targets[0] ?? {}) && spec.max > 1) throw new Error(`${map.name}: festes Zielfeld nur bei max 1`);
+  if (!spec) throw new Error(`${map.name} takes no reference images`);
+  if (names.length > spec.max) throw new Error(`At most ${spec.max} reference images, not ${names.length}`);
+  if ('field' in (spec.targets[0] ?? {}) && spec.max > 1) throw new Error(`${map.name}: fixed target field only with max 1`);
   let next = Math.max(0, ...Object.keys(graph).map(Number).filter(Number.isInteger)) + 1;
   names.forEach((image, i) => {
     const id = String(next++);
@@ -119,7 +119,7 @@ export function addRefs(graph: ApiGraph, map: WorkflowMap, names: string[]): voi
     for (const t of spec.targets) {
       const node = graph[findNodeId(graph, t.node)] as ApiNode;
       const field = 'field' in t ? t.field : `${t.prefix}${t.start + i}`;
-      if (field in node.inputs) throw new Error(`${t.node}.${field} ist schon belegt`);
+      if (field in node.inputs) throw new Error(`${t.node}.${field} is already taken`);
       node.inputs[field] = [id, 0];
     }
   });
@@ -142,31 +142,31 @@ export function coerce(key: string, spec: FieldSpec, raw: ParamValue | undefined
       return min + Math.floor(rand() * (max - min + 1));
     }
     if (spec.default !== undefined) return spec.default;
-    throw new Error(`Parameter ${key} fehlt`);
+    throw new Error(`Parameter ${key} missing`);
   }
   // JSON kennt null, ParamValue nicht – Number(null) wäre still 0
-  if ((raw as unknown) === null) throw new Error(`${key}: Wert fehlt`);
+  if ((raw as unknown) === null) throw new Error(`${key}: value missing`);
   switch (spec.type) {
     case 'string':
     case 'image':
     case 'video':
-      if (typeof raw !== 'string' || (raw === '' && !(spec.type === 'string' && spec.optional))) throw new Error(`${key}: Text erwartet`);
+      if (typeof raw !== 'string' || (raw === '' && !(spec.type === 'string' && spec.optional))) throw new Error(`${key}: text expected`);
       return raw;
     case 'bool':
       if (typeof raw === 'boolean') return raw;
       if (raw === 'true' || raw === 'false') return raw === 'true';
-      throw new Error(`${key}: true oder false erwartet`);
+      throw new Error(`${key}: true or false expected`);
     case 'enum':
       if (typeof raw === 'string' && spec.options?.includes(raw)) return raw;
-      throw new Error(`${key}: ${String(raw)} ist keine erlaubte Option`);
+      throw new Error(`${key}: ${String(raw)} is not an allowed option`);
     case 'int':
     case 'float': {
       const n = typeof raw === 'number' ? raw : Number(raw);
       if (!Number.isFinite(n) || (spec.type === 'int' && !Number.isInteger(n))) {
-        throw new Error(`${key}: ${String(raw)} ist keine gültige Zahl`);
+        throw new Error(`${key}: ${String(raw)} is not a valid number`);
       }
       if ((spec.min !== undefined && n < spec.min) || (spec.max !== undefined && n > spec.max)) {
-        throw new Error(`${key}: ${n} liegt außerhalb ${spec.min ?? '-∞'}…${spec.max ?? '∞'}`);
+        throw new Error(`${key}: ${n} is outside ${spec.min ?? '-∞'}…${spec.max ?? '∞'}`);
       }
       return n;
     }
@@ -180,15 +180,15 @@ export function applyParams(
   rand: () => number = Math.random,
 ): { graph: ApiGraph; values: Record<string, ParamValue> } {
   for (const key of Object.keys(params)) {
-    if (!(key in wf.map.inputs)) throw new Error(`Unbekannter Parameter ${key} für ${wf.map.name}`);
+    if (!(key in wf.map.inputs)) throw new Error(`Unknown parameter ${key} for ${wf.map.name}`);
   }
   const graph = structuredClone(wf.api);
   const values: Record<string, ParamValue> = {};
   for (const [key, spec] of Object.entries(wf.map.inputs)) {
     const node = graph[findNodeId(graph, spec.node)] as ApiNode;
-    if (!(spec.field in node.inputs)) throw new Error(`${spec.node} hat kein Feld ${spec.field}`);
+    if (!(spec.field in node.inputs)) throw new Error(`${spec.node} has no field ${spec.field}`);
     // Ein verknüpftes Feld zu überschreiben würde die Kante im Graphen kappen.
-    if (Array.isArray(node.inputs[spec.field])) throw new Error(`${spec.node}.${spec.field} ist verknüpft, nicht setzbar`);
+    if (Array.isArray(node.inputs[spec.field])) throw new Error(`${spec.node}.${spec.field} is linked, cannot be set`);
     const value = coerce(key, spec, params[key], rand);
     node.inputs[spec.field] = value;
     values[key] = value;
