@@ -30,6 +30,10 @@ It is also an MCP server, so Claude can direct whole clips for you.
 <td width="50%"><img src="screenshots/edit.png" alt="Edit with reference images"><br><b>Edit with reference images</b>, before/after slider, edit chains.</td>
 <td width="50%"><img src="screenshots/video.png" alt="Image to video with camera preset"><br><b>Image to video with sound</b>, camera presets and looks.</td>
 </tr>
+<tr>
+<td width="50%"><img src="screenshots/video-editor.png" alt="Video editor with timeline"><br><b>Video editor</b>, live playback across shots, transitions, trim, split, colour per clip, logo and music.</td>
+<td width="50%"><img src="screenshots/image-editor.png" alt="Image editor with layers and mask"><br><b>Image editor</b>, layers, masks and lasso, background removal with one click.</td>
+</tr>
 </table>
 
 ## What it does
