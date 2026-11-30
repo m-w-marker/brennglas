@@ -10,7 +10,7 @@ import {
 } from './db.ts';
 import { broadcast } from './events.ts';
 import { blankPng, scenePrompt } from './figures.ts';
-import { contentHash, inputPaths, refForComfy, saveInput, saveOutput } from './images.ts';
+import { contentHash, inputPaths, refForComfy, refPixels, saveInput, saveOutput } from './images.ts';
 import { videoInputPath } from './video-input.ts';
 
 export class BadRequest extends Error {}
@@ -124,8 +124,9 @@ export class Jobs {
       params[v.key] = await this.comfy.uploadImage(data, `brennglas_${contentHash(data).slice(0, 20)}${extname(v.rel)}`);
     }
     const refNames: string[] = [];
+    const perRef = refPixels(wf.map.refs, refs.length);
     for (const r of refs) {
-      const ref = await refForComfy(join(this.dataDir, r.path), wf.map.refs?.maxPixels);
+      const ref = await refForComfy(join(this.dataDir, r.path), perRef);
       refNames.push(await this.comfy.uploadImage(ref, comfyName(ref)));
     }
     const applied = applyParams(wf, params);

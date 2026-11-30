@@ -87,7 +87,7 @@ For 3D artists: block out a shot, keep it grey, get the finished film.
 2. Render frame 0 of the same camera in your usual renderer. It sets the look.
 3. Drop both into the tab "Layout to video" and describe the shot in a sentence.
 
-LTX-2.5 with Lightricks' Layout-To-Render IC-LoRA, ComfyUI core nodes only. Five seconds at 720p take about a minute on 24 GB.
+LTX-2.5 with Lightricks' Layout-To-Render IC-LoRA, ComfyUI core nodes only. Five seconds at 720p take under two minutes on an RTX 3090 (24 GB).
 No renderer? Claude can turn the first layout frame into a photo, as in the clip above.
 
 ## Claude as your director

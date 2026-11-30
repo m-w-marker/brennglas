@@ -154,6 +154,7 @@
     "max": 9,
     "token": "<image{n}>",
     "maxPixels": 1048576,
+    "totalPixels": 2097152,
     "targets": [
       {
         "node": "IN_REFS",

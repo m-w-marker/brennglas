@@ -82,6 +82,13 @@ export function refSize(w: number, h: number, maxPixels?: number): [number, numb
 }
 const REF_SHORT_EDGE = 2048;
 
+/** Pixel-Deckel je Referenz: maxPixels, bei vielen Referenzen der Anteil am Gesamtbudget (Qwen: 4 MP + 5 × 1 MP hing bei 37 GB KV-Cache). */
+export function refPixels(refs: { maxPixels?: number; totalPixels?: number } | undefined, count: number): number | undefined {
+  const share = refs?.totalPixels && count > 0 ? refs.totalPixels / count : undefined;
+  if (share === undefined) return refs?.maxPixels;
+  return refs?.maxPixels ? Math.min(refs.maxPixels, share) : share;
+}
+
 export async function refForComfy(file: string, maxPixels?: number): Promise<Buffer> {
   const meta = await sharp(file).metadata();
   const size = refSize(meta.width ?? 0, meta.height ?? 0, maxPixels);

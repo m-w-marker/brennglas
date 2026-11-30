@@ -60,6 +60,8 @@ export interface RefSpec {
   token: string;
   /** Referenzen vor dem Hochladen auf höchstens so viele Pixel verkleinern (Qwen kodiert sie sonst in voller Größe). */
   maxPixels?: number;
+  /** Alle Referenzen zusammen höchstens so viele Pixel; viele Referenzen werden je kleiner (KV-Cache wächst mit der Summe). */
+  totalPixels?: number;
   /** Je Ziel-Node: Feld = prefix + (start + i), z. B. images.image_2 – oder ein festes Feld bei max 1. */
   targets: ({ node: string; prefix: string; start: number } | { node: string; field: string })[];
 }
