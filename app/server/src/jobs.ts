@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { extname, join } from 'node:path';
-import type { GenerateRequest, Health, ImageSource, MemoryStats, ParamValue, QueueItem } from '@brennglas/shared';
+import sharp from 'sharp';
+import type { GenerateRequest, Health, ImageSource, InputSpec, MemoryStats, ParamValue, QueueItem } from '@brennglas/shared';
 import type { ComfyClient, ComfyMessage } from './comfy/client.ts';
-import { addRefs, applyLora, applyParams, defaultTrigger, dropInput, findNodeId, isSampler, samplerCount, type Workflow } from './comfy/workflow.ts';
+import { addRefs, applyLora, applyParams, defaultTrigger, dropInput, findNodeId, isSampler, samplerCount, type ApiNode, type Workflow } from './comfy/workflow.ts';
 import { gpuLoad } from './gpu.ts';
 import {
   finishDone, finishError, getFigure, getRow, insertGeneration, listUnfinished, refsOf, setComfyId, setStatus, toApi, type DB,
@@ -11,6 +12,7 @@ import {
 import { broadcast } from './events.ts';
 import { blankPng, scenePrompt } from './figures.ts';
 import { contentHash, inputPaths, refForComfy, refPixels, saveInput, saveOutput } from './images.ts';
+import { blendTile, limitFor, marginBox, stage1For, TILE_MARGIN, tileGrid } from './upscale-plan.ts';
 import { videoInputPath } from './video-input.ts';
 
 export class BadRequest extends Error {}
@@ -28,6 +30,25 @@ interface Active {
   pass: number;
 }
 
+/** Kachel-Hochskalieren: läuft im Backend als Folge von Prompts, nicht als ein Prompt in ComfyUIs Queue. */
+interface TiledRun {
+  started: boolean;
+  cancel: boolean;
+  pid: string | null;
+}
+
+interface TiledJob {
+  /** Feld der Zielgröße und des Bilds in der Map. */
+  key: string;
+  image: string;
+  path: string;
+  target: number;
+}
+
+class Cancelled extends Error {}
+
+const POLL_MS = 1000;
+
 /** Job-Lebenszyklus. Nur eigene prompt_ids zählen, Events anderer ComfyUI-Clients fallen durch. */
 export class Jobs {
   private readonly active = new Map<string, Active>();
@@ -36,6 +57,9 @@ export class Jobs {
   /** prompt_id des zuletzt gemeldeten Schritts – Vorschaubilder tragen keine eigene. */
   private livePid: string | null = null;
   private readonly submitting = new Set<string>();
+  private readonly tiled = new Map<string, TiledRun>();
+  /** Kachel-Jobs nacheinander: jeder hält ein Ergebnis bis 16k im Speicher. */
+  private tileChain: Promise<void> = Promise.resolve();
   private readonly db: DB;
   private readonly comfy: ComfyClient;
   private readonly workflows: Map<string, Workflow>;
@@ -114,6 +138,19 @@ export class Jobs {
     }
     if (lora && !(await this.comfy.listModels('loras')).includes(lora)) throw new BadRequest(`LoRA file missing: ${lora} (belongs in ComfyUI's models/loras)`);
 
+    // Zielgröße als Vielfaches des Eingangsbilds: ohne Angabe gedeckelt, zu groß abgewiesen (→ plan_upscaler_neu Phase 4)
+    const sizeKey = Object.keys(wf.map.inputs).find((k) => wf.map.inputs[k]?.maxFactor);
+    let srcSize: { w: number; h: number } | null = null;
+    if (sizeKey && input) {
+      const spec = wf.map.inputs[sizeKey] as InputSpec;
+      const meta = await sharp(join(this.dataDir, input.path), { limitInputPixels: false }).metadata();
+      srcSize = { w: meta.width ?? 0, h: meta.height ?? 0 };
+      const limit = limitFor(srcSize.w, srcSize.h, spec.maxFactor as number, spec.max ?? Infinity);
+      // Ohne Angabe: Vorgabe, bei großen Bildern 2× – die Vorgabe allein verkleinerte sie
+      if (req.params?.[sizeKey] === undefined) params[sizeKey] = Math.min(limit, Math.max(Number(spec.default), 2 * Math.max(srcSize.w, srcSize.h)));
+      else if (Number(params[sizeKey]) > limit) throw new BadRequest(`At most ${limit} px for this image (${spec.maxFactor}× its long edge)`);
+    }
+
     const id = randomUUID();
     if (imageKey && input) {
       const main = readFileSync(join(this.dataDir, input.path));
@@ -141,6 +178,12 @@ export class Jobs {
       refs: refs.map(({ path, preview }) => ({ path, preview })),
       series: series ? { id: series.id, index: series.index, size: series.size } : null,
     });
+    const target = sizeKey ? Number(applied.values[sizeKey]) : 0;
+    if (wf.map.tiles && sizeKey && imageKey && input && srcSize && target > wf.map.tiles.above) {
+      this.queueTiled(id, wf, params, { key: sizeKey, image: imageKey, path: input.path, target });
+      broadcast({ type: 'status', id, status: 'queued' });
+      return id;
+    }
     this.submitting.add(id);
     try {
       const pid = await this.comfy.queuePrompt(applied.graph, true);
@@ -285,6 +328,20 @@ export class Jobs {
     const row = getRow(this.db, id);
     if (!row) throw new BadRequest('Not found');
     if (row.status !== 'queued' && row.status !== 'running') throw new BadRequest('Job is no longer running');
+    const run = this.tiled.get(id);
+    if (run) {
+      run.cancel = true;
+      if (!run.started) {
+        finishError(this.db, id, 'Cancelled', 'cancelled');
+        broadcast({ type: 'status', id, status: 'cancelled' });
+      } else if (run.pid) {
+        const pid = run.pid; // nach dem await kann schon die nächste Kachel laufen
+        const q = await this.comfy.queue();
+        if (q.running.includes(pid)) await this.comfy.interrupt(pid);
+        else await this.comfy.deleteFromQueue(pid);
+      }
+      return;
+    }
     const pid = row.comfy_prompt_id;
     if (!pid || !this.active.has(pid)) {
       finishError(this.db, id, 'Cancelled', 'cancelled');
@@ -350,6 +407,121 @@ export class Jobs {
       return { comfy: true, queueRunning: q.running.length, queuePending: q.pending.length };
     } catch {
       return { comfy: false, queueRunning: 0, queuePending: 0 };
+    }
+  }
+
+  private queueTiled(id: string, wf: Workflow, params: Record<string, ParamValue>, job: TiledJob): void {
+    const run: TiledRun = { started: false, cancel: false, pid: null };
+    this.tiled.set(id, run);
+    // Ein Fehler außerhalb von runTiled darf die Kette nicht reißen, sonst warten alle späteren Kachel-Jobs ewig
+    this.tileChain = this.tileChain.then(() => this.runTiled(id, run, wf, params, job))
+      .catch((e: unknown) => console.error(`Kachel-Job ${id}:`, e))
+      .finally(() => this.tiled.delete(id));
+  }
+
+  /** Stufe 1 am Stück (falls nötig), dann Kacheln und überblendet zusammensetzen (→ plan_upscaler_neu Phase 4). */
+  private async runTiled(id: string, run: TiledRun, wf: Workflow, params: Record<string, ParamValue>, job: TiledJob): Promise<void> {
+    if (run.cancel) return; // schon als abgebrochen eingetragen
+    run.started = true;
+    const started = Date.now();
+    try {
+      setStatus(this.db, id, 'running');
+      broadcast({ type: 'status', id, status: 'running' });
+      let base: Buffer = readFileSync(join(this.dataDir, job.path));
+      const src = await sharp(base, { limitInputPixels: false }).metadata();
+      const vram = (await this.comfy.memory()).vram;
+      const s1 = stage1For(src.width ?? 0, src.height ?? 0, job.target, vram ? vram.total / 2 ** 30 : 0);
+      if (s1) {
+        broadcast({ type: 'progress', id, value: 0, max: 0, stage: 'upscaleStage1' });
+        base = await this.runPrompt(run, wf, { ...params, [job.key]: s1 });
+      }
+      // Graustufen-Uploads hätten sonst nur einen Kanal
+      const raw = await sharp(base, { limitInputPixels: false }).removeAlpha().toColourspace('srgb').raw().toBuffer({ resolveWithObject: true });
+      if (raw.info.channels !== 3) throw new Error(`Unexpected image with ${raw.info.channels} channels`);
+      base = Buffer.alloc(0);
+      const sw = raw.info.width, sh = raw.info.height;
+      const scale = job.target / Math.max(sw, sh);
+      const ow = Math.round(sw * scale), oh = Math.round(sh * scale);
+      const tiles = tileGrid(sw, sh, ow, oh);
+      const canvas = new Uint8Array(ow * oh * 3);
+      // grenze: jede Kachel landet einmal in ComfyUIs input-Ordner (~10 MB), aufräumen, falls der Ordner stört
+      for (const [k, t] of tiles.entries()) {
+        broadcast({ type: 'progress', id, value: k, max: tiles.length, stage: 'upscaleTiles' });
+        const mb = marginBox(t, sw, sh);
+        const crop = await sharp(raw.data, { raw: { width: sw, height: sh, channels: 3 }, limitInputPixels: false })
+          .extract({ left: mb.left, top: mb.top, width: mb.width, height: mb.height })
+          .extend({ ...mb.extend, extendWith: 'mirror' }).png().toBuffer();
+        const name = await this.comfy.uploadImage(crop, comfyName(crop));
+        const m = TILE_MARGIN;
+        const out = await this.runPrompt(run, wf, { ...params, [job.image]: name, [job.key]: Math.round(Math.max(t.w + 2 * m, t.h + 2 * m) * scale) });
+        const mo = Math.round(m * scale);
+        const px = await sharp(out, { limitInputPixels: false }).removeAlpha().toColourspace('srgb')
+          .resize(t.ow + 2 * mo, t.oh + 2 * mo, { fit: 'fill', kernel: 'lanczos3' })
+          .extract({ left: mo, top: mo, width: t.ow, height: t.oh }).raw().toBuffer();
+        blendTile(canvas, ow, px, t);
+      }
+      broadcast({ type: 'progress', id, value: tiles.length, max: tiles.length, stage: 'upscaleTiles' });
+      if (run.cancel) throw new Cancelled();
+      const png = await sharp(canvas, { raw: { width: ow, height: oh, channels: 3 }, limitInputPixels: false }).png().toBuffer();
+      if (run.cancel) throw new Cancelled();
+      const saved = await saveOutput(this.dataDir, id, png);
+      finishDone(this.db, id, { ...saved, videoPath: null, expandedPrompt: null, durationMs: Date.now() - started });
+      const row = getRow(this.db, id);
+      if (row) broadcast({ type: 'done', generation: toApi(row) });
+    } catch (e) {
+      const cancelled = e instanceof Cancelled || run.cancel;
+      const msg = cancelled ? 'Cancelled' : (e as Error).message;
+      finishError(this.db, id, msg, cancelled ? 'cancelled' : 'error');
+      if (!cancelled) broadcast({ type: 'error', id, error: msg });
+      broadcast({ type: 'status', id, status: cancelled ? 'cancelled' : 'error' });
+    }
+  }
+
+  /** Ein Prompt der Kachel-Folge; Ausgabe nach temp/ statt output/, sonst bliebe jede Kachel in ComfyUIs output-Ordner liegen. */
+  private async runPrompt(run: TiledRun, wf: Workflow, params: Record<string, ParamValue>): Promise<Buffer> {
+    if (run.cancel) throw new Cancelled();
+    const imgOut = wf.map.outputs.image;
+    if (!imgOut) throw new Error('Workflow has no image output');
+    const { graph } = applyParams(wf, params);
+    const outId = findNodeId(graph, imgOut.node);
+    const out = graph[outId] as ApiNode;
+    graph[outId] = { ...out, class_type: 'PreviewImage', inputs: { images: out.inputs.images } };
+    const pid = await this.comfy.queuePrompt(graph);
+    run.pid = pid;
+    try {
+      let lost = 0;
+      let down = 0;
+      for (;;) {
+        await new Promise((r) => setTimeout(r, POLL_MS));
+        let entry: Awaited<ReturnType<ComfyClient['history']>>;
+        try {
+          entry = await this.comfy.history(pid);
+          down = 0;
+          if (!entry) {
+            const q = await this.comfy.queue();
+            if (q.running.includes(pid) || q.pending.includes(pid)) { lost = 0; continue; }
+          }
+        } catch {
+          if (run.cancel) throw new Cancelled();
+          // Kurze Aussetzer überbrücken, ein dauerhaft weggebrochenes ComfyUI nicht ewig
+          if (++down >= 120) throw new Error('ComfyUI not reachable for 2 minutes');
+          continue;
+        }
+        if (entry) {
+          if (entry.status?.status_str === 'error') {
+            if (run.cancel || entry.status.messages?.some(([t]) => t === 'execution_interrupted')) throw new Cancelled();
+            const err = entry.status.messages?.find(([t]) => t === 'execution_error')?.[1];
+            throw new Error(`${String(err?.node_type ?? 'ComfyUI')}: ${String(err?.exception_message ?? 'Error')}`);
+          }
+          const img = entry.outputs[outId]?.images?.[0];
+          if (!img) throw new Error('ComfyUI returned no image');
+          return await this.comfy.view(img);
+        }
+        if (run.cancel) throw new Cancelled();
+        if (++lost >= 3) throw new Error('ComfyUI lost the prompt (restarted?)');
+      }
+    } finally {
+      run.pid = null;
     }
   }
 
@@ -489,7 +661,13 @@ export class Jobs {
     const q = await this.comfy.queue();
     const queued = new Set([...q.running, ...q.pending]);
     for (const r of listUnfinished(this.db)) {
-      if (this.submitting.has(r.id) || this.workflows.get(r.workflow)?.map.kind === 'video') continue;
+      if (this.submitting.has(r.id) || this.tiled.has(r.id) || this.workflows.get(r.workflow)?.map.kind === 'video') continue;
+      if (!r.comfy_prompt_id && this.workflows.get(r.workflow)?.map.tiles) {
+        // Kachel-Job aus einem früheren Backend-Lauf: die Zwischenstände lagen nur im Speicher
+        finishError(this.db, r.id, 'Interrupted – start the upscale again');
+        broadcast({ type: 'error', id: r.id, error: 'Interrupted – start the upscale again' });
+        continue;
+      }
       if (!r.comfy_prompt_id) {
         finishError(this.db, r.id, 'Never handed to ComfyUI');
         broadcast({ type: 'error', id: r.id, error: 'Never handed to ComfyUI' });

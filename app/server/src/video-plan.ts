@@ -44,13 +44,37 @@ export function listFrames(names: string[], pattern: string): string[] {
     .sort((a, b) => a.localeCompare(b, 'en', { numeric: true, sensitivity: 'base' }));
 }
 
-/** Frames je Block nach Zielgröße; gemessen: UHD 25 Frames ≈ 20,7 GB VRAM, darüber CPU-OOM (→ plan_video_upscale). */
-export function blockSize(srcW: number, srcH: number, longEdge: number): number {
-  const scale = longEdge / Math.max(srcW, srcH, 1);
-  const mp = (srcW * scale * srcH * scale) / 1e6;
-  return Math.max(4, Math.min(150, Math.floor(BUDGET_MP_FRAMES / Math.max(mp, 0.1))));
+/** Frames je Block: budget in Quell-Megapixeln × Frames × Faktor m, abgerundet auf Vielfache von step (→ plan_upscaler_neu). */
+export function blockSize(srcW: number, srcH: number, budget: number, step = 1, m = 1): number {
+  const mp = ((srcW * srcH) / 1e6) * m;
+  const n = Math.max(4, Math.min(150, Math.floor(budget / Math.max(mp, 0.1))));
+  return step > 1 ? Math.max(step, n - (n % step)) : n;
 }
-const BUDGET_MP_FRAMES = 210;
+
+/** Ausgabe-Indizes, die Quellframe i gehören: bei m-facher Interpolation die Zwischenbilder davor und er selbst. */
+export function ownedOutputs(i: number, m: number): number[] {
+  return i === 0 ? [0] : Array.from({ length: m }, (_, k) => (i - 1) * m + 1 + k);
+}
+
+/** Ausgabe k eines Blocks (am Stück, Vorlauf vorn) gehört zu Index all[0]·m + k; Ausgaben des Vorlaufs fallen weg. */
+export function blockOutputs(all: number[], firstOwn: number, m: number): { k: number; idx: number }[] {
+  const from = ownedOutputs(firstOwn, m)[0] as number;
+  const out: { k: number; idx: number }[] = [];
+  for (let k = 0; k < (all.length - 1) * m + 1; k++) {
+    const idx = (all[0] as number) * m + k;
+    if (idx >= from) out.push({ k, idx });
+  }
+  return out;
+}
+
+/** Namen der (n−1)·m+1 Ausgaben, fortgezählt im Muster der Quelle; null, wenn die Quelle nicht lückenlos nummeriert ist. */
+export function interpNames(bases: string[], m: number): string[] | null {
+  const seq = sequencePattern(bases);
+  if (!seq) return null;
+  const width = Number(/%0(\d+)d$/.exec(seq.pattern)?.[1] ?? 0);
+  // grenze: feste Breite, ab 10^Breite Ausgaben wächst die Zahl und das Video-Muster greift nicht mehr
+  return Array.from({ length: (bases.length - 1) * m + 1 }, (_, i) => `${seq.prefix}${String(seq.start + i).padStart(width, '0')}`);
+}
 
 export interface Block {
   /** Vorlauf für den zeitlichen Zusammenhang; wird mitgerechnet, aber nicht gespeichert. */

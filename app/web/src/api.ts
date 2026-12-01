@@ -17,9 +17,24 @@ export const api = {
   models: () => fetch('/api/models').then((r) => json<ModelInfo[]>(r)),
   health: () => fetch('/api/health').then((r) => json<Health>(r)),
   generation: (id: string) => fetch(`/api/generations/${id}`).then((r) => json<Generation>(r)),
+  inputSize: (id: string) => fetch(`/api/images/${id}/input-size`).then((r) => json<{ width: number; height: number }>(r)),
   chain: (id: string) => fetch(`/api/generations/${id}/chain`).then((r) => json<Generation[]>(r)),
   upload: (file: Blob) =>
     fetch('/api/upload', { method: 'POST', headers: { 'content-type': file.type }, body: file }).then((r) => json<UploadResult>(r)),
+  /** Quelle zum Hochskalieren, gestreamt (GB groß); XHR statt fetch, weil nur so der Fortschritt des Hochladens sichtbar ist. */
+  uploadVideoSource: (file: File, onProgress: (share: number) => void) => new Promise<{ path: string }>((ok, fail) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `/api/video-source?name=${encodeURIComponent(file.name)}`);
+    xhr.setRequestHeader('content-type', 'application/octet-stream');
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
+    xhr.onload = () => {
+      const body = (() => { try { return JSON.parse(xhr.responseText) as { path?: string; error?: string }; } catch { return {}; } })();
+      if (xhr.status >= 200 && xhr.status < 300 && body.path) ok({ path: body.path });
+      else fail(new Error(body.error ?? `HTTP ${xhr.status}`));
+    };
+    xhr.onerror = () => fail(new Error('Upload failed'));
+    xhr.send(file);
+  }),
   generations: (cursor: number | null, filter: GenerationFilter = {}, limit = 40) => {
     const q = new URLSearchParams({ limit: String(limit) });
     if (cursor) q.set('cursor', String(cursor));

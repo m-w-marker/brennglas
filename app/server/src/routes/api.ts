@@ -1,7 +1,9 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { extname, join } from 'node:path';
+import type { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import sharp from 'sharp';
 import { AUDIO_NAME, gradeActive, MAX_EXTRA_VIEWS, parseClipGrade, parseEditProject, parseGrade, SHEET_PANELS, SHEET_SIZE, sheetTemplateDefault } from '@brennglas/shared';
@@ -9,6 +11,7 @@ import type { ClaudeConfig, FigureKind, FigureSheetRequest, GenerateRequest, Ima
 import type { Workflow } from '../comfy/workflow.ts';
 import { concatClips, frameAt, probe, type ConcatOptions } from '../clips.ts';
 import { saveVideoInput } from '../video-input.ts';
+import { isVideoFile, videoStem } from '../video-plan.ts';
 import { PlanError, TRANSITIONS, type CutFormat, type Join, type ShotEdit, type Transition } from '../concat-plan.ts';
 import {
   deleteFigure, deleteGeneration, figureUsing, finishDone, getChain, getFigure, getRow, insertFigure, insertGeneration, listFigures, listGenerations,
@@ -113,6 +116,27 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
   // Rohdaten statt multipart: der Browser schickt die Datei direkt als Body, ohne Zusatzpaket.
   app.addContentTypeParser(/^(image|video)\//, { parseAs: 'buffer', bodyLimit: MAX_UPLOAD }, (_req, body, done) => done(null, body));
 
+  // Quelle zum Hochskalieren: kann GB groß sein, darum gestreamt auf die Platte statt in den Speicher; die Antwort ist der Pfad
+  app.addContentTypeParser('application/octet-stream', (_req, payload, done) => done(null, payload));
+  app.post('/api/video-source', async (req, reply) => {
+    const name = String((req.query as { name?: unknown }).name ?? '');
+    if (!isVideoFile(name)) return reply.code(400).send({ error: 'Video file expected (mp4, mov, mkv, webm)' });
+    const dir = join(dataDir, 'inputs', 'video-src');
+    mkdirSync(dir, { recursive: true });
+    // grenze: Quellen bleiben liegen (Fortsetzen, Nochmal), aufräumen wenn inputs/video-src wächst
+    const file = join(dir, `${videoStem(name)}-${randomUUID().slice(0, 8)}${extname(name).toLowerCase()}`);
+    try {
+      await pipeline(req.body as Readable, createWriteStream(`${file}.part`));
+      renameSync(`${file}.part`, file);
+      await probe(file);
+      return { path: file };
+    } catch (e) {
+      rmSync(`${file}.part`, { force: true });
+      rmSync(file, { force: true });
+      return reply.code(400).send({ error: `Not a readable video: ${(e as Error).message}` });
+    }
+  });
+
   app.post('/api/upload', { bodyLimit: MAX_UPLOAD }, async (req, reply) => {
     if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
       return reply.code(415).send({ error: 'Expects an image or video as body (Content-Type image/… or video/…)' });
@@ -170,9 +194,9 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
     }
     const params = body.params && typeof body.params === 'object' ? body.params : {};
     try {
-      if (video && body.workflow === video.name) {
+      if (video?.owns(body.workflow)) {
         if (body.figures?.length) return reply.code(400).send({ error: 'Video upscale cannot place figures in scenes' });
-        return { id: video.create(params) };
+        return { id: video.create(body.workflow, params) };
       }
       const figures = Array.isArray(body.figures) ? body.figures.filter((x): x is string => typeof x === 'string') : undefined;
       const aspect = typeof body.aspect === 'number' ? body.aspect : undefined;
@@ -632,6 +656,15 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
     }
   });
 
+  // Größe des Original-Eingangsbilds; die Vorschau unter /input ist auf 2560 px verkleinert
+  app.get('/api/images/:id/input-size', async (req, reply) => {
+    const rel = getRow(db, (req.params as { id: string }).id)?.input_path;
+    const file = rel ? join(dataDir, rel) : undefined;
+    if (!file || !existsSync(file)) return reply.code(404).send({ error: 'Image not found' });
+    const meta = await sharp(file, { limitInputPixels: false }).metadata();
+    return { width: meta.width ?? 0, height: meta.height ?? 0 };
+  });
+
   app.get('/api/images/:id/:kind', async (req, reply) => {
     const { id, kind } = req.params as { id: string; kind: string };
     const k = KINDS[kind as keyof typeof KINDS];
@@ -653,8 +686,8 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
   app.post('/api/open-folder', async (req, reply) => {
     const id = (req.body as { id?: unknown } | undefined)?.id;
     const row = typeof id === 'string' ? getRow(db, id) : undefined;
-    // Video: der Zielordner des Shots, nicht die Vorschau in data/
-    const shot = row && row.workflow === video?.name ? toApi(row).params.dst : undefined;
+    // Video: der Zielordner des Shots, nicht die Vorschau in data/ – auch bei Jobs früherer Video-Workflows
+    const shot = row ? toApi(row).params.dst : undefined;
     const dir = typeof shot === 'string' && existsSync(shot) ? shot : join(dataDir, 'images');
     mkdirSync(dir, { recursive: true });
     const rel = shot === undefined ? row?.output_path : undefined;

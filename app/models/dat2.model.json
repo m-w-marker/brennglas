@@ -1,0 +1,33 @@
+{
+  "id": "dat2",
+  "name": "DAT2 4×",
+  "short": "DAT2",
+  "vendor": "Philip Hofmann (Helaman)",
+  "order": 9.06,
+  "modes": {
+    "upscale": "dat2-upscale"
+  },
+  "hint": {
+    "de": "GAN, fein",
+    "en": "GAN, fine"
+  },
+  "license": {
+    "name": "CC BY 4.0",
+    "commercial": "yes",
+    "summary": {
+      "de": "Freie Nutzung, auch kommerziell, mit Namensnennung (Philip Hofmann).",
+      "en": "Free to use, including commercially, with attribution (Philip Hofmann)."
+    },
+    "url": "https://huggingface.co/Phips/4xNomos2_hq_dat2"
+  },
+  "bench": {
+    "speed": {
+      "upscale": 3.4
+    },
+    "basis": {
+      "de": "Bild 2 MP, 4×",
+      "en": "2 MP image, 4×"
+    },
+    "ramGB": 16
+  }
+}

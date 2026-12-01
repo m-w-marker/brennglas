@@ -106,5 +106,26 @@
   },
   "background_removal/lucida.safetensors": {
     "url": "https://huggingface.co/Comfy-Org/BiRefNet/resolve/main/background_removal/lucida.safetensors"
+  },
+  "diffusion_models/relayvsr_x4_int8_convrot.safetensors": {
+    "url": "https://huggingface.co/Comfy-Org/RelayVSR/resolve/main/diffusion_models/relayvsr_x4_int8_convrot.safetensors"
+  },
+  "frame_interpolation/rife_v4.26.safetensors": {
+    "url": "https://huggingface.co/Comfy-Org/frame_interpolation/resolve/main/frame_interpolation/rife_v4.26.safetensors"
+  },
+  "upscale_models/2xNomosUni_span_multijpg.safetensors": {
+    "url": "https://huggingface.co/Phips/2xNomosUni_span_multijpg/resolve/main/2xNomosUni_span_multijpg.safetensors"
+  },
+  "upscale_models/2xPublic_realplksr_dysample_layernorm_real.safetensors": {
+    "url": "https://github.com/Phhofm/models/releases/download/2xPublic_realplksr_dysample_layernorm_real/2xPublic_realplksr_dysample_layernorm_real.safetensors"
+  },
+  "vae/relayvsr_flash_vae_x4_fp32.safetensors": {
+    "url": "https://huggingface.co/Comfy-Org/RelayVSR/resolve/main/vae/relayvsr_flash_vae_x4_fp32.safetensors"
+  },
+  "upscale_models/4xNomos2_realplksr_dysample.safetensors": {
+    "url": "https://huggingface.co/Phips/4xNomos2_realplksr_dysample/resolve/main/4xNomos2_realplksr_dysample.safetensors"
+  },
+  "upscale_models/4xNomos2_hq_dat2.safetensors": {
+    "url": "https://huggingface.co/Phips/4xNomos2_hq_dat2/resolve/main/4xNomos2_hq_dat2.safetensors"
   }
 }

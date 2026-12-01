@@ -1,0 +1,64 @@
+{
+  "1": {
+    "inputs": {
+      "image": "beispiel.png"
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "IN_IMAGE"
+    }
+  },
+  "2": {
+    "inputs": {
+      "model_name": "4xNomos2_hq_dat2.safetensors"
+    },
+    "class_type": "UpscaleModelLoader",
+    "_meta": {
+      "title": "Load Upscale Model"
+    }
+  },
+  "3": {
+    "inputs": {
+      "upscale_model": [
+        "2",
+        0
+      ],
+      "image": [
+        "1",
+        0
+      ]
+    },
+    "class_type": "ImageUpscaleWithModel",
+    "_meta": {
+      "title": "Upscale Image (using Model)"
+    }
+  },
+  "4": {
+    "inputs": {
+      "input": [
+        "3",
+        0
+      ],
+      "resize_type": "scale longer dimension",
+      "resize_type.longer_size": 6144,
+      "scale_method": "lanczos"
+    },
+    "class_type": "ResizeImageMaskNode",
+    "_meta": {
+      "title": "IN_TARGET"
+    }
+  },
+  "5": {
+    "inputs": {
+      "filename_prefix": "brennglas_upscale",
+      "images": [
+        "4",
+        0
+      ]
+    },
+    "class_type": "SaveImage",
+    "_meta": {
+      "title": "OUT_IMAGE"
+    }
+  }
+}

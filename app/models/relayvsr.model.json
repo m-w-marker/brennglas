@@ -1,0 +1,33 @@
+{
+  "id": "relayvsr",
+  "name": "RelayVSR 4×",
+  "short": "RelayVSR",
+  "vendor": "USTC",
+  "order": 9.3,
+  "modes": {
+    "video": "relayvsr-video"
+  },
+  "hint": {
+    "de": "Diffusion, bis 8K",
+    "en": "diffusion, up to 8K"
+  },
+  "license": {
+    "name": "Apache License 2.0",
+    "url": "https://huggingface.co/Comfy-Org/RelayVSR",
+    "commercial": "yes",
+    "summary": {
+      "de": "Freie Nutzung, auch kommerziell. Lizenz- und Copyright-Hinweis beim Weitergeben beilegen.",
+      "en": "Free to use, including commercially. Include the license and copyright notice when redistributing."
+    }
+  },
+  "bench": {
+    "speed": {
+      "video": 17.5
+    },
+    "basis": {
+      "de": "100 Frames 1080p → 8K",
+      "en": "100 frames 1080p → 8K"
+    },
+    "ramGB": 64
+  }
+}

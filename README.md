@@ -42,7 +42,7 @@ It is also an MCP server, so Claude can direct whole clips for you.
 - Consistent characters and products: save one once, put up to three into any scene.
 - Text to video, image to video, first plus last frame, with sound. Camera presets, or exact camera paths with Wan Fun Camera.
 - [Layout to video](#layout-to-video): a grey 3D animation sets camera and motion, one rendered frame sets the look.
-- Upscaling of images to 8K, and of videos and render sequences to 4K.
+- Upscaling of images up to 4× and 16K, and of videos and render sequences to 4K or 8K.
 - Background removal (BiRefNet, Lucida) with transparency, also as a layer mask in the image editor.
 - A video editor for cuts, transitions, trimming, speed, reverse, color grading with film grain and vignette, music, logo and end card.
 - An image editor to rework results between generations: layers with masks, blend modes, opacity, hue/saturation and levels adjustment layers, brush and eraser, lasso cut-outs, snapping, crop. Save to the gallery or send straight to an edit model.
@@ -116,7 +116,7 @@ Replace `<brennglas folder>` with your path, every backslash twice. With your ow
 }
 ```
 
-Tools: `generate_media`, `upscale_media` (images up to 8k, videos up to UHD), `wait_for_job`, `get_item`, `cancel_job`, `inspect_image` (full resolution crops), `list_figures`, `create_figure`, `update_figure` and `delete_figure` (characters), `extract_last_frame`, `concat_videos` (cut, transitions, trim, speed, reverse, grading, music, logo, end card), `list_models`, `list_gallery`, `delete_item`, `enhance_prompt`. The server also gives Claude a short directing guide.
+Tools: `generate_media`, `upscale_media` (images up to 4× and 16k, videos up to 8K), `wait_for_job`, `get_item`, `cancel_job`, `inspect_image` (full resolution crops), `list_figures`, `create_figure`, `update_figure` and `delete_figure` (characters), `extract_last_frame`, `concat_videos` (cut, transitions, trim, speed, reverse, grading, music, logo, end card), `list_models`, `list_gallery`, `delete_item`, `enhance_prompt`. The server also gives Claude a short directing guide.
 
 If the tools do not show up, Settings → Developer shows the log; usually a path has single backslashes or Brennglas is not running.
 Other local (stdio) MCP clients such as Codex CLI or LM Studio should work but are not tested. Brennglas only listens on your own computer.
@@ -136,6 +136,11 @@ Each model has its own license; Brennglas shows it before first use. Short summa
 | LTX-2.5 22B, Layout-To-Render | video with sound, layout to video | [LTX-2.x Community](https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2_x) | Below USD 10M yearly revenue. |
 | Wan 2.2 Fun Camera 14B | video with camera path | [Apache 2.0](https://huggingface.co/alibaba-pai/Wan2.2-Fun-A14B-Control-Camera) | Yes. |
 | SeedVR2 7B | upscaling | [Apache 2.0](https://huggingface.co/ByteDance-Seed/SeedVR2-7B) | Yes. |
+| RealPLKSR 4× (Nomos2), DAT2 4× (Nomos2 hq) | image upscaling | [CC BY 4.0](https://huggingface.co/Phips/4xNomos2_realplksr_dysample) | Yes, with attribution (Philip Hofmann). |
+| SPAN 2× (Nomos Uni) | video upscaling | [CC BY 4.0](https://huggingface.co/Phips/2xNomosUni_span_multijpg) | Yes, with attribution (Philip Hofmann). |
+| RealPLKSR 2× | video upscaling | [Apache 2.0](https://github.com/Phhofm/models/releases/tag/2xPublic_realplksr_dysample_layernorm_real) | Yes. |
+| RelayVSR 4× | video upscaling | [Apache 2.0](https://huggingface.co/Comfy-Org/RelayVSR) | Yes. |
+| RIFE 4.26 | frame interpolation | [MIT](https://huggingface.co/Comfy-Org/frame_interpolation) | Yes. |
 | BiRefNet, Lucida | background removal | [MIT](https://huggingface.co/ZhengPeng7/BiRefNet) | Yes. |
 | Gemma 4 E2B, Qwen 3.5 9B | prompt assistant | [Apache 2.0](https://huggingface.co/Qwen/Qwen3.5-9B) | Yes. |
 
@@ -161,6 +166,12 @@ The RAM column is estimated from the measured memory use, not tested on a comput
 | Wan 2.2 Fun Camera 14B | image to video ~1.6 min (480p, 5 s; 720p ~5.5 min) |  | 64 GB |
 | LTX-2.5 Layout-To-Render | layout to video ~1.7 min (720p, 5 s) |  | 64 GB |
 | SeedVR2 7B | upscale ~13 s (image to 4k) |  | 32 GB |
+| RealPLKSR 4× | upscale ~6 s (2 MP image, 4×, model loaded) |  | 16 GB |
+| DAT2 4× | upscale ~35 s (2 MP image, 4×) |  | 16 GB |
+| SPAN 2× | video upscale ~62 s (100 frames 1080p → 4K) |  | 32 GB |
+| RealPLKSR 2× | video upscale ~4.4 min (100 frames 1080p → 4K) |  | 32 GB |
+| RelayVSR 4× | video upscale ~3 min (100 frames 1080p → 8K) |  | 64 GB |
+| RIFE 4.26 | frame interpolation ~6 s (100 frames 1088² → 48 fps) |  | 16 GB |
 | BiRefNet | background removal ~1 s (12 MP photo, model loaded) |  | 16 GB |
 | Lucida | background removal ~1 s (12 MP photo, model loaded) |  | 16 GB |
 <!-- model-speed:end -->
@@ -261,6 +272,55 @@ Log in, open the model page and accept the license once. Then their links work i
 |---|---|---|
 | [seedvr2_7b_int8_convrot.safetensors](https://huggingface.co/Comfy-Org/SeedVR2/resolve/main/diffusion_models/seedvr2_7b_int8_convrot.safetensors) | `diffusion_models` | model |
 | [seedvr2_ema_vae_fp16.safetensors](https://huggingface.co/Comfy-Org/SeedVR2/resolve/main/vae/seedvr2_ema_vae_fp16.safetensors) | `vae` | VAE |
+
+</details>
+
+<details><summary>RealPLKSR 4×</summary>
+
+| File | Folder | Purpose |
+|---|---|---|
+| [4xNomos2_realplksr_dysample.safetensors](https://huggingface.co/Phips/4xNomos2_realplksr_dysample/resolve/main/4xNomos2_realplksr_dysample.safetensors) | `upscale_models` | upscale_models |
+
+</details>
+
+<details><summary>DAT2 4×</summary>
+
+| File | Folder | Purpose |
+|---|---|---|
+| [4xNomos2_hq_dat2.safetensors](https://huggingface.co/Phips/4xNomos2_hq_dat2/resolve/main/4xNomos2_hq_dat2.safetensors) | `upscale_models` | upscale_models |
+
+</details>
+
+<details><summary>SPAN 2×</summary>
+
+| File | Folder | Purpose |
+|---|---|---|
+| [2xNomosUni_span_multijpg.safetensors](https://huggingface.co/Phips/2xNomosUni_span_multijpg/resolve/main/2xNomosUni_span_multijpg.safetensors) | `upscale_models` | upscale_models |
+
+</details>
+
+<details><summary>RealPLKSR 2×</summary>
+
+| File | Folder | Purpose |
+|---|---|---|
+| [2xPublic_realplksr_dysample_layernorm_real.safetensors](https://github.com/Phhofm/models/releases/download/2xPublic_realplksr_dysample_layernorm_real/2xPublic_realplksr_dysample_layernorm_real.safetensors) | `upscale_models` | upscale_models |
+
+</details>
+
+<details><summary>RelayVSR 4×</summary>
+
+| File | Folder | Purpose |
+|---|---|---|
+| [relayvsr_x4_int8_convrot.safetensors](https://huggingface.co/Comfy-Org/RelayVSR/resolve/main/diffusion_models/relayvsr_x4_int8_convrot.safetensors) | `diffusion_models` | model |
+| [relayvsr_flash_vae_x4_fp32.safetensors](https://huggingface.co/Comfy-Org/RelayVSR/resolve/main/vae/relayvsr_flash_vae_x4_fp32.safetensors) | `vae` | VAE |
+
+</details>
+
+<details><summary>RIFE 4.26</summary>
+
+| File | Folder | Purpose |
+|---|---|---|
+| [rife_v4.26.safetensors](https://huggingface.co/Comfy-Org/frame_interpolation/resolve/main/frame_interpolation/rife_v4.26.safetensors) | `frame_interpolation` | frame_interpolation |
 
 </details>
 

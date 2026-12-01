@@ -1,0 +1,34 @@
+{
+  "id": "realplksr4",
+  "name": "RealPLKSR 4×",
+  "short": "RealPLKSR 4×",
+  "vendor": "Philip Hofmann (Helaman)",
+  "order": 9.05,
+  "recommended": true,
+  "modes": {
+    "upscale": "realplksr4-upscale"
+  },
+  "hint": {
+    "de": "GAN, schnell",
+    "en": "GAN, fast"
+  },
+  "license": {
+    "name": "CC BY 4.0",
+    "commercial": "yes",
+    "summary": {
+      "de": "Freie Nutzung, auch kommerziell, mit Namensnennung (Philip Hofmann).",
+      "en": "Free to use, including commercially, with attribution (Philip Hofmann)."
+    },
+    "url": "https://huggingface.co/Phips/4xNomos2_realplksr_dysample"
+  },
+  "bench": {
+    "speed": {
+      "upscale": 0.57
+    },
+    "basis": {
+      "de": "Bild 2 MP, 4×, Modell geladen",
+      "en": "2 MP image, 4×, model loaded"
+    },
+    "ramGB": 16
+  }
+}

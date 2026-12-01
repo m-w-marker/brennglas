@@ -98,7 +98,7 @@ async function ensureComfy(): Promise<string> {
 }
 
 // --- 2. Custom Nodes, nur für das Hochskalieren von Render-Sequenzen ---
-const NODES = [
+const NODES: { name: string; url: string }[] = [
   { name: 'ComfyUI-VideoHelperSuite', url: 'https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite' },
   { name: 'was-node-suite-comfyui', url: 'https://github.com/WASasquatch/was-node-suite-comfyui' },
 ];
@@ -109,7 +109,11 @@ async function ensureNodes(comfy: string): Promise<void> {
   if (!missing.length) return;
   if (!(await yes(`\nUpscaling render sequences needs two custom nodes (${missing.map((n) => n.name).join(', ')}). Install them? (y/n) `))) return;
   for (const n of missing) {
-    if (spawnSync('git', ['clone', '--depth', '1', n.url, join(dir, n.name)], { stdio: 'inherit' }).status !== 0) {
+    const target = join(dir, n.name);
+    const ok = spawnSync('git', ['clone', '--depth', '1', n.url, target], { stdio: 'inherit' }).status === 0;
+    if (!ok) {
+      // Halber Klon gälte beim nächsten Lauf als installiert
+      rmSync(target, { recursive: true, force: true });
       console.log(`Could not clone ${n.name}. Git is needed for this step: https://git-scm.com/`);
       continue;
     }

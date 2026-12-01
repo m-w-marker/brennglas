@@ -12,6 +12,7 @@ const STAGES: Record<string, Parameters<typeof t>[0]> = {
   TextEncodeQwenImage21: 'stage.encode',
   KSamplerAdvanced: 'stage.render',
   LTXVLatentUpsampler: 'stage.upscale',
+  ImageUpscaleWithModel: 'stage.upscale',
   LTXVAudioVAEDecode: 'stage.audio',
   CreateVideo: 'stage.saveVideo',
   SaveVideo: 'stage.saveVideo',
@@ -117,6 +118,9 @@ export function resultView({ onChange, onContinue, onRemix, onUpscale, onCutout,
   let base = '';
   let ticking = false;
   let first: (Tick & { pass: number | undefined }) | null = null;
+  /** Kachel-Hochskalieren: Start der Kacheln für die Restzeit, und ob eine Stufe 1 lief. */
+  let tilesFrom: Tick | null = null;
+  let hadStage1 = false;
   setInterval(() => {
     if (!ticking || progress.classList.contains('hidden')) return;
     const since = Date.now() - lastEventAt;
@@ -142,6 +146,8 @@ export function resultView({ onChange, onContinue, onRemix, onUpscale, onCutout,
     status.textContent = base = t('res.queued');
     ticking = true;
     first = null;
+    tilesFrom = null;
+    hadStage1 = false;
     status.className = 'status';
     setProgress(0, 0, false);
     hideLive();
@@ -244,6 +250,8 @@ export function resultView({ onChange, onContinue, onRemix, onUpscale, onCutout,
         : h('button', { type: 'button', class: 'button ghost', title: t('res.remixTitle'), onclick: () => onRemix(g) }, t('res.remix'));
       return actions.replaceChildren(starButton(g), again,
         ...(onAddCut ? [h('button', { type: 'button', class: 'button ghost', onclick: () => onAddCut(g) }, t('cut.addTo'))] : []),
+        // Hochskalierter Shot: das Video in der Galerie ist eine Kopie, Frames und Original liegen im Zielordner
+        ...(isVideo?.(g) ? [h('button', { type: 'button', class: 'button ghost', onclick: () => void api.openFolder(g.id).catch(() => {}) }, t('res.openTarget'))] : []),
         h('a', { class: 'button', href: videoUrl(g.id), download: `brennglas-${g.id.slice(0, 8)}.${ext}` }, t('res.downloadVideo', { fmt: ext.toUpperCase() })));
     }
     if (isVideo?.(g)) {
@@ -316,6 +324,17 @@ export function resultView({ onChange, onContinue, onRemix, onUpscale, onCutout,
       // TextGenerate meldet Tokens bis zum Maximum 8192, endet aber weit davor – kein echter Balken.
       if (ev.stage === 'video') {
         base = t('res.frames', { v: ev.value, max: ev.max });
+        setProgress(ev.value, ev.max, true);
+      } else if (ev.stage === 'upscaleStage1') {
+        hadStage1 = true;
+        base = `${t('res.stage1')} …`;
+        setProgress(0, 0, false);
+      } else if (ev.stage === 'upscaleTiles') {
+        if (!tilesFrom || ev.value < tilesFrom.v) tilesFrom = { t: Date.now(), v: ev.value };
+        const prefix = hadStage1 ? `${t('res.stage2')} · ` : '';
+        const doneHere = ev.value - tilesFrom.v;
+        const left = doneHere > 0 ? ` · ${t('res.left', { left: clock(((Date.now() - tilesFrom.t) / doneHere) * (ev.max - ev.value)) })}` : '';
+        base = ev.value >= ev.max ? `${t('res.assemble')} …` : `${prefix}${t('res.tile', { v: ev.value + 1, max: ev.max })}${left}`;
         setProgress(ev.value, ev.max, true);
       } else if (ev.stage === 'encode') {
         base = `${t('res.encoding')} …`;

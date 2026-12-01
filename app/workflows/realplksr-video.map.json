@@ -1,9 +1,9 @@
 {
-  "name": "seedvr2-video",
+  "name": "realplksr-video",
   "kind": "video",
   "label": {
-    "de": "Video hochskalieren",
-    "en": "Upscale video"
+    "de": "Video hochskalieren (RealPLKSR 2×)",
+    "en": "Upscale video (RealPLKSR 2×)"
   },
   "submit": {
     "de": "Shot hochskalieren",
@@ -13,8 +13,8 @@
     "src": {
       "type": "string",
       "label": {
-        "de": "Quelle: Ordner mit Einzelbildern oder Videodatei (mp4, mov …)",
-        "en": "Source: folder of frames or a video file (mp4, mov …)"
+        "de": "Quelle",
+        "en": "Source"
       },
       "placeholder": {
         "de": "z. B. D:\\Renders\\Shot_010",
@@ -24,13 +24,15 @@
     "dst": {
       "type": "string",
       "label": {
-        "de": "Zielordner",
-        "en": "Target folder"
+        "de": "Zielordner (optional)",
+        "en": "Target folder (optional)"
       },
       "placeholder": {
-        "de": "wird angelegt, fertige Frames werden übersprungen",
-        "en": "created if missing, finished frames are skipped"
-      }
+        "de": "leer = automatisch in app\\data\\upscaled\\ – fertige Frames werden übersprungen",
+        "en": "empty = automatically in app\\data\\upscaled\\ – finished frames are skipped"
+      },
+      "optional": true,
+      "default": ""
     },
     "still": {
       "type": "enum",
@@ -120,50 +122,6 @@
       "type": "string",
       "hidden": true
     },
-    "size": {
-      "node": "IN_SIZE",
-      "field": "resize_type.longer_size",
-      "type": "int",
-      "default": 3840,
-      "min": 512,
-      "max": 3840,
-      "unit": "px",
-      "label": {
-        "de": "Zielgröße (lange Kante)",
-        "en": "Target size (long edge)"
-      },
-      "presets": [
-        {
-          "label": "HD",
-          "value": 1920
-        },
-        {
-          "label": "1440p",
-          "value": 2560
-        },
-        {
-          "label": "UHD",
-          "value": 3840
-        }
-      ]
-    },
-    "color": {
-      "node": "IN_COLOR",
-      "field": "color_correction_method",
-      "type": "enum",
-      "options": [
-        "lab",
-        "wavelet",
-        "adain",
-        "none"
-      ],
-      "default": "lab",
-      "advanced": true,
-      "label": {
-        "de": "Farbabgleich mit dem Original",
-        "en": "Colour match to the original"
-      }
-    },
     "ext": {
       "node": "OUT_FRAMES",
       "field": "extension",
@@ -185,11 +143,46 @@
       ],
       "default": "16-bit",
       "hidden": true
+    },
+    "size": {
+      "node": "IN_SIZE",
+      "field": "resize_type.longer_size",
+      "type": "int",
+      "default": 3840,
+      "min": 512,
+      "max": 7680,
+      "unit": "px",
+      "label": {
+        "de": "Zielgröße (lange Kante)",
+        "en": "Target size (long edge)"
+      },
+      "presets": [
+        {
+          "label": "HD",
+          "value": 1920
+        },
+        {
+          "label": "1440p",
+          "value": 2560
+        },
+        {
+          "label": "UHD",
+          "value": 3840
+        },
+        {
+          "label": "8K",
+          "value": 7680
+        }
+      ]
     }
   },
   "outputs": {
     "frames": {
       "node": "OUT_FRAMES"
     }
+  },
+  "blocks": {
+    "budget": 150,
+    "context": 0
   }
 }

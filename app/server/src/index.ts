@@ -44,8 +44,8 @@ const comfy = new ComfyClient(config.comfyUrl);
 const loraDir = config.comfyDir ? join(config.comfyDir, 'ComfyUI', 'models', 'loras') : null;
 const loraLib = new Loras(loras, models.map((m) => m.spec), loraDir, () => comfy.listModels('loras'));
 const jobs = new Jobs(db, comfy, workflows, config.dataDir, () => loraLib.refresh(workflows.values()));
-const videoWf = [...workflows.values()].find((w) => w.map.kind === 'video');
-const video = videoWf ? new VideoJobs(db, comfy, videoWf, config.dataDir) : null;
+const videoWfs = [...workflows.values()].filter((w) => w.map.kind === 'video');
+const video = videoWfs.length ? new VideoJobs(db, comfy, videoWfs, config.dataDir) : null;
 
 const app = Fastify({ logger: { level: 'warn' } });
 registerApi(app, { db, jobs, video, workflows, models, loras: loraLib, listFolder: (f) => comfy.listModels(f), dataDir: config.dataDir });

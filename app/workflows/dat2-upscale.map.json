@@ -1,0 +1,54 @@
+{
+  "name": "dat2-upscale",
+  "label": {
+    "de": "Hochskalieren",
+    "en": "Upscale"
+  },
+  "submit": {
+    "de": "Hochskalieren",
+    "en": "Upscale"
+  },
+  "inputs": {
+    "image": {
+      "node": "IN_IMAGE",
+      "field": "image",
+      "type": "image",
+      "label": {
+        "de": "Bild",
+        "en": "Image"
+      }
+    },
+    "target": {
+      "node": "IN_TARGET",
+      "field": "resize_type.longer_size",
+      "type": "int",
+      "default": 6144,
+      "min": 512,
+      "max": 8192,
+      "unit": "px",
+      "label": {
+        "de": "Zielgröße (lange Kante)",
+        "en": "Target size (long edge)"
+      },
+      "presets": [
+        {
+          "label": "4k",
+          "value": 4096
+        },
+        {
+          "label": "6k",
+          "value": 6144
+        },
+        {
+          "label": "8k",
+          "value": 8192
+        }
+      ]
+    }
+  },
+  "outputs": {
+    "image": {
+      "node": "OUT_IMAGE"
+    }
+  }
+}

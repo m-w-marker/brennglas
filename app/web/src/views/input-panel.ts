@@ -166,6 +166,83 @@ function sliderField(key: string, spec: FieldSpec): Field {
   };
 }
 
+/** Maße eines Bilds der Leiste; Galerie-Einträge zeigen nur ein Vorschaubild, die Größe steht am Eintrag. */
+async function itemSize(it: Item): Promise<{ w: number; h: number } | null> {
+  try {
+    if (it.src.kind === 'output') {
+      const g = await api.generation(it.src.id);
+      return g.width && g.height ? { w: g.width, h: g.height } : null;
+    }
+    if (it.src.kind === 'input' && it.src.index === 0) {
+      const s = await api.inputSize(it.src.id);
+      return s.width && s.height ? { w: s.width, h: s.height } : null;
+    }
+    const img = new Image();
+    img.src = it.url;
+    await img.decode();
+    return { w: img.naturalWidth, h: img.naturalHeight };
+  } catch {
+    return null;
+  }
+}
+
+const FACTORS = [2, 2.5, 3, 3.5, 4];
+
+/** Zielgröße als Faktor des Hauptbilds (×2 … maxFactor), gesendet wird die lange Kante in px (→ plan_upscaler_neu Phase 4). */
+function factorField(key: string, spec: FieldSpec): Field & { source(it: Item | undefined): void } {
+  const input = h('input', { type: 'range', min: 0, step: 1 });
+  const out = h('span', { class: 'factor-val' });
+  const note = h('small', { class: 'factor-note' });
+  let size: { w: number; h: number } | null = null;
+  let stops: number[] = [];
+  let wanted = Number(spec.default);
+  let ticket = 0;
+  const longEdge = () => (size ? Math.max(size.w, size.h) : 0);
+  const target = () => Math.min(spec.max ?? Infinity, Math.round(longEdge() * (stops[Number(input.value)] ?? 1)));
+  function show() {
+    if (!size) { out.textContent = '–'; note.textContent = t('form.factorNoImage'); return; }
+    const f = stops[Number(input.value)] ?? 1;
+    const s = target() / longEdge();
+    out.textContent = `×${f.toLocaleString(lang, { maximumFractionDigits: 2 })} → ${Math.round(size.w * s)} × ${Math.round(size.h * s)} px`;
+    note.textContent = target() > 8192 ? t('form.factorTiles') : '';
+    fillRange(input);
+  }
+  /** Nächste Stufe zur gewünschten Pixelzahl, damit Remix und Vorgabe wieder treffen. */
+  function place() {
+    if (!size) return show();
+    const f = wanted / longEdge();
+    let best = 0;
+    stops.forEach((x, i) => { if (Math.abs(x - f) < Math.abs((stops[best] ?? 0) - f)) best = i; });
+    input.value = String(best);
+    show();
+  }
+  input.addEventListener('input', () => { wanted = target(); show(); });
+  show();
+  return {
+    // Text unter dem Regler: daneben änderte er beim Schieben dessen Breite, der Regler flackerte
+    el: h('label', {}, lbl(spec, key), input, h('div', { class: 'factor-out' }, out, note)),
+    get: () => (size ? target() : undefined),
+    set: (v) => { if (typeof v === 'number') { wanted = v; place(); } },
+    source(it) {
+      const mine = ++ticket;
+      size = null; // bis die neue Größe da ist, gälte sonst die des vorigen Bilds
+      show();
+      if (!it) return;
+      void itemSize(it).then((sz) => {
+        if (mine !== ticket) return;
+        const maxF = sz ? Math.min(spec.maxFactor ?? 4, (spec.max ?? Infinity) / Math.max(sz.w, sz.h)) : 1;
+        size = sz && maxF > 1 ? sz : null;
+        if (sz && maxF <= 1) { note.textContent = t('form.factorAtMax'); return; }
+        stops = FACTORS.filter((x) => x < maxF - 0.01);
+        stops.push(maxF);
+        input.max = String(stops.length - 1);
+        input.disabled = stops.length < 2;
+        place();
+      });
+    },
+  };
+}
+
 function textField(key: string, spec: FieldSpec): Field {
   const input = h('input', { type: 'text', spellcheck: false, placeholder: tx(spec.placeholder) ?? '', value: typeof spec.default === 'string' ? spec.default : '' });
   return {
@@ -267,6 +344,11 @@ function imageBar(key: string, spec: FieldSpec, max: number, token: string, onEr
   const release = (it: Item) => { if (it.url.startsWith('blob:')) URL.revokeObjectURL(it.url); };
 
   function render() {
+    draw();
+    box.dispatchEvent(new CustomEvent('bar-change', { bubbles: true }));
+  }
+
+  function draw() {
     if (list.length === 0) {
       const empty = h('div', { class: 'drop', tabindex: 0 }, h('div', { class: 'drop-text' }, h('strong', {}, t('drop.title')), t('drop.sub')));
       empty.addEventListener('click', () => fileInput.click());
@@ -407,17 +489,72 @@ function videoField(key: string, spec: FieldSpec, onError: (msg: string) => void
   return { el: h('div', { class: 'field' }, lbl(spec, key), box, fileInput, spec.hint ? h('small', { class: 'opt-hint' }, tx(spec.hint) ?? '') : null), get: () => value, set };
 }
 
-const MODES: readonly Mode[] = ['t2i', 'edit', 't2v', 'i2v', 'flf2v', 'l2v', 'upscale', 'video', 'prompt', 'cutout'];
+const VIDEO_NAME = /\.(mp4|mov|mkv|webm)$/i;
+
+/** Quelle eines Video-Jobs: Datei hineinziehen (wird hochgeladen, der Pfad landet im Feld) oder Pfad zu Datei/Frame-Ordner eintippen. */
+function sourceField(key: string, spec: FieldSpec, onError: (msg: string) => void): Field {
+  const path = h('input', { type: 'text', spellcheck: false, placeholder: t('srcv.path') });
+  const fileInput = h('input', { type: 'file', accept: 'video/mp4,video/webm,video/quicktime,.mkv', class: 'hidden' });
+  const drop = h('div', { class: 'drop', tabindex: 0 });
+  // Zählt jede Änderung: die Antwort eines inzwischen ersetzten Uploads wird verworfen
+  let ticket = 0;
+  const show = (text: string) => drop.replaceChildren(h('div', { class: 'drop-text' }, text));
+  const empty = () => drop.replaceChildren(h('div', { class: 'drop-text' }, h('strong', {}, t('srcv.title')), t('srcv.sub')));
+
+  function take(f: File | undefined) {
+    if (!f) return;
+    if (!VIDEO_NAME.test(f.name)) return onError(t('vid.notVideo'));
+    onError('');
+    const mine = ++ticket;
+    path.value = '';
+    show(t('srcv.uploading', { name: f.name, pct: 0 }));
+    api.uploadVideoSource(f, (share) => { if (mine === ticket) show(t('srcv.uploading', { name: f.name, pct: Math.round(share * 100) })); })
+      .then((r) => { if (mine !== ticket) return; path.value = r.path; show(t('srcv.ready', { name: f.name })); })
+      .catch((e: Error) => { if (mine === ticket) { onError(e.message); empty(); } });
+  }
+
+  drop.addEventListener('click', () => fileInput.click());
+  drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') fileInput.click(); });
+  drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+  drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+  drop.addEventListener('drop', (e) => {
+    e.preventDefault();
+    drop.classList.remove('over');
+    const gen = e.dataTransfer?.getData(GEN_DRAG);
+    if (gen) { ticket++; path.value = gen; return show(t('src.gallery')); }
+    take(e.dataTransfer?.files[0]);
+  });
+  fileInput.addEventListener('change', () => { take(fileInput.files?.[0]); fileInput.value = ''; });
+  // Eigener Pfad ersetzt einen laufenden oder fertigen Upload
+  path.addEventListener('input', () => { ticket++; empty(); });
+  empty();
+  return {
+    el: h('div', { class: 'field' }, lbl(spec, key), drop, fileInput, h('label', {}, t('srcv.or'), path)),
+    get: () => path.value.trim() || undefined,
+    set: (v) => {
+      ticket++;
+      path.value = typeof v === 'string' ? v : '';
+      if (path.value && UUID.test(path.value)) show(t('src.gallery'));
+      else empty();
+    },
+  };
+}
+
+const MODES: readonly Mode[] = ['t2i', 'edit', 't2v', 'i2v', 'flf2v', 'l2v', 'upscale', 'video', 'interp', 'prompt', 'cutout'];
 const MODE_KEY = {
-  t2i: 'mode.t2i', edit: 'mode.edit', upscale: 'mode.upscale', video: 'mode.video', t2v: 'mode.t2v', i2v: 'mode.i2v', flf2v: 'mode.flf2v', l2v: 'mode.l2v', prompt: 'mode.prompt', cutout: 'mode.cutout',
+  t2i: 'mode.t2i', edit: 'mode.edit', upscale: 'mode.upscale', video: 'mode.video', t2v: 'mode.t2v', i2v: 'mode.i2v', flf2v: 'mode.flf2v', l2v: 'mode.l2v', prompt: 'mode.prompt', cutout: 'mode.cutout', interp: 'mode.interp',
 } as const;
 const PICK = 'brennglas.model';
 
 /** Gruppe im Dropdown, abgeleitet aus den Modi des Modells. */
-const GROUPS = ['image', 'movie', 'upscale', 'cutout', 'text'] as const;
-const GROUP_KEY = { image: 'group.image', movie: 'group.movie', upscale: 'group.upscale', cutout: 'group.cutout', text: 'group.text' } as const;
+const GROUPS = ['image', 'movie', 'upscaleImage', 'upscaleVideo', 'interp', 'cutout', 'text'] as const;
+const GROUP_KEY = {
+  image: 'group.image', movie: 'group.movie', upscaleImage: 'group.upscaleImage', upscaleVideo: 'group.upscaleVideo', interp: 'group.interp',
+  cutout: 'group.cutout', text: 'group.text',
+} as const;
 const groupOf = (m: ModelInfo): (typeof GROUPS)[number] =>
-  m.modes.t2i || m.modes.edit ? 'image' : m.modes.t2v || m.modes.i2v || m.modes.l2v ? 'movie' : m.modes.prompt ? 'text' : m.modes.cutout ? 'cutout' : 'upscale';
+  m.modes.t2i || m.modes.edit ? 'image' : m.modes.t2v || m.modes.i2v || m.modes.l2v ? 'movie' : m.modes.prompt ? 'text' : m.modes.cutout ? 'cutout'
+    : m.modes.interp ? 'interp' : m.modes.video ? 'upscaleVideo' : 'upscaleImage';
 
 function remembered(): string | null {
   try {
@@ -447,6 +584,7 @@ function buildForm(wf: WorkflowInfo, send: () => void, setError: (msg: string) =
   let prompt: HTMLTextAreaElement | null = null;
   const section = h('div', { class: 'section hidden' });
   const advanced = h('div', { class: 'adv-body' });
+  let factor: ReturnType<typeof factorField> | null = null;
 
   for (const [key, spec] of Object.entries(wf.inputs)) {
     if (key === 'prompt') {
@@ -470,6 +608,18 @@ function buildForm(wf: WorkflowInfo, send: () => void, setError: (msg: string) =
       section.append(field.el);
       continue;
     }
+    if (wf.kind === 'video' && key === 'src') {
+      const field = sourceField(key, spec, setError);
+      fields.set(key, field);
+      section.append(field.el);
+      continue;
+    }
+    if (spec.maxFactor) {
+      factor = factorField(key, spec);
+      fields.set(key, factor);
+      section.append(factor.el);
+      continue;
+    }
     const field = spec.type === 'enum' ? selectField(key, spec)
       : spec.presets ? presetField(key, spec)
       : spec.random ? seedField(key, spec)
@@ -491,9 +641,14 @@ function buildForm(wf: WorkflowInfo, send: () => void, setError: (msg: string) =
     sw.el.addEventListener('change', sync);
     sync();
   }
+  if (factor && image) {
+    const f = factor, bar = image.field;
+    bar.el.addEventListener('bar-change', () => f.source(bar.get()[0]));
+  }
   const refresh = loraWiring(wf, fields);
   if (advanced.childElementCount > 0) {
-    section.append(h('details', { class: 'adv' }, h('summary', {}, t('form.advanced')), advanced));
+    // Offen: dort stehen meist nur wenige Felder, zugeklappt übersieht man Wesentliches (Nutzer 01.12.2026)
+    section.append(h('details', { class: 'adv', open: true }, h('summary', {}, t('form.advanced')), advanced));
   }
   return prompt || image || wf.kind === 'video' ? { wf, section, prompt, fields, image, figures, refresh } : null;
 }
@@ -591,7 +746,10 @@ export function inputPanel(
   const ready = (m: ModelInfo) => m.missing?.length === 0;
 
   const tabs = modes.map((md) => h('button', { type: 'button', class: 'tab', onclick: () => select(model?.id, md) }, t(MODE_KEY[md])));
-  const optionText = (x: ModelInfo) => x.missing?.length ? `${tx(x.name) ?? x.id} – ${t('model.notInstalled')}` : tx(x.name) ?? x.id;
+  const optionText = (x: ModelInfo) => {
+    const name = `${tx(x.name) ?? x.id}${x.hint ? ` (${tx(x.hint) ?? ''})` : ''}`;
+    return x.missing?.length ? `${name} – ${t('model.notInstalled')}` : name;
+  };
   const option = (x: ModelInfo) => h('option', { value: x.id }, optionText(x));
   const modelSelect = h('select', { class: 'model-select' }, ...GROUPS.map((g) => {
     const list = usable.filter((x) => groupOf(x) === g);
@@ -601,11 +759,12 @@ export function inputPanel(
   const benchLine = h('div', { class: 'lic-line bench-line' });
   const ramLine = h('div', { class: 'lic-line bench-line' });
   const ownLine = h('div', { class: 'lic-line bench-line' });
+  const bench = h('details', { class: 'bench' }, h('summary', {}, t('bench.summary')), benchLine, ramLine, ownLine);
   let stats: DurationStats = {};
   let statsAt = 0;
   const missing = h('p', { class: 'model-missing hidden' });
   const tabsEl = h('div', { class: 'tabs' }, ...tabs);
-  const modelRow = h('div', { class: 'model-row' }, h('label', {}, h('span', { class: 'lbl' }, t('model.label')), modelSelect), licence, h('div', { class: 'bench' }, benchLine, ramLine, ownLine), missing);
+  const modelRow = h('div', { class: 'model-row' }, h('label', {}, h('span', { class: 'lbl' }, t('model.label')), modelSelect), licence, bench, missing);
   modelSelect.addEventListener('change', () => select(modelSelect.value));
   let toolOn = false;
   let tool: Tool | null = null;
@@ -808,8 +967,7 @@ export function inputPanel(
   /** Zeit auf der RTX 3090, eigene oder geschätzte Zeit, RAM-Empfehlung; Laufzeiten höchstens alle 20 s neu holen. */
   function showBench(m: ModelInfo, md: Mode, fresh = false) {
     const b = m.bench;
-    benchLine.classList.toggle('hidden', !b);
-    ramLine.classList.toggle('hidden', !b);
+    bench.classList.toggle('hidden', !b);
     ownLine.classList.add('hidden');
     if (!b) return;
     const d = (ms: number) => shortDuration(ms, lang);

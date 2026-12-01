@@ -1,0 +1,34 @@
+{
+  "id": "rife",
+  "name": "RIFE 4.26",
+  "short": "RIFE",
+  "vendor": "hzwer (Practical-RIFE)",
+  "order": 9.4,
+  "recommended": true,
+  "modes": {
+    "interp": "rife-interp"
+  },
+  "hint": {
+    "de": "flüssigere Bewegung",
+    "en": "smoother motion"
+  },
+  "license": {
+    "name": "MIT",
+    "url": "https://huggingface.co/Comfy-Org/frame_interpolation",
+    "commercial": "yes",
+    "summary": {
+      "de": "Freie Nutzung, auch kommerziell. Lizenzhinweis beim Weitergeben beilegen.",
+      "en": "Free to use, including commercially. Include the license notice when redistributing."
+    }
+  },
+  "bench": {
+    "speed": {
+      "interp": 0.6
+    },
+    "basis": {
+      "de": "100 Frames 1088² → 48 fps",
+      "en": "100 frames 1088² → 48 fps"
+    },
+    "ramGB": 16
+  }
+}

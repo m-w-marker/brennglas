@@ -1,0 +1,34 @@
+{
+  "id": "realplksr",
+  "name": "RealPLKSR 2×",
+  "short": "RealPLKSR",
+  "vendor": "Philip Hofmann (Helaman)",
+  "order": 9.2,
+  "recommended": true,
+  "modes": {
+    "video": "realplksr-video"
+  },
+  "hint": {
+    "de": "GAN, fein",
+    "en": "GAN, fine"
+  },
+  "license": {
+    "name": "Apache License 2.0",
+    "url": "https://github.com/Phhofm/models/releases/tag/2xPublic_realplksr_dysample_layernorm_real",
+    "commercial": "yes",
+    "summary": {
+      "de": "Freie Nutzung, auch kommerziell. Lizenz- und Copyright-Hinweis beim Weitergeben beilegen.",
+      "en": "Free to use, including commercially. Include the license and copyright notice when redistributing."
+    }
+  },
+  "bench": {
+    "speed": {
+      "video": 26
+    },
+    "basis": {
+      "de": "100 Frames 1080p → 4K",
+      "en": "100 frames 1080p → 4K"
+    },
+    "ramGB": 32
+  }
+}

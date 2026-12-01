@@ -24,6 +24,8 @@ export interface FieldSpec {
   presets?: { label: Text; value: number }[];
   /** Einheit hinter Zahlen und Stufen, z. B. MP. */
   unit?: string;
+  /** Obergrenze zusätzlich als Vielfaches der langen Kante des Eingangsbilds (Hochskalieren). */
+  maxFactor?: number;
   step?: number;
   /** Landet im einklappbaren Bereich „Erweitert“. */
   advanced?: boolean;
@@ -78,9 +80,13 @@ export interface WorkflowMap {
   kind?: 'video' | 'text';
   /** Felder des Jobs selbst, nicht des Graphen – z. B. Quell- und Zielordner. */
   job?: Record<string, FieldSpec>;
+  /** kind video: Blockgröße = budget / (Quell-MP × Faktor), auf Vielfache von step; context = Vorlauf-Frames je Block (→ plan_upscaler_neu). */
+  blocks?: { budget: number; context: number; step?: number };
+  /** Bild-Hochskalieren: Ziel über `above` px läuft zweistufig in Kacheln (→ plan_upscaler_neu Phase 4). */
+  tiles?: { above: number };
 }
 
-export type Mode = 't2i' | 'edit' | 'upscale' | 'video' | 't2v' | 'i2v' | 'flf2v' | 'l2v' | 'prompt' | 'cutout';
+export type Mode = 't2i' | 'edit' | 'upscale' | 'video' | 't2v' | 'i2v' | 'flf2v' | 'l2v' | 'prompt' | 'cutout' | 'interp';
 
 export interface ModelLicense {
   name: string;
@@ -103,6 +109,8 @@ export interface ModelSpec {
   /** Im Installer als Empfehlung markiert, per „rec“ wählbar. */
   recommended?: boolean;
   modes: Partial<Record<Mode, string>>;
+  /** In Klammern hinter dem Namen im Dropdown: was das Modell ist, ein bis zwei Wörter. */
+  hint?: Text;
   /** Erkennung eigener LoRAs: ein Schlüssel passt auf key (RegExp), seine lora_A/down-Matrix ist width breit. */
   lora?: { key: string; width: number };
   license: ModelLicense;

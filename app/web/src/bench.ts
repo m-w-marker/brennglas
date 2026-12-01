@@ -29,6 +29,8 @@ function factorOf(models: ModelSpec[], key: string): number | undefined {
   const [, wf, mp, pe] = m;
   for (const model of models) {
     const mode = (Object.entries(model.modes) as [Mode, string][]).find(([, w]) => w === wf)?.[0];
+    // Video-Jobs dauern so lange wie der Clip lang ist, ihr Faktor gilt nur für 100 Frames – nicht in den Takt mischen
+    if (mode === 'video' || mode === 'interp') return undefined;
     if (mode) return refFactor(model.bench, mode, mp === undefined ? undefined : Number(mp), !!pe);
   }
   return undefined;

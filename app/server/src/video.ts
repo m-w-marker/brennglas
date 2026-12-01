@@ -12,11 +12,10 @@ import { saveOutput } from './images.ts';
 import { BadRequest } from './jobs.ts';
 import { probe } from './clips.ts';
 import { toolPath } from './tools.ts';
-import { blockSize, freeName, isVideoFile, listFrames, planBlocks, sameBase, sequencePattern, videoStem } from './video-plan.ts';
+import { blockOutputs, blockSize, freeName, interpNames, isVideoFile, listFrames, ownedOutputs, planBlocks, sameBase, sequencePattern, videoStem } from './video-plan.ts';
 
-/** Vorlauf je Block aus der Quelle, damit SeedVR2 an der Blockgrenze nicht kalt startet. */
-const CONTEXT = 2;
 const POLL_MS = 2000;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const TEMP_SUB = 'brennglas_video';
 /** Format der Einzelbilder; Jobs von vor der Auswahl hatten immer 16-bit-PNG. */
 const STILL: Record<string, { ext: string; depth: string }> = {
@@ -36,8 +35,14 @@ interface Running {
 /** Merkt im Ziel, aus welcher Videodatei die Frames stammen; gleicher Name aus anderer Quelle mischte sonst alte Frames ein. */
 const markerOf = (dst: string, src: string) => join(dst, `.${videoStem(parse(src).base)}.brennglas-quelle`);
 const sourceId = (src: string) => { const s = statSync(src); return `${resolve(src)}|${s.size}|${Math.round(s.mtimeMs)}`; };
+/** Merkt im Ziel Verfahren, Größe und Faktor; ein anderer Lauf übersprang sonst fertige Frames und mischte zwei Verfahren. */
+const runOf = (dst: string) => join(dst, '.brennglas-verfahren.json');
+const runId = (workflow: string, p: Record<string, ParamValue>) => JSON.stringify({ workflow, size: p.size ?? null, multiplier: factorOf(p) });
 
 class Cancelled extends Error {}
+
+/** Faktor der Bildrate (RIFE-Feld multiplier); Hochskalierer haben keinen, dann 1. */
+const factorOf = (p: Record<string, ParamValue>) => Math.max(1, Math.round(Number(p.multiplier ?? 1)) || 1);
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const samePath = (a: string, b: string) =>
@@ -49,17 +54,17 @@ export class VideoJobs {
   private running: Running | null = null;
   private readonly db: DB;
   private readonly comfy: ComfyClient;
-  private readonly wf: Workflow;
+  private readonly wfs: Map<string, Workflow>;
   private readonly dataDir: string;
 
-  constructor(db: DB, comfy: ComfyClient, wf: Workflow, dataDir: string) {
+  constructor(db: DB, comfy: ComfyClient, wfs: Workflow[], dataDir: string) {
     this.db = db;
     this.comfy = comfy;
-    this.wf = wf;
+    this.wfs = new Map(wfs.map((w) => [w.map.name, w]));
     this.dataDir = dataDir;
     // Nach einem Backend-Neustart läuft nichts mehr; die fertigen Frames liegen aber im Ziel
     for (const r of listUnfinished(db)) {
-      if (r.workflow === wf.map.name) finishError(db, r.id, 'Interrupted – starting again resumes at the last finished frame');
+      if (this.wfs.has(r.workflow)) finishError(db, r.id, 'Interrupted – starting again resumes at the last finished frame');
     }
     try {
       rmSync(join(dataDir, 'video-tmp'), { recursive: true, force: true });
@@ -68,59 +73,78 @@ export class VideoJobs {
     }
   }
 
-  get name(): string {
-    return this.wf.map.name;
+  owns(workflow: string): boolean {
+    return this.wfs.has(workflow);
   }
 
-  create(params: Record<string, ParamValue>): string {
-    const job = this.wf.map.job ?? {};
+  create(workflow: string, params: Record<string, ParamValue>): string {
+    const wf = this.wfs.get(workflow);
+    if (!wf) throw new BadRequest(`${workflow} is not a video workflow`);
+    const job = wf.map.job ?? {};
     const values: Record<string, ParamValue> = {};
     const graphParams: Record<string, ParamValue> = { frames: 'pruefung', names: 'pruefung' };
     try {
       for (const [key, spec] of Object.entries(job)) values[key] = coerce(key, spec, params[key], Math.random);
       for (const key of Object.keys(params)) {
         if (key in job) continue;
-        if (this.wf.map.inputs[key]?.hidden || !(key in this.wf.map.inputs)) throw new Error(`Unknown parameter ${key}`);
+        if (wf.map.inputs[key]?.hidden || !(key in wf.map.inputs)) throw new Error(`Unknown parameter ${key}`);
         graphParams[key] = params[key] as ParamValue;
       }
-      Object.assign(values, Object.fromEntries(Object.entries(applyParams(this.wf, graphParams).values).filter(([k]) => !this.wf.map.inputs[k]?.hidden)));
+      Object.assign(values, Object.fromEntries(Object.entries(applyParams(wf, graphParams).values).filter(([k]) => !wf.map.inputs[k]?.hidden)));
     } catch (e) {
       throw new BadRequest((e as Error).message);
     }
-    const src = String(values.src).trim();
-    const dst = String(values.dst).trim();
+    // Galerie-Video (hineingezogen): seine Datei unter data/ ist die Quelle
+    const raw = String(values.src).trim();
+    const gallery = UUID.test(raw) ? getRow(this.db, raw)?.video_path : undefined;
+    if (UUID.test(raw) && !gallery) throw new BadRequest('This gallery item has no finished video');
+    const src = gallery ? join(this.dataDir, gallery) : raw;
+    // Leer = eigener Ordner je Quelle und Verfahren; ein hineingezogenes Video hat keinen Ort, neben dem das Ergebnis landen könnte
+    const dst = String(values.dst ?? '').trim()
+      || join(this.dataDir, 'upscaled', `${videoStem(parse(src).base)}_${wf.map.name.split('-')[0] ?? 'video'}`);
     const isVideo = isAbsolute(src) && existsSync(src) && statSync(src).isFile() && isVideoFile(src);
     if (!isAbsolute(src) || !existsSync(src) || !(isVideo || statSync(src).isDirectory())) {
       throw new BadRequest(`Source not found – folder of frames or video file (mp4, mov, mkv, webm): ${src}`);
     }
     if (!isAbsolute(dst)) throw new BadRequest('Give the target folder as a full path');
     const hasFfmpeg = () => spawnSync(toolPath('ffmpeg'), ['-version'], { stdio: 'ignore' }).status === 0;
+    let ours: (f: string) => boolean = () => false;
     if (isVideo) {
       if (!hasFfmpeg()) throw new BadRequest('A video file as source needs ffmpeg – install.bat sets it up');
       const marker = markerOf(dst, src);
       const stem = `${videoStem(parse(src).base)}_`.toLowerCase();
       // Ohne Marker, aber mit Frames gleichen Namens: Herkunft unbekannt, also auch ablehnen
+      ours = (f) => f.toLowerCase().startsWith(stem) && !isVideoFile(f);
       const foreign = existsSync(marker)
         ? readFileSync(marker, 'utf8').trim() !== sourceId(src)
-        : existsSync(dst) && readdirSync(dst).some((f) => f.toLowerCase().startsWith(stem) && !isVideoFile(f));
+        : existsSync(dst) && readdirSync(dst).some(ours);
       if (foreign) throw new BadRequest('The target folder holds frames of another video with the same name – choose another target folder');
     } else {
       // Gleicher Ordner: die Ergebnisse trügen die Namen der Quelle und überschrieben PNG-Originale
       if (samePath(src, dst)) throw new BadRequest('Target folder must differ from the source folder');
       const frames = listFrames(readdirSync(src), String(values.pattern));
       if (frames.length === 0) throw new BadRequest(`No images in ${src} match "${String(values.pattern)}"`);
+      const bases = new Set(frames.map((f) => parse(f).name.toLowerCase()));
+      ours = (f) => bases.has(parse(f).name.toLowerCase());
       const twice = sameBase(frames);
       if (twice.length) throw new BadRequest(`Same name, different extension – would give the same target file: ${twice.slice(0, 3).join(', ')}`);
-      if (values.format !== 'png') {
-        if (!hasFfmpeg()) throw new BadRequest('A video needs ffmpeg – install.bat sets it up');
-        if (!sequencePattern(frames.map((f) => parse(f).name))) throw new BadRequest('Video only with consecutively numbered frames – otherwise choose PNG output');
+      if (values.format !== 'png' && !hasFfmpeg()) throw new BadRequest('A video needs ffmpeg – install.bat sets it up');
+      if ((values.format !== 'png' || factorOf(values) > 1) && !sequencePattern(frames.map((f) => parse(f).name))) {
+        throw new BadRequest(factorOf(values) > 1 ? 'Interpolation needs consecutively numbered frames'
+          : 'Video only with consecutively numbered frames – otherwise choose PNG output');
       }
+    }
+    const run = runId(wf.map.name, values);
+    const known = existsSync(runOf(dst)) ? readFileSync(runOf(dst), 'utf8').trim() : null;
+    // Ohne Vermerk, aber mit Frames passender Namen: Verfahren unbekannt (z. B. SeedVR2 bis 0.54), also auch ablehnen
+    if (known !== null ? known !== run : existsSync(dst) && readdirSync(dst).some(ours)) {
+      throw new BadRequest('The target folder holds frames of another method, size or factor – choose another target folder');
     }
     values.src = src;
     values.dst = dst;
 
     const id = randomUUID();
-    insertGeneration(this.db, { id, workflow: this.wf.map.name, prompt: `${src} → ${dst}`, params: values });
+    insertGeneration(this.db, { id, workflow: wf.map.name, prompt: `${src} → ${dst}`, params: values });
     this.waiting.push(id);
     broadcast({ type: 'status', id, status: 'queued' });
     void this.next();
@@ -173,9 +197,11 @@ export class VideoJobs {
     const row = getRow(this.db, job.id);
     if (!row) throw new Error('Job vanished');
     const p = JSON.parse(row.params_json) as Record<string, ParamValue>;
+    const wf = this.wfs.get(row.workflow);
+    if (!wf) throw new Error(`Workflow ${row.workflow} no longer exists`);
     const src = String(p.src);
     const dst = String(p.dst);
-    const size = Number(p.size);
+    const m = factorOf(p);
     // Videodatei: erst in Einzelbilder zerlegen, danach läuft alles wie bei einem Ordner; Bildrate und Ton aus der Datei
     let dir = src;
     let fps = Number(p.fps);
@@ -199,14 +225,20 @@ export class VideoJobs {
     const frames = listFrames(readdirSync(dir), dir === src ? String(p.pattern) : '*');
     if (frames.length === 0) throw new Error(dir === src ? 'No matching frames left in the source folder' : 'ffmpeg returned no frames');
     const bases = frames.map((f) => parse(f).name);
+    const names = m > 1 ? interpNames(bases, m) : bases;
+    if (!names) throw new Error('Interpolation needs consecutively numbered frames');
     const still = STILL[String(p.still)] ?? STILL.png16 as { ext: string; depth: string };
-    const out = (i: number) => join(dst, `${bases[i]}.${still.ext}`);
+    const out = (idx: number) => join(dst, `${names[idx] as string}.${still.ext}`);
     const first = await sharp(join(dir, frames[0] as string)).metadata();
-    const per = blockSize(first.width ?? 1920, first.height ?? 1080, size);
+    const plan = wf.map.blocks ?? { budget: 150, context: 0 };
+    const per = blockSize(first.width ?? 1920, first.height ?? 1080, plan.budget, plan.step, m);
+    // Zwischenbilder an der Blockgrenze brauchen den Frame davor
+    const context = Math.max(plan.context, m > 1 ? 1 : 0);
     mkdirSync(dst, { recursive: true });
+    writeFileSync(runOf(dst), runId(wf.map.name, p));
 
     const started = Date.now();
-    const blocks = planBlocks(frames.length, (i) => existsSync(out(i)), per, CONTEXT);
+    const blocks = planBlocks(frames.length, (i) => ownedOutputs(i, m).every((idx) => existsSync(out(idx))), per, context);
     let done = frames.length - blocks.reduce((n, b) => n + b.frames.length, 0);
     setStatus(this.db, job.id, 'running');
     broadcast({ type: 'status', id: job.id, status: 'running' });
@@ -219,16 +251,16 @@ export class VideoJobs {
       const stage = join(tmp, `b${String(b.frames[0])}-${randomUUID().slice(0, 8)}`);
       mkdirSync(stage, { recursive: true });
       all.forEach((fi, k) => copyFileSync(join(dir, frames[fi] as string), join(stage, `${String(k).padStart(6, '0')}${extname(frames[fi] as string)}`)));
-      const names = all.map((_, k) => `f${String(k).padStart(4, '0')}`);
-      const { graph } = applyParams(this.wf, {
-        frames: stage, names: names.join('\n'), size, color: String(p.color), ext: still.ext, bitdepth: still.depth,
-      });
+      const tmpNames = Array.from({ length: (all.length - 1) * m + 1 }, (_, k) => `f${String(k).padStart(5, '0')}`);
+      const graphParams: Record<string, ParamValue> = { frames: stage, names: tmpNames.join('\n'), ext: still.ext, bitdepth: still.depth };
+      for (const [k, v] of Object.entries(p)) if (k in wf.map.inputs && !wf.map.inputs[k]?.hidden) graphParams[k] = v;
+      const { graph } = applyParams(wf, graphParams);
       job.pid = await this.comfy.queuePrompt(graph);
       await this.waitFor(job);
       job.pid = null;
-      for (let k = b.ctx.length; k < all.length; k++) {
-        const png = await this.comfy.view({ filename: `${names[k] as string}.${still.ext}`, subfolder: TEMP_SUB, type: 'temp' });
-        const target = out(all[k] as number);
+      for (const { k, idx } of blockOutputs(all, b.frames[0] as number, m)) {
+        const png = await this.comfy.view({ filename: `${tmpNames[k] as string}.${still.ext}`, subfolder: TEMP_SUB, type: 'temp' });
+        const target = out(idx);
         // Erst vollständig schreiben, dann umbenennen: ein halber Frame zählte sonst beim Fortsetzen als fertig
         writeFileSync(`${target}.part`, png);
         renameSync(`${target}.part`, target);
@@ -238,13 +270,20 @@ export class VideoJobs {
       broadcast({ type: 'progress', id: job.id, value: done, max: frames.length, stage: 'video' });
     }
 
+    let videoPath: string | null = null;
     if (p.format !== 'png') {
       if (job.cancel) throw new Cancelled();
       broadcast({ type: 'progress', id: job.id, value: 0, max: 0, stage: 'encode' });
-      await encode(dst, bases, still.ext, String(p.format), fps, audio);
+      const file = await encode(dst, names, still.ext, String(p.format), fps * m, audio);
+      // Kopie für die Galerie (abspielen, herunterladen); Löschen des Eintrags trifft nur sie, nie das Ergebnis im Ziel
+      if (p.format === 'mp4') {
+        mkdirSync(join(this.dataDir, 'videos'), { recursive: true });
+        videoPath = `videos/${job.id}.mp4`;
+        copyFileSync(file, join(this.dataDir, videoPath));
+      }
     }
-    const saved = await saveOutput(this.dataDir, job.id, readFileSync(out(frames.length - 1)));
-    finishDone(this.db, job.id, { ...saved, expandedPrompt: null, durationMs: Date.now() - started });
+    const saved = await saveOutput(this.dataDir, job.id, readFileSync(out(names.length - 1)));
+    finishDone(this.db, job.id, { ...saved, videoPath, expandedPrompt: null, durationMs: Date.now() - started });
     const fin = getRow(this.db, job.id);
     if (fin) broadcast({ type: 'done', generation: toApi(fin) });
   }
@@ -281,7 +320,7 @@ export class VideoJobs {
 }
 
 /** Bildfolge → Video neben den Frames; Name aus dem Präfix der Frames, mit Zähler statt zu überschreiben. */
-async function encode(dst: string, bases: string[], ext: string, format: string, fps: number, audio: string | null): Promise<void> {
+async function encode(dst: string, bases: string[], ext: string, format: string, fps: number, audio: string | null): Promise<string> {
   const seq = sequencePattern(bases);
   if (!seq) throw new Error('Frames not consecutively numbered – video skipped');
   const name = seq.prefix.replace(/[_\-. ]+$/, '') || 'video';
@@ -293,6 +332,7 @@ async function encode(dst: string, bases: string[], ext: string, format: string,
   // -frames:v: ältere, längere Folgen mit gleichem Namen im Ziel liest image2 sonst weiter mit ein
   await ffmpeg(['-framerate', String(fps), '-start_number', String(seq.start), '-i', join(dst, `${seq.pattern}.${ext}`),
     ...sound, '-frames:v', String(bases.length), '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2', ...codec, file]);
+  return file;
 }
 
 async function ffmpeg(args: string[], onChild: (c: ChildProcess | null) => void = () => {}): Promise<void> {

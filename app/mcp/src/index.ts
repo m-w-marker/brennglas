@@ -69,7 +69,7 @@ Edit strength (denoise, 0.8 to 1): 1 is the free edit, below that the edit start
 perspective. Around 0.9 turns a 3D render into a photo without rebuilding it; below 0.85 hardly anything changes.
 Call list_models first to see models, fields and option names. Prefer English prompts. Tell the user the gallery ids and links.`;
 
-const server = new McpServer({ name: 'brennglas', version: '0.13.0' }, { instructions: INSTRUCTIONS });
+const server = new McpServer({ name: 'brennglas', version: '0.17.0' }, { instructions: INSTRUCTIONS });
 
 const text = (t: string): CallToolResult => ({ content: [{ type: 'text', text: t }] });
 const fail = (e: unknown): CallToolResult => ({ content: [{ type: 'text', text: (e as Error).message }], isError: true });
@@ -221,38 +221,51 @@ server.registerTool('generate_media', {
 
 server.registerTool('upscale_media', {
   title: 'Upscale an image or video',
-  description: 'Upscales with SeedVR2. An image (gallery id, "upload:…" ref or image file) becomes a new gallery item up to 8192 px on the '
-    + 'long edge, in one to a few minutes. A video (gallery id of a video, a video file or a folder of frames) is upscaled frame by '
-    + 'frame up to 3840 px into the folder dst; that takes far longer than an image, so start it with wait_seconds 0 and '
-    + 'check with get_item. A second run into the same dst skips finished frames. Upscale finished shots, not start images: '
-    + 'the video models render at their own size. Fails if SeedVR2 is not installed or the source cannot be read.',
+  description: 'Upscales an image into a new gallery item, with method: seedvr2 (default, best for stills, about a minute up to 8192 px; '
+    + 'up to 4x the long edge and at most 16384 px, above 8192 in two stages with tiles, about 4 to 6 minutes), realplksr4 (classic 4x, a few seconds, up to 8192), dat2 (classic 4x, finer, about 40 s; both turn render noise into speckles). '
+    + 'A video (gallery id of a video, a video file or a folder of frames) goes frame by frame into the folder dst, up to 7680 px, '
+    + 'with method: span (default, fast, sharpens), realplksr (2x, finer, slower), relayvsr (4x, for 8K or 4x then down to 4K, '
+    + 'pulses slightly on grainy footage), or rife (no upscale: computes frames in between, factor times the frame rate). '
+    + 'Videos take far longer than an image, so start them with wait_seconds 0 and check with get_item. A second run into the same '
+    + 'dst skips finished frames. Upscale finished shots, not start images. Fails if the method is not installed or the source cannot be read.',
   inputSchema: {
     source: z.string().describe('Gallery id, "upload:…" ref, or absolute path of an image, a video file or a folder of frames'),
-    long_edge: z.number().int().min(512).max(8192).optional().describe('Target size of the long edge in px; default 6144 for images, 3840 (max) for videos'),
-    strength: z.number().min(0).max(1).optional().describe('Image only: share of SeedVR2 against plain Lanczos scaling, default 0.5; lower if it over-sharpens'),
+    long_edge: z.number().int().min(512).max(16384).optional().describe('Target size of the long edge in px; default 6144 for images, 2x for larger ones (seedvr2 at most 4x the source and 16384, others 8192), 3840 for videos (relayvsr 7680; max 7680)'),
+    method: z.enum(['seedvr2', 'realplksr4', 'dat2', 'span', 'realplksr', 'relayvsr', 'rife']).optional()
+      .describe('Image: seedvr2 (default), realplksr4, dat2 · video: span (default), realplksr, relayvsr upscale; rife interpolates'),
+    factor: z.number().int().min(2).max(8).optional().describe('Video with rife only: frame rate times this, default 2'),
+    strength: z.number().min(0).max(1).optional().describe('Image with seedvr2 only: share of SeedVR2 against plain Lanczos scaling, default 0.75; lower if it over-sharpens'),
     dst: z.string().optional().describe('Video only, required there: absolute path of the target folder, created if missing'),
     video: z.enum(['mp4', 'prores', 'none']).default('mp4').describe('Video only: file written next to the frames; none = frames only'),
     frames: z.enum(['jpg', 'png16', 'png8']).default('jpg').describe('Video only: format of the single frames; png16 for grading, about 4x larger'),
     wait_seconds: z.number().min(0).max(600).default(180).describe('Seconds to wait for the result; 0 = start only, then use wait_for_job or get_item'),
   },
-}, async ({ source, long_edge, strength, dst, video, frames, wait_seconds }) => {
+}, async ({ source, long_edge, method, factor, strength, dst, video, frames, wait_seconds }) => {
   try {
     const models = await backend.models();
-    const m = models.find((x) => x.modes.upscale);
-    if (!m?.modes.upscale) throw new Error('No upscale model loaded');
-    if (m.missing?.length) throw new Error(`SeedVR2 is not installed, missing: ${m.missing.join(', ')}`);
     const file = upscaleKind(source) === 'video';
     const galleryVideo = !file && /^[0-9a-f-]{36}$/i.test(source) && (await backend.generation(source)).video;
     if (file || galleryVideo) {
       if (!dst) throw new Error('dst (target folder) is required for a video');
-      if (!m.modes.video) throw new Error('Video upscale workflow not loaded');
+      const vid = method ?? 'span';
+      const vm = models.find((x) => x.id === vid);
+      const vwf = vm?.modes.video ?? vm?.modes.interp;
+      if (!vm || !vwf) throw new Error(`${vid} is no video method; use span, realplksr, relayvsr or rife`);
+      if (vm.missing?.length) throw new Error(`${vm.short} is not installed, missing: ${vm.missing.join(', ')}`);
+      if (vid === 'rife' ? long_edge : factor) throw new Error(vid === 'rife' ? 'rife keeps the size; long_edge only applies to upscaling' : 'factor only applies to rife');
       const src = file ? source : await galleryVideoFile(source);
       const params: Record<string, ParamValue> = { src, dst, still: frames, format: video === 'none' ? 'png' : video,
-        ...(long_edge ? { size: Math.min(long_edge, 3840) } : {}) };
-      const { id } = await backend.generate({ workflow: m.modes.video, params });
+        ...(long_edge ? { size: Math.min(long_edge, 7680) } : {}), ...(factor ? { multiplier: factor } : {}) };
+      const { id } = await backend.generate({ workflow: vwf, params });
       return await report(await waitFor(id, wait_seconds));
     }
     if (dst) throw new Error('dst only applies to videos; an upscaled image goes to the gallery');
+    if (factor) throw new Error('factor only applies to rife on a video');
+    const img = method ?? 'seedvr2';
+    const m = models.find((x) => x.id === img);
+    if (!m?.modes.upscale) throw new Error(`${img} is no image method; use seedvr2, realplksr4 or dat2`);
+    if (m.missing?.length) throw new Error(`${m.short} is not installed, missing: ${m.missing.join(', ')}`);
+    if (strength !== undefined && img !== 'seedvr2') throw new Error('strength only applies to seedvr2');
     const params: Record<string, ParamValue> = { ...(long_edge ? { target: long_edge } : {}), ...(strength === undefined ? {} : { strength }) };
     const { id } = await backend.generate({ workflow: m.modes.upscale, params, images: [await toSource(source)] });
     return await report(await waitFor(id, wait_seconds));

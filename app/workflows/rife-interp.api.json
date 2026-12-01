@@ -1,0 +1,69 @@
+{
+  "1": {
+    "class_type": "VHS_LoadImagesPath",
+    "inputs": {
+      "directory": "C:/frames",
+      "image_load_cap": 0,
+      "skip_first_images": 0,
+      "select_every_nth": 1
+    },
+    "_meta": {
+      "title": "IN_FRAMES"
+    }
+  },
+  "2": {
+    "class_type": "FrameInterpolationModelLoader",
+    "inputs": {
+      "model_name": "rife_v4.26.safetensors"
+    },
+    "_meta": {
+      "title": "Load Frame Interpolation Model"
+    }
+  },
+  "3": {
+    "class_type": "FrameInterpolate",
+    "inputs": {
+      "interp_model": [
+        "2",
+        0
+      ],
+      "images": [
+        "1",
+        0
+      ],
+      "multiplier": 2
+    },
+    "_meta": {
+      "title": "IN_INTERP"
+    }
+  },
+  "4": {
+    "class_type": "Image Save",
+    "inputs": {
+      "images": [
+        "3",
+        0
+      ],
+      "root": "temp",
+      "filename_prefix": "brennglas_video/",
+      "filename_delimiter": "_",
+      "filename_number_padding": 4,
+      "filename_number_start": false,
+      "extension": "png",
+      "dpi": 300,
+      "quality": 100,
+      "optimize_image": false,
+      "lossless_webp": false,
+      "overwrite_mode": true,
+      "show_history": false,
+      "show_history_by_prefix": true,
+      "embed_workflow": false,
+      "show_previews": false,
+      "bit_depth": "16-bit",
+      "filenames": "f0000"
+    },
+    "_meta": {
+      "title": "OUT_FRAMES"
+    }
+  }
+}

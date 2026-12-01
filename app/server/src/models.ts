@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import type { Mode, ModelSpec } from '@brennglas/shared';
 import type { ApiGraph, Workflow } from './comfy/workflow.ts';
 
-const MODES: readonly Mode[] = ['t2i', 'edit', 'upscale', 'video', 't2v', 'i2v', 'flf2v', 'l2v', 'prompt', 'cutout'];
+const MODES: readonly Mode[] = ['t2i', 'edit', 'upscale', 'video', 't2v', 'i2v', 'flf2v', 'l2v', 'prompt', 'cutout', 'interp'];
 
 /** Loader-Node → ComfyUI-Modellordner und das Feld mit dem Dateinamen. */
 const LOADERS: Record<string, { folder: string; field: string }> = {
@@ -16,6 +16,8 @@ const LOADERS: Record<string, { folder: string; field: string }> = {
   LTXAVTextEncoderLoader: { folder: 'text_encoders', field: 'text_encoder' },
   LatentUpscaleModelLoader: { folder: 'latent_upscale_models', field: 'model_name' },
   LoadBackgroundRemovalModel: { folder: 'background_removal', field: 'bg_removal_name' },
+  UpscaleModelLoader: { folder: 'upscale_models', field: 'model_name' },
+  FrameInterpolationModelLoader: { folder: 'frame_interpolation', field: 'model_name' },
 };
 
 export interface ModelFile {

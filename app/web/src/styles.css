@@ -326,6 +326,12 @@ label.check input:checked::after { transform: translateX(16px); background: var(
 .adv > summary::before { content: '▸ '; }
 .adv[open] > summary::before { content: '▾ '; }
 .adv > summary:hover { color: var(--text); }
+.bench > summary {
+  cursor: pointer; list-style: none; font-size: 10.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted);
+}
+.bench > summary::before { content: '▸ '; }
+.bench[open] > summary::before { content: '▾ '; }
+.bench > summary:hover { color: var(--text); }
 .adv-body { display: flex; flex-direction: column; gap: 12px; margin-top: 10px; }
 /* Schieberegler schmal statt Browser-Standard: 2 px Spur, bis zum Knopf grün (--fill aus dom.ts), kleiner Knopf */
 input[type='range'] {
@@ -346,6 +352,10 @@ input[type='range']:focus { outline: none; }
 label:has(> .row > input[type='range']) { gap: 2px; }
 label:has(> .row > input[type='range']) + label:has(> .row > input[type='range']) { margin-top: -6px; }
 .slider-val { min-width: 48px; text-align: right; font-family: var(--mono); font-size: 12.5px; color: var(--muted); align-self: center; }
+.factor-out { display: flex; flex-direction: column; gap: 2px; }
+.factor-val { font-family: var(--mono); font-size: 12.5px; color: var(--text); font-variant-numeric: tabular-nums; }
+/* Platz immer frei: der Hinweis über 8k soll beim Schieben nichts verschieben */
+.factor-note { min-height: 1.5em; font-size: 11px; color: var(--warn); }
 
 /* Sprache */
 .lang { display: flex; }

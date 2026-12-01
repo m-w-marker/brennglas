@@ -6,8 +6,11 @@
   "order": 9,
   "recommended": true,
   "modes": {
-    "upscale": "seedvr2-upscale",
-    "video": "seedvr2-video"
+    "upscale": "seedvr2-upscale"
+  },
+  "hint": {
+    "de": "Diffusion, beste Qualität",
+    "en": "diffusion, best quality"
   },
   "license": {
     "name": "Apache License 2.0",

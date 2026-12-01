@@ -141,7 +141,8 @@ try {
     onFigure: models.some((m) => m.modes.edit && (workflows.find((w) => w.name === m.modes.edit)?.refs ?? 0) > 0) ? (g) => figs?.create(g) : undefined,
     onVideo: models.some((m) => m.modes.i2v) ? (g) => input?.continueFrom(g, 'i2v') : undefined,
     targetName: (g, md) => input?.targetName(g, md) ?? null,
-    isVideo: (g) => videoWfs.has(g.workflow),
+    // dst: auch Shots früherer Video-Workflows (SeedVR2 bis 0.54) öffnen ihren Zielordner
+    isVideo: (g) => videoWfs.has(g.workflow) || typeof g.params.dst === 'string',
     isCutout: (g) => models.some((m) => m.modes.cutout === g.workflow),
     onAddCut: (g) => toCut(g),
     onOpenCut: (g) => toCut(g, true),

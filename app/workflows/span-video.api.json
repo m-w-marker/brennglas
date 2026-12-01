@@ -1,0 +1,83 @@
+{
+  "1": {
+    "class_type": "VHS_LoadImagesPath",
+    "inputs": {
+      "directory": "C:/frames",
+      "image_load_cap": 0,
+      "skip_first_images": 0,
+      "select_every_nth": 1
+    },
+    "_meta": {
+      "title": "IN_FRAMES"
+    }
+  },
+  "2": {
+    "class_type": "UpscaleModelLoader",
+    "inputs": {
+      "model_name": "2xNomosUni_span_multijpg.safetensors"
+    },
+    "_meta": {
+      "title": "Load Upscale Model"
+    }
+  },
+  "3": {
+    "class_type": "ImageUpscaleWithModel",
+    "inputs": {
+      "upscale_model": [
+        "2",
+        0
+      ],
+      "image": [
+        "1",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "Upscale Image (using Model)"
+    }
+  },
+  "4": {
+    "class_type": "ResizeImageMaskNode",
+    "inputs": {
+      "input": [
+        "3",
+        0
+      ],
+      "resize_type": "scale longer dimension",
+      "resize_type.longer_size": 3840,
+      "scale_method": "lanczos"
+    },
+    "_meta": {
+      "title": "IN_SIZE"
+    }
+  },
+  "5": {
+    "class_type": "Image Save",
+    "inputs": {
+      "images": [
+        "4",
+        0
+      ],
+      "root": "temp",
+      "filename_prefix": "brennglas_video/",
+      "filename_delimiter": "_",
+      "filename_number_padding": 4,
+      "filename_number_start": false,
+      "extension": "png",
+      "dpi": 300,
+      "quality": 100,
+      "optimize_image": false,
+      "lossless_webp": false,
+      "overwrite_mode": true,
+      "show_history": false,
+      "show_history_by_prefix": true,
+      "embed_workflow": false,
+      "show_previews": false,
+      "bit_depth": "16-bit",
+      "filenames": "f0000"
+    },
+    "_meta": {
+      "title": "OUT_FRAMES"
+    }
+  }
+}

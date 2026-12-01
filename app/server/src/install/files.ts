@@ -61,7 +61,9 @@ export function filesToLoad(modelsDir: string, chosen: CatalogModel[]): CatalogF
 
 export class GatedError extends Error {}
 
-const auth = (token?: string): Record<string, string> => (token ? { Authorization: `Bearer ${token}` } : {});
+/** Das HF-Token nur an Hugging Face (und die eigene Maschine), nie an andere Hosts wie GitHub-Releases aus downloads.json. */
+export const sendsToken = (url: string): boolean => /(^|\.)(huggingface\.co|hf\.co)$|^(127\.0\.0\.1|localhost)$/.test(new URL(url).hostname);
+const auth = (url: string, token?: string): Record<string, string> => (token && sendsToken(url) ? { Authorization: `Bearer ${token}` } : {});
 
 function gated(res: Response): boolean {
   return res.status === 401 || res.status === 403 || res.headers.get('x-error-code') === 'GatedRepo';
@@ -72,7 +74,7 @@ export async function remoteSize(url: string, token?: string): Promise<number | 
   try {
     // Umbenannte Repos leiten erst per 307 weiter, die Größe steht erst an der Weiterleitung zur Datei.
     for (let hop = 0, next = url; hop < 5; hop++) {
-      const res = await fetch(next, { method: 'HEAD', redirect: 'manual', headers: auth(token) });
+      const res = await fetch(next, { method: 'HEAD', redirect: 'manual', headers: auth(next, token) });
       if (gated(res)) return null;
       const n = Number(res.headers.get('x-linked-size') ?? (res.status === 200 ? res.headers.get('content-length') : NaN));
       if (Number.isFinite(n) && n > 0) return n;
@@ -91,7 +93,7 @@ export async function download(url: string, dest: string, token?: string, onByte
   const part = `${dest}.part`;
   mkdirSync(dirname(dest), { recursive: true });
   const have = existsSync(part) ? statSync(part).size : 0;
-  const res = await fetch(url, { headers: { ...auth(token), ...(have ? { Range: `bytes=${have}-` } : {}) } });
+  const res = await fetch(url, { headers: { ...auth(url, token), ...(have ? { Range: `bytes=${have}-` } : {}) } });
   if (gated(res)) throw new GatedError(url);
   if (res.status === 416 && have) {
     // Range hinter dem Ende: die .part ist schon komplett, wenn sie so groß ist wie der Server sagt, sonst neu laden.

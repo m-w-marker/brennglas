@@ -21,19 +21,21 @@ export interface SavedInput {
 
 const PREVIEW = { width: 2560, height: 2560, fit: 'inside', withoutEnlargement: true } as const;
 const MAX_INPUT_PIXELS = 100_000_000;
+/** Eigene Ergebnisse dürfen größer sein als sharps Vorgabe (268 MP): 16384 × 16384 liegt knapp darüber. */
+const OWN = { limitInputPixels: false } as const;
 // Alte Uploads tragen eine UUID, neue den Inhalts-Hash
 const INPUT_ID = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{64})$/;
 
 /** Ausschnitt in voller Auflösung (Anteile 0–1), auf höchstens max px Kante – zum Prüfen von Händen, Gesichtern, Schrift. */
 export async function cropRegion(file: string, x: number, y: number, w: number, h: number, max = 1024): Promise<Buffer> {
-  const meta = await sharp(file).metadata();
+  const meta = await sharp(file, OWN).metadata();
   const W = meta.width ?? 0;
   const H = meta.height ?? 0;
   const left = Math.min(W - 1, Math.max(0, Math.round(x * W)));
   const top = Math.min(H - 1, Math.max(0, Math.round(y * H)));
   const width = Math.max(1, Math.min(W - left, Math.round(w * W)));
   const height = Math.max(1, Math.min(H - top, Math.round(h * H)));
-  return sharp(file).extract({ left, top, width, height })
+  return sharp(file, OWN).extract({ left, top, width, height })
     .resize({ width: max, height: max, fit: 'inside', withoutEnlargement: true }).webp({ quality: 90 }).toBuffer();
 }
 
@@ -43,9 +45,9 @@ export async function saveOutput(dataDir: string, id: string, png: Buffer): Prom
   for (const p of Object.values(rel)) mkdirSync(join(dataDir, p, '..'), { recursive: true });
 
   writeFileSync(join(dataDir, rel.outputPath), png);
-  const meta = await sharp(png).metadata();
-  await sharp(png).resize(PREVIEW).webp({ quality: 90 }).toFile(join(dataDir, rel.previewPath));
-  await sharp(png).resize({ width: 512, height: 512, fit: 'inside' }).webp({ quality: 80 }).toFile(join(dataDir, rel.thumbPath));
+  const meta = await sharp(png, OWN).metadata();
+  await sharp(png, OWN).resize(PREVIEW).webp({ quality: 90 }).toFile(join(dataDir, rel.previewPath));
+  await sharp(png, OWN).resize({ width: 512, height: 512, fit: 'inside' }).webp({ quality: 80 }).toFile(join(dataDir, rel.thumbPath));
 
   return { ...rel, width: meta.width ?? 0, height: meta.height ?? 0 };
 }
@@ -90,9 +92,9 @@ export function refPixels(refs: { maxPixels?: number; totalPixels?: number } | u
 }
 
 export async function refForComfy(file: string, maxPixels?: number): Promise<Buffer> {
-  const meta = await sharp(file).metadata();
+  const meta = await sharp(file, OWN).metadata();
   const size = refSize(meta.width ?? 0, meta.height ?? 0, maxPixels);
-  return size ? sharp(file).resize(size[0], size[1]).png().toBuffer() : readFileSync(file);
+  return size ? sharp(file, OWN).resize(size[0], size[1]).png().toBuffer() : readFileSync(file);
 }
 
 /** SHA-256 als Hex; benennt Uploads und die Dateien in ComfyUIs input-Ordner nach Inhalt. */
