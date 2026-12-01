@@ -69,7 +69,7 @@ Edit strength (denoise, 0.8 to 1): 1 is the free edit, below that the edit start
 perspective. Around 0.9 turns a 3D render into a photo without rebuilding it; below 0.85 hardly anything changes.
 Call list_models first to see models, fields and option names. Prefer English prompts. Tell the user the gallery ids and links.`;
 
-const server = new McpServer({ name: 'brennglas', version: '0.17.0' }, { instructions: INSTRUCTIONS });
+const server = new McpServer({ name: 'brennglas', version: '0.17.1' }, { instructions: INSTRUCTIONS });
 
 const text = (t: string): CallToolResult => ({ content: [{ type: 'text', text: t }] });
 const fail = (e: unknown): CallToolResult => ({ content: [{ type: 'text', text: (e as Error).message }], isError: true });
@@ -152,7 +152,7 @@ server.registerTool('list_models', {
     + 'speed is the measured time per mode as a factor (1 = FLUX text to image at 2 MP, about 10 s on an RTX 3090), enhanced = with prompt enhancer; '
     + 'use it to plan waiting times. speedAt holds the same factors for other megapixel stages (key = megapixels, e.g. "4"); '
     + 'speed and enhanced are for 2 MP. ramGB is the recommended system RAM for 12–16 GB graphics cards.',
-  annotations: { readOnlyHint: true },
+  annotations: { readOnlyHint: true, openWorldHint: false },
 }, async () => {
   try {
     const { models, byName } = await catalogue();
@@ -194,6 +194,7 @@ server.registerTool('generate_media', {
     aspect: z.union([z.string(), z.number()]).optional().describe('Scene format with figures, e.g. "16:9" (default), "9:16", "4:5"'),
     wait_seconds: z.number().min(0).max(600).default(90).describe('Seconds to wait for the result before returning the id; 0 = start only, then use wait_for_job'),
   },
+  annotations: { destructiveHint: false, idempotentHint: false, openWorldHint: false },
 }, async ({ workflow, prompt, params, images, figures, aspect, wait_seconds }) => {
   try {
     const { byName } = await catalogue();
@@ -227,10 +228,13 @@ server.registerTool('upscale_media', {
     + 'with method: span (default, fast, sharpens), realplksr (2x, finer, slower), relayvsr (4x, for 8K or 4x then down to 4K, '
     + 'pulses slightly on grainy footage), or rife (no upscale: computes frames in between, factor times the frame rate). '
     + 'Videos take far longer than an image, so start them with wait_seconds 0 and check with get_item. A second run into the same '
-    + 'dst skips finished frames. Upscale finished shots, not start images. Fails if the method is not installed or the source cannot be read.',
+    + 'dst skips finished frames; a dst holding frames of another method, size or factor is refused. With video mp4 the result also '
+    + 'appears in the gallery as a video, prores and none stay in dst only. Upscale finished shots, not start images. '
+    + 'Fails if the method is not installed or the source cannot be read.',
   inputSchema: {
     source: z.string().describe('Gallery id, "upload:…" ref, or absolute path of an image, a video file or a folder of frames'),
-    long_edge: z.number().int().min(512).max(16384).optional().describe('Target size of the long edge in px; default 6144 for images, 2x for larger ones (seedvr2 at most 4x the source and 16384, others 8192), 3840 for videos (relayvsr 7680; max 7680)'),
+    long_edge: z.number().int().min(512).max(16384).optional().describe('Target size of the long edge in px. seedvr2: default 6144 or 2x the source if larger, '
+      + 'at most 4x the source and 16384. realplksr4/dat2: default 6144, max 8192. Videos: default 3840 (relayvsr 7680), max 7680'),
     method: z.enum(['seedvr2', 'realplksr4', 'dat2', 'span', 'realplksr', 'relayvsr', 'rife']).optional()
       .describe('Image: seedvr2 (default), realplksr4, dat2 · video: span (default), realplksr, relayvsr upscale; rife interpolates'),
     factor: z.number().int().min(2).max(8).optional().describe('Video with rife only: frame rate times this, default 2'),
@@ -240,6 +244,7 @@ server.registerTool('upscale_media', {
     frames: z.enum(['jpg', 'png16', 'png8']).default('jpg').describe('Video only: format of the single frames; png16 for grading, about 4x larger'),
     wait_seconds: z.number().min(0).max(600).default(180).describe('Seconds to wait for the result; 0 = start only, then use wait_for_job or get_item'),
   },
+  annotations: { destructiveHint: false, idempotentHint: false, openWorldHint: false },
 }, async ({ source, long_edge, method, factor, strength, dst, video, frames, wait_seconds }) => {
   try {
     const models = await backend.models();
@@ -253,9 +258,10 @@ server.registerTool('upscale_media', {
       if (!vm || !vwf) throw new Error(`${vid} is no video method; use span, realplksr, relayvsr or rife`);
       if (vm.missing?.length) throw new Error(`${vm.short} is not installed, missing: ${vm.missing.join(', ')}`);
       if (vid === 'rife' ? long_edge : factor) throw new Error(vid === 'rife' ? 'rife keeps the size; long_edge only applies to upscaling' : 'factor only applies to rife');
+      if (long_edge && long_edge > 7680) throw new Error('long_edge for videos is at most 7680');
       const src = file ? source : await galleryVideoFile(source);
       const params: Record<string, ParamValue> = { src, dst, still: frames, format: video === 'none' ? 'png' : video,
-        ...(long_edge ? { size: Math.min(long_edge, 7680) } : {}), ...(factor ? { multiplier: factor } : {}) };
+        ...(long_edge ? { size: long_edge } : {}), ...(factor ? { multiplier: factor } : {}) };
       const { id } = await backend.generate({ workflow: vwf, params });
       return await report(await waitFor(id, wait_seconds));
     }
@@ -281,7 +287,7 @@ server.registerTool('list_figures', {
   description: 'Lists the saved figures (recurring people and products) with name, kind and the gallery id of their reference sheet. '
     + 'Pass a name in generate_media.figures to put the figure into a new scene. Returns one JSON line per figure, newest first, or a hint '
     + 'when there are none; to add one use create_figure, to remove one delete_figure.',
-  annotations: { readOnlyHint: true },
+  annotations: { readOnlyHint: true, openWorldHint: false },
 }, async () => {
   try {
     const all = await backend.figures();
@@ -326,8 +332,8 @@ async function sheetRequest(kind: FigureKind, portrait: ImageSource, a: SheetArg
 
 server.registerTool('create_figure', {
   title: 'Create a character or product',
-  description: 'Saves a recurring character, creature or product for consistent shots: renders a reference sheet (four views in a fixed '
-    + 'grid, in the style of the portrait) and returns its preview. The face should be clearly visible; with flux3-edit a close-up works '
+  description: 'Saves a recurring character, creature or product for consistent shots: renders a reference sheet (four views, on the '
+    + 'mannequin template or freely on white, see template; in the style of the portrait) and returns its preview. The face should be clearly visible; with flux3-edit a close-up works '
     + 'best. Takes about 30 to 90 s. To use real photos instead of rendering, pass views (one photo per panel) or sheet (a finished '
     + 'sheet); they are placed unchanged. Afterwards refer to the figure by its name in generate_media.figures. To change it later use '
     + 'update_figure. Fails if the name is taken; if the sheet fails, the figure is removed again so the name stays free.',
@@ -338,6 +344,7 @@ server.registerTool('create_figure', {
     ...sheetFields,
     wait_seconds: z.number().min(0).max(600).default(180).describe('Seconds to wait for the sheet; if it is not done yet, call wait_for_job with the returned id'),
   },
+  annotations: { destructiveHint: false, idempotentHint: false, openWorldHint: false },
 }, async ({ name, kind, portrait, wait_seconds, ...a }) => {
   try {
     const f = await backend.createFigure({ name, ...await sheetRequest(kind, await toSource(portrait), a) });
@@ -359,7 +366,7 @@ server.registerTool('delete_figure', {
     + 'user asks. Its reference sheet stays in the gallery (delete it afterwards with delete_item if wanted); scenes already rendered '
     + 'with the figure are not touched. Returns a confirmation; fails on an unknown name with the list of known figures.',
   inputSchema: { figure: z.string().describe('Name or id of the figure, see list_figures') },
-  annotations: { destructiveHint: true, idempotentHint: true },
+  annotations: { destructiveHint: true, idempotentHint: true, openWorldHint: false },
 }, async ({ figure }) => {
   try {
     const [f] = await resolveFigures([figure]);
@@ -388,7 +395,7 @@ server.registerTool('update_figure', {
     sheet_id: z.string().optional().describe('Gallery id of a finished sheet to switch to, e.g. one that was still rendering in an earlier call'),
     wait_seconds: z.number().min(0).max(600).default(180).describe('Seconds to wait for a new sheet'),
   },
-  annotations: { destructiveHint: false },
+  annotations: { destructiveHint: false, openWorldHint: false },
 }, async ({ figure, name, kind, portrait, sheet_id, wait_seconds, ...a }) => {
   try {
     const [f] = await resolveFigures([figure]);
@@ -426,15 +433,16 @@ server.registerTool('update_figure', {
 
 server.registerTool('wait_for_job', {
   title: 'Wait for a job',
-  description: 'Blocks until a queued or running job finishes, then returns its result: status, size, image/video links and a 512 px preview. '
+  description: 'An item is one gallery entry (image, video, upscale or sheet), addressed by its gallery id; a job is an item still queued or running. '
+    + 'Blocks until a queued or running job finishes, then returns its result: status, size, image/video links and a 512 px preview. '
     + 'Use it when generate_media, upscale_media, create_figure or update_figure came back with "Still rendering". If the timeout passes first, the status is still '
     + 'queued or running; call wait_for_job again with the same id. A job cancelled meanwhile returns at once with status "cancelled", '
     + 'a failed one with status "error" and the reason; an unknown id fails. To look at a job without waiting, use get_item.',
   inputSchema: {
-    id: z.string().describe('Gallery id returned by generate_media, upscale_media, create_figure or list_gallery'),
+    id: z.string().describe('Gallery id returned by generate_media, upscale_media, create_figure, update_figure or list_gallery'),
     timeout_seconds: z.number().min(1).max(600).default(180).describe('Longest wait; videos often need 60 to 300 s'),
   },
-  annotations: { readOnlyHint: true },
+  annotations: { readOnlyHint: true, openWorldHint: false },
 }, async ({ id, timeout_seconds }) => {
   try {
     return await report(await waitFor(id, timeout_seconds));
@@ -445,11 +453,12 @@ server.registerTool('wait_for_job', {
 
 server.registerTool('get_item', {
   title: 'Get one gallery item',
-  description: 'Returns one gallery item right away, without waiting: status, workflow, prompt, size, image/video links and, when done, '
+  description: 'An item is one gallery entry (image, video, upscale or sheet), addressed by its gallery id; a job is an item still queued or running. '
+    + 'Returns one gallery item right away, without waiting: status, workflow, prompt, size, image/video links and, when done, '
     + 'a 512 px preview (queued or running jobs have none yet). Use it to look up an id from list_gallery or to check a job\'s progress; '
     + 'to wait for the end use wait_for_job. Fails on an unknown id.',
   inputSchema: { id: z.string().describe('Gallery id') },
-  annotations: { readOnlyHint: true },
+  annotations: { readOnlyHint: true, openWorldHint: false },
 }, async ({ id }) => {
   try {
     return await report(await backend.generation(id));
@@ -460,11 +469,12 @@ server.registerTool('get_item', {
 
 server.registerTool('cancel_job', {
   title: 'Cancel a job',
-  description: 'Cancels a queued or running job (image, video or upscale); the item stays in the gallery with status "cancelled". '
+  description: 'An item is one gallery entry (image, video, upscale or sheet), addressed by its gallery id; a job is an item still queued or running. '
+    + 'Cancels a queued or running job (image, video or upscale); the item stays in the gallery with status "cancelled". '
     + 'Use it when a job was started with wrong settings or takes too long. Returns the item with its new status. Fails on an unknown id '
     + 'and on a job that already ended (done, error or cancelled); to remove a finished item use delete_item.',
   inputSchema: { id: z.string().describe('Gallery id of the queued or running job') },
-  annotations: { destructiveHint: false, idempotentHint: true },
+  annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: false },
 }, async ({ id }) => {
   try {
     await backend.cancel(id);
@@ -476,7 +486,8 @@ server.registerTool('cancel_job', {
 
 server.registerTool('delete_item', {
   title: 'Delete gallery items',
-  description: 'Permanently deletes finished, failed or cancelled gallery items together with their image and video files; this cannot be undone. '
+  description: 'An item is one gallery entry (image, video, upscale or sheet), addressed by its gallery id; a job is an item still queued or running. '
+    + 'Permanently deletes finished, failed or cancelled gallery items together with their image and video files; this cannot be undone. '
     + 'Only call it when the user asks to delete those items. Give one id or a list in ids (e.g. all rejected takes of a shot at once). '
     + 'Each item is deleted on its own: one that cannot be deleted does not stop the others. Returns the deleted ids and, per failed id, '
     + 'the reason: unknown id, a running job (cancel it first with cancel_job) or the reference sheet of a figure (delete the figure first with delete_figure). '
@@ -485,7 +496,7 @@ server.registerTool('delete_item', {
     id: z.string().optional().describe('Gallery id of one item to delete'),
     ids: z.array(z.string()).min(1).max(100).optional().describe('Several gallery ids to delete in one call (up to 100)'),
   },
-  annotations: { destructiveHint: true, idempotentHint: true },
+  annotations: { destructiveHint: true, idempotentHint: true, openWorldHint: false },
 }, async ({ id, ids }) => {
   const all = [...(id ? [id] : []), ...(ids ?? [])];
   if (!all.length) return fail(new Error('Give id or ids.'));
@@ -502,10 +513,12 @@ server.registerTool('enhance_prompt', {
     + 'nothing is added to the gallery; fails on an unknown target or when the language model is not installed.',
   inputSchema: {
     idea: z.string().describe('Short idea or rough prompt, any language'),
-    target: z.string().default('Generate image').describe('What the prompt is for, one of the names above'),
+    target: z.enum(['Generate image', 'Edit image', 'Text to video (LTX)', 'Image to video (LTX)', 'Wan camera move']).default('Generate image')
+      .describe('What the prompt is for'),
     large: z.boolean().default(false).describe('true = larger, slower model with better wording'),
     image: z.string().optional().describe('Gallery id or absolute path of the image the prompt refers to (edit, image to video)'),
   },
+  annotations: { readOnlyHint: true, openWorldHint: false },
 }, async ({ idea, target, large, image }) => {
   try {
     const { models, byName } = await catalogue();
@@ -537,7 +550,7 @@ server.registerTool('inspect_image', {
     w: z.number().min(0.02).max(1).default(1).describe('Width of the region as a fraction, e.g. 0.25 = a quarter'),
     h: z.number().min(0.02).max(1).default(1).describe('Height of the region as a fraction'),
   },
-  annotations: { readOnlyHint: true },
+  annotations: { readOnlyHint: true, openWorldHint: false },
 }, async ({ id, x, y, w, h }) => {
   try {
     return { content: [{ type: 'image', data: await backend.crop(id, { x, y, w, h }), mimeType: 'image/webp' }] };
@@ -553,6 +566,7 @@ server.registerTool('extract_last_frame', {
     + 'Use the id of a finished shot from generate_media, wait_for_job or list_gallery. Fails if the id is not a finished video. '
     + 'For a cut to a separate scene start from a new image instead.',
   inputSchema: { id: z.string().describe('Gallery id of a finished video') },
+  annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: false },
 }, async ({ id }) => {
   try {
     const r = await backend.lastFrame(id);
@@ -600,6 +614,7 @@ server.registerTool('concat_videos', {
       .optional().describe('Grading over all shots, 0 = unchanged: brightness, contrast, saturation, warmth (-1 cool … 1 warm) each -1 to 1, '
         + 'vignette and grain 0 to 1. Subtle values (0.1 to 0.4) look best; grain makes the file 2 to 3 times larger'),
   },
+  annotations: { destructiveHint: false, idempotentHint: false, openWorldHint: false },
 }, async ({ ids, fade, transition, fade_in, fade_out, format, music, music_volume, shot_volume, logo, logo_position, logo_scale, endcard, endcard_seconds, edits, look, grade }) => {
   try {
     const join = { duration: fade, type: transition };
@@ -617,16 +632,17 @@ server.registerTool('concat_videos', {
 
 server.registerTool('list_gallery', {
   title: 'List gallery items',
-  description: 'Lists results (newest first) with id, workflow, status and prompt, optionally filtered by a search text. '
+  description: 'An item is one gallery entry (image, video, upscale or sheet), addressed by its gallery id; a job is an item still queued or running. '
+    + 'Lists items (newest first) with id, workflow, status and prompt, optionally filtered by a search text. '
     + 'Use the ids as images in generate_media, e.g. to animate an image or edit it further. Returns one line per item, at most 50 per page; '
-    + 'when there are more, the last line names the cursor for the next page. search matches any part of the prompt, ignoring case. '
+    + 'when there are more, the last line names the cursor for the next page. search matches any part of the prompt or expanded prompt, ignoring case. '
     + 'For the details and preview of one item use get_item, for characters and products list_figures.',
   inputSchema: {
     limit: z.number().min(1).max(50).default(10).describe('How many items per page, newest first'),
     search: z.string().optional().describe('Only items whose prompt or expanded prompt contains this text'),
     cursor: z.number().int().optional().describe('Cursor from the last line of the previous page, for the next older items'),
   },
-  annotations: { readOnlyHint: true },
+  annotations: { readOnlyHint: true, openWorldHint: false },
 }, async ({ limit, search, cursor }) => {
   try {
     const page = await backend.gallery(limit, search, cursor);
