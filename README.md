@@ -60,7 +60,7 @@ You need Windows 10 or 11, an NVIDIA GPU with 12 GB or more (tested on 24 GB, si
 2. Double click `install.bat`. It opens a page in your browser (German or English): pick ComfyUI, the essentials and the models, accept their licenses, press Install. Nothing is installed system wide.
 3. Double click `start.bat`. The gallery starts with eight sample images; Remix shows how each was made.
 
-<img src="screenshots/installer.png" alt="Installer page in the browser: model table with download size, recommended RAM and license per model" width="640"><br>
+<img src="screenshots/installer.png" alt="Installer page in the browser: model table with download size, recommended RAM and license per model" width="440"><br>
 The installer page: size, recommended RAM and license per model, pick Recommended, All or single models.
 
 Run `install.bat` again to add models. **Updating:** `git pull` (or unpack the new ZIP over the old folder), then `install.bat` once. Your gallery and settings stay.
