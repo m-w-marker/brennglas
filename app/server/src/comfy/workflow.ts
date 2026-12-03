@@ -28,6 +28,8 @@ export interface LoraEntry {
   label?: string;
   trigger?: string;
   url?: string;
+  /** Download-Größe in Bytes, für den Installer. */
+  size?: number;
 }
 
 /** Eine wählbare LoRA: aus dem Katalog oder eine eigene Datei mit erkanntem Modell. */

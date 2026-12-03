@@ -654,8 +654,10 @@
         0
       ],
       "filename_prefix": "brennglas_ltx25layout_l2v",
-      "format": "auto",
-      "codec": "auto"
+      "format": "mp4",
+      "format.codec": "h264",
+      "format.codec.encoding": "re-encode",
+      "format.codec.encoding.crf": 14
     },
     "_meta": {
       "title": "OUT_VIDEO"

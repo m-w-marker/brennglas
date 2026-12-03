@@ -107,11 +107,25 @@ export function removeReport(r: RemoveResult): { text: string; isError: boolean 
   return { text: lines.join('\n'), isError: r.deleted.length === 0 };
 }
 
+
+/** Gesperrt per Einzelfreigabe (license.request) ohne Bestätigung: Grund, sonst null – vor jedem Hochladen geprüft. */
+export function licenceBlock(models: ModelInfo[], workflow: string): string | null {
+  const m = models.find((x) => x.license.request && !x.licenseAck && Object.values(x.modes).includes(workflow));
+  if (!m) return null;
+  return `${typeof m.name === 'string' ? m.name : m.name.en}: licence not confirmed yet, nothing was uploaded or started. Ask the user to choose the model once `
+    + `in Brennglas in the browser and confirm its licence (approval form: ${m.license.request}), then try again.`;
+}
+
 const MIME: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.bmp': 'image/bmp', '.tif': 'image/tiff', '.tiff': 'image/tiff' };
 
-/** Galerie-ID bleibt Galerie-ID, „upload:<id>“ (z. B. aus last_frame) ein Upload; ein lokaler Pfad wird hochgeladen. */
+/** Galerie-ID bleibt Galerie-ID, „<id>@<n>“ ist Frame n eines Galerie-Videos, „upload:<id>“ (z. B. aus last_frame) ein Upload; ein lokaler Pfad wird hochgeladen,
+ *  eine Videodatei (auch „<pfad>@<n>“) wie im Video-Feld, der Server zieht daraus Frame n (Standard 0). */
 export async function toSource(ref: string): Promise<ImageSource> {
   if (ref.startsWith('upload:')) return { kind: 'upload', id: ref.slice(7) };
+  const at = /^([0-9a-f-]{36})@(\d+)$/i.exec(ref);
+  if (at?.[1]) return { kind: 'output', id: at[1], frame: Number(at[2]) };
+  const vid = /^(.+\.(?:mp4|webm|mov|mkv))(?:@(\d+))?$/i.exec(ref);
+  if (vid?.[1] && existsSync(vid[1])) return { kind: 'video', source: await toVideo(vid[1]), ...(vid[2] ? { frame: Number(vid[2]) } : {}) };
   if (existsSync(ref)) {
     const type = MIME[extname(ref).toLowerCase()];
     if (!type) throw new Error(`${ref}: unsupported image type (png, jpg, webp, bmp, tif)`);
@@ -122,14 +136,14 @@ export async function toSource(ref: string): Promise<ImageSource> {
   throw new Error(`${ref}: neither an existing file nor a gallery id`);
 }
 
-const VIDEO_MIME: Record<string, string> = { '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime' };
+const VIDEO_MIME: Record<string, string> = { '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.mkv': 'video/x-matroska' };
 
 /** Wert eines Video-Felds: Galerie-ID oder Upload-ID bleibt, ein lokaler Pfad wird hochgeladen. */
 export async function toVideo(ref: string): Promise<string> {
   if (/^[0-9a-f-]{36}$/i.test(ref) || /^[0-9a-f]{64}$/.test(ref)) return ref;
   if (!existsSync(ref)) throw new Error(`${ref}: neither an existing video file nor a gallery id`);
   const type = VIDEO_MIME[extname(ref).toLowerCase()];
-  if (!type) throw new Error(`${ref}: unsupported video type (mp4, webm, mov)`);
+  if (!type) throw new Error(`${ref}: unsupported video type (mp4, webm, mov, mkv)`);
   const up = await call<UploadResult>('/api/upload', { method: 'POST', headers: { 'content-type': type }, body: readFileSync(ref) });
   return up.inputId;
 }

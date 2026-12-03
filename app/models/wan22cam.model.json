@@ -17,6 +17,7 @@
     }
   },
   "bench": {
+    "stage": "480p·5s",
     "speed": {
       "i2v": 9.5
     },
@@ -24,6 +25,7 @@
       "de": "480p, 5 s; 720p ~5,5 min",
       "en": "480p, 5 s; 720p ~5.5 min"
     },
-    "ramGB": 64
+    "ramGB": 64,
+    "ramMeasured": true
   }
 }

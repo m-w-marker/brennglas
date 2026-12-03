@@ -1,0 +1,619 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Brennglas – Installer</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Installer-Seite (→ docs/plan/plan_installer.md Phase 5). Kein Build: sie läuft vor pnpm install, darum reines JS. -->
+<style>
+:root {
+  --bg: #0c0d0f; --surface: #121418; --raise: #181b20; --line: #22262d; --line-strong: #2f343c;
+  --text: #ecedef; --muted: #7d848e; --faint: #4a5059; --accent: #c8f04a; --err: #ff5c5c; --warn: #f0b84a;
+  --mono: 'Cascadia Mono', 'JetBrains Mono', Consolas, monospace;
+  color-scheme: dark; font: 13px/1.5 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); }
+a { color: var(--text); text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
+a:hover { color: var(--accent); text-decoration-color: var(--accent); }
+.hidden { display: none !important; }
+
+.topbar { height: 44px; display: flex; align-items: center; justify-content: space-between; padding: 0 20px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--bg); z-index: 5; }
+.brand { font-weight: 600; letter-spacing: .22em; font-size: 12px; }
+.brand span { color: var(--faint); font-weight: 400; margin-left: 10px; letter-spacing: .08em; }
+.lang { display: flex; gap: 14px; }
+.lang button { border: 0; border-bottom: 2px solid transparent; padding: 2px 0; font-size: 12px; letter-spacing: .1em; color: var(--muted); background: none; }
+.lang button:hover { background: none; color: var(--text); }
+.lang button.on { color: var(--text); border-color: var(--accent); }
+
+main { max-width: 940px; margin: 0 auto; padding: 28px 24px 140px; }
+.intro { color: var(--muted); margin: 0 0 26px; max-width: 680px; }
+.intro b { color: var(--text); font-weight: 600; }
+.loading { color: var(--faint); }
+
+section { margin-bottom: 26px; }
+.sec-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 10px; }
+.sec-num { font-family: var(--mono); font-size: 11px; color: var(--faint); }
+.sec-title { font-size: 12px; letter-spacing: .14em; text-transform: uppercase; }
+.sec-note { margin-left: auto; font-size: 11px; color: var(--faint); text-align: right; }
+.box { background: var(--surface); border: 1px solid var(--line); padding: 16px 18px; }
+
+button { background: transparent; color: var(--text); border: 1px solid var(--line-strong); border-radius: 0; padding: 6px 12px; font: inherit; font-size: 12px; letter-spacing: .06em; cursor: pointer; transition: border-color .15s, background .15s, color .15s; }
+button:hover { border-color: var(--muted); background: var(--raise); }
+button:disabled { opacity: .4; cursor: not-allowed; }
+.primary { background: var(--text); color: #0c0d0f; border-color: var(--text); font-weight: 600; text-transform: uppercase; letter-spacing: .14em; padding: 11px 28px; }
+.primary:hover:not(:disabled) { background: var(--accent); border-color: var(--accent); color: #0c0d0f; }
+input[type=text], input[type=password] { background: var(--bg); color: var(--text); border: 1px solid var(--line-strong); padding: 7px 10px; font-family: var(--mono); font-size: 12.5px; border-radius: 0; outline: none; }
+input[type=text]:focus, input[type=password]:focus { border-color: var(--muted); }
+input[type=checkbox], input[type=radio] { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; flex: none; cursor: pointer; }
+input:disabled { cursor: default; }
+.mono { font-family: var(--mono); }
+.muted { color: var(--muted); }
+.faint { color: var(--faint); }
+.ok { color: var(--accent); }
+.bad { color: var(--err); }
+.warn { color: var(--warn); font-size: 12px; margin-top: 4px; }
+.note { font-size: 11px; color: var(--faint); margin-top: 8px; }
+
+.choice { display: flex; gap: 12px; align-items: flex-start; padding: 8px 0; cursor: pointer; }
+.choice + .choice { border-top: 1px solid var(--line); }
+.pathrow { display: flex; margin-top: 8px; }
+.pathrow input { flex: 1; border-right: 0; }
+.found { display: flex; align-items: center; gap: 12px; }
+.found .mono { color: var(--muted); }
+.found button { margin-left: auto; }
+
+.extra { display: flex; gap: 12px; align-items: flex-start; padding: 9px 0; cursor: pointer; }
+.extra + .extra { border-top: 1px solid var(--line); }
+.extra .what { flex: 1; }
+.extra .why { color: var(--muted); font-size: 12px; }
+.extra .size { font-family: var(--mono); font-size: 12px; color: var(--muted); white-space: nowrap; }
+
+.tools { display: flex; gap: 6px; margin-bottom: 10px; }
+table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--line); }
+th { text-align: left; font-weight: 400; font-size: 10.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--faint); padding: 8px 10px; border-bottom: 1px solid var(--line); }
+td { padding: 7px 10px; border-top: 1px solid var(--line); vertical-align: middle; }
+tr.group td { background: var(--bg); font-size: 10.5px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); padding: 10px 10px 5px; }
+tr.m { cursor: pointer; }
+tr.m:hover td { background: var(--raise); }
+tr.m.sel td { background: #161a12; }
+tr.m.inst { cursor: default; }
+tr.m.inst td { color: var(--muted); }
+td.c { width: 34px; }
+td.size, th.size { text-align: right; font-family: var(--mono); font-size: 12px; white-space: nowrap; }
+.name { font-weight: 500; }
+.hint { color: var(--faint); margin-left: 8px; font-size: 12px; }
+.rec { font-size: 9.5px; letter-spacing: .12em; color: var(--accent); border: 1px solid #3c4a18; padding: 0 5px; margin-left: 8px; vertical-align: 1px; }
+.lic { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.com { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 7px; vertical-align: 1px; }
+.com.yes { background: var(--accent); } .com.limited { background: var(--warn); } .com.no { background: var(--err); }
+.st { font-family: var(--mono); font-size: 11px; white-space: nowrap; }
+.st.installed { color: var(--accent); } .st.missing { color: var(--faint); } .st.partial { color: var(--warn); }
+.login { font-size: 10px; color: var(--warn); margin-left: 6px; }
+.shared { font-size: 10.5px; color: var(--faint); margin-left: 6px; }
+td.ram, th.ram { text-align: right; font-family: var(--mono); font-size: 12px; white-space: nowrap; }
+td.ram.short { color: var(--warn); }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 11px; color: var(--faint); margin-top: 8px; }
+
+.special { border: 1px solid #5a4620; border-left: 3px solid var(--warn); background: #15130e; padding: 16px 18px; }
+.special h3 { margin: 0 0 6px; font-size: 14px; font-weight: 600; display: flex; align-items: baseline; gap: 12px; }
+.special h3 .mono { font-size: 12px; color: var(--muted); font-weight: 400; margin-left: auto; }
+.special p { margin: 6px 0; color: #cfc6b2; max-width: 720px; }
+.special .note { color: #7d7564; }
+.special .links { display: flex; gap: 18px; margin: 10px 0 12px; }
+.special .links a { font-size: 12px; letter-spacing: .04em; }
+.check { display: flex; gap: 12px; align-items: flex-start; padding: 8px 0; cursor: pointer; }
+.check + .check { border-top: 1px solid #2c2618; }
+.check.sub { padding-left: 27px; }
+
+.empty { color: var(--faint); padding: 14px 18px; border: 1px dashed var(--line-strong); }
+.licard { display: flex; gap: 12px; align-items: flex-start; padding: 12px 18px; background: var(--surface); border: 1px solid var(--line); cursor: pointer; }
+.licard + .licard { border-top: 0; }
+.licard.done { background: #13160f; }
+.licard .t { font-weight: 500; }
+.licard .names { font-weight: 400; font-size: 12px; }
+.licard .for { font-size: 12px; color: var(--muted); margin: 2px 0 4px; }
+.licard .sum { font-size: 12px; color: var(--muted); max-width: 720px; }
+.licard > a { font-size: 12px; white-space: nowrap; margin-left: auto; }
+
+.hf ol { margin: 4px 0 12px; padding-left: 18px; color: var(--muted); }
+.hf ol li { margin: 3px 0; }
+.hf .row { display: flex; gap: 10px; align-items: center; }
+.hf .row input { flex: 1; }
+
+.bar { position: fixed; left: 0; right: 0; bottom: 0; background: rgba(12,13,15,.96); border-top: 1px solid var(--line-strong); backdrop-filter: blur(6px); }
+.bar-in { max-width: 940px; margin: 0 auto; padding: 12px 24px; display: flex; align-items: center; gap: 20px; }
+.sum1 { font-family: var(--mono); font-size: 12.5px; }
+.sum2 { font-size: 11.5px; color: var(--faint); margin-top: 2px; }
+.todo { margin-left: auto; font-size: 12px; color: var(--warn); text-align: right; }
+.todo.ready { color: var(--accent); }
+
+.prog .step { display: grid; grid-template-columns: 18px 1fr 140px; gap: 12px; align-items: center; padding: 9px 0; border-top: 1px solid var(--line); }
+.prog .step:first-child { border-top: 0; }
+.prog .icon { font-family: var(--mono); color: var(--faint); }
+.prog .step.run .icon { color: var(--warn); }
+.prog .step.done .icon { color: var(--accent); }
+.prog .step.error .icon, .prog .step.error .pct { color: var(--err); }
+.prog .label { font-size: 12.5px; }
+.prog .label .mono { color: var(--muted); font-size: 11.5px; margin-left: 8px; }
+.prog .err { color: var(--err); font-size: 12px; }
+.prog .pct { text-align: right; font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+.track { height: 3px; background: var(--line); margin-top: 6px; }
+.fill { height: 100%; width: 0; background: var(--accent); transition: width .2s linear; }
+.overall { margin-bottom: 18px; }
+.overall .head { display: flex; justify-content: space-between; font-family: var(--mono); font-size: 12px; color: var(--muted); }
+.overall .track { height: 5px; }
+pre { background: var(--bg); border: 1px solid var(--line); padding: 12px 14px; font-family: var(--mono); font-size: 12px; color: var(--muted); overflow-x: auto; margin: 10px 0; }
+.done-head { font-size: 18px; font-weight: 600; margin: 0 0 4px; }
+.done-head .ok, .done-head .bad { margin-right: 8px; }
+</style>
+</head>
+<body>
+<div class="topbar">
+  <div class="brand">BRENNGLAS<span id="ver"></span></div>
+  <div class="lang"><button data-lang="de">DE</button><button data-lang="en">EN</button></div>
+</div>
+
+<main id="setup">
+  <p class="intro" data-h="intro"></p>
+  <p class="loading" id="loading" data-t="loading"></p>
+  <div id="sections" class="hidden">
+    <section>
+      <div class="sec-head"><span class="sec-num">01</span><span class="sec-title">ComfyUI</span><span class="sec-note" data-t="s1n"></span></div>
+      <div class="box" id="comfy"></div>
+    </section>
+    <section>
+      <div class="sec-head"><span class="sec-num">02</span><span class="sec-title" data-t="s2"></span><span class="sec-note" data-t="s2n"></span></div>
+      <div class="box" id="extras"></div>
+    </section>
+    <section>
+      <div class="sec-head"><span class="sec-num">03</span><span class="sec-title" data-t="s3"></span><span class="sec-note" data-t="s3n"></span></div>
+      <div class="tools">
+        <button data-pick="rec" data-t="pRec"></button>
+        <button data-pick="all" data-t="pAll"></button>
+        <button data-pick="none" data-t="pNone"></button>
+      </div>
+      <table>
+        <thead><tr><th></th><th data-t="thModel"></th><th class="size" data-t="thSize"></th><th class="ram" data-t="thRam"></th><th data-t="thLic"></th><th data-t="thSt"></th></tr></thead>
+        <tbody id="models"></tbody>
+      </table>
+      <div class="legend"><span><i class="com yes"></i><span data-t="lgYes"></span></span><span><i class="com limited"></i><span data-t="lgLim"></span></span><span><i class="com no"></i><span data-t="lgNo"></span></span><span><span class="login" style="margin:0" data-t="login"></span> <span data-t="lgLogin"></span></span><span data-t="lgRam"></span></div>
+      <div id="ramwarn"></div>
+    </section>
+    <section id="sec-special">
+      <div class="sec-head"><span class="sec-num">04</span><span class="sec-title" data-t="s4"></span><span class="sec-note" data-t="s4n"></span></div>
+      <div id="special"></div>
+    </section>
+    <section>
+      <div class="sec-head"><span class="sec-num">05</span><span class="sec-title" data-t="s5"></span><span class="sec-note" data-t="s5n"></span></div>
+      <div id="licenses"></div>
+    </section>
+    <section id="sec-hf">
+      <div class="sec-head"><span class="sec-num">06</span><span class="sec-title" data-t="s6"></span><span class="sec-note" data-t="s6n"></span></div>
+      <div class="box hf" id="hf"></div>
+    </section>
+  </div>
+</main>
+
+<main id="progress" class="hidden"></main>
+
+<div class="bar hidden" id="bar">
+  <div class="bar-in">
+    <div>
+      <div class="sum1" id="sum1"></div>
+      <div class="sum2" id="sum2"></div>
+    </div>
+    <div class="todo" id="todo"></div>
+    <button class="primary" id="install" data-t="install"></button>
+  </div>
+</div>
+
+<script>
+// Bedientexte. Lizenzinhalte stehen hier nicht: die kommen nur aus den Modelldateien (license.summary) oder als Link.
+const T = {
+  de: {
+    title: 'Brennglas – Installer', sub: 'Installer {v}', loading: 'Prüfe, was schon da ist …',
+    intro: 'Wähle aus, was du brauchst, bestätige die Lizenzen und drücke <b>Installieren</b>. Du kannst <span class="mono">install.bat</span> jederzeit erneut starten: Was schon auf dem Rechner ist, bleibt abgehakt, geladen wird nur, was fehlt.',
+    s1n: 'Brennglas rechnet mit ComfyUI, der portablen Fassung für NVIDIA-Karten',
+    cNone: 'Kein portables ComfyUI neben Brennglas gefunden.', cDl: 'ComfyUI {v} herunterladen', cTo: 'nach {p}', cOwn: 'Eigenes portables ComfyUI verwenden', cCheck: 'Prüfen', cChange: 'Ändern',
+    cBad: 'Dort liegt kein portables ComfyUI (es braucht python_embeded und ComfyUI\\main.py).', cAssetNa: 'Die Download-Angaben von GitHub sind gerade nicht erreichbar. Starte install.bat später erneut oder gib ein eigenes ComfyUI an.',
+    cOld: 'ComfyUI {v} ist älter als {min}, die Version, mit der Brennglas getestet ist.', cUpdate: 'Jetzt aktualisieren (ComfyUI vorher schließen)',
+    s2: 'Grundausstattung', s2n: 'vorgewählt, nur was fehlt; abwählen nur, wenn du nie mit Video arbeitest',
+    nodes: 'Custom Nodes VideoHelperSuite und WAS Node Suite',
+    nodesWhy: 'Für alle Video-Hochskalierer (SPAN, RealPLKSR 2×, RelayVSR) und RIFE-Zwischenbilder, auch bei Render-Sequenzen. Werden mit git geholt, ihre Python-Pakete kommen in ComfyUI.',
+    ffWhy: 'Für den Videoschnitt: Schneiden, Übergänge, Musik, Logo und Endkarte, letzter Frame eines Shots. Dazu Videodateien als Quelle und MP4-Ausgabe beim Hochskalieren. Portabel in app\\runtime, GPL.',
+    small: 'klein', have: 'schon installiert', warnNodes: 'Ohne die Custom Nodes laufen {list} nicht.',
+    gitMissing: 'git fehlt auf diesem Rechner, ohne git lassen sich die Custom Nodes nicht holen: {link}',
+    s3: 'Modelle', s3n: 'Dateien, die mehrere Modelle teilen, werden nur einmal geladen', pRec: 'Empfohlene', pAll: 'Alle', pNone: 'Keine',
+    thModel: 'Modell', thSize: 'Download', thRam: 'RAM', thLic: 'Lizenz', thSt: 'Stand',
+    g1: 'Bild', g2: 'Video', g3: 'Hochskalieren und Zwischenbilder', g4: 'Werkzeuge',
+    rec: 'EMPFOHLEN', shared: 'geteilt', login: '+ Anmeldung', st_installed: 'vorhanden', st_missing: 'fehlt', st_partial: 'halb',
+    lgYes: 'kommerziell frei', lgLim: 'kommerziell eingeschränkt', lgNo: 'nicht kommerziell', lgLogin: 'bei Hugging Face gesperrt, Anmeldung nötig',
+    lgRam: 'RAM: empfohlener Arbeitsspeicher, auch für Karten mit 12–16 GB; ~ = geschätzt, ohne eigene RAM-Messung',
+    ramEst: 'geschätzt', ramTip: 'Gemessen auf einer RTX 3090 mit 96 GB RAM: ComfyUI hält nach einem Modell 15–23 GB im Arbeitsspeicher, H3 Video bis 58 GB. Karten mit 16 und 12 GB liefen ohne Zeitverlust, der Engpass ist der RAM. Mit wenig RAM ist die Empfehlung nicht getestet.',
+    ramShort: 'Dein Rechner hat {gb} GB RAM, weniger als empfohlen für {list}. Das kann langsam werden oder abbrechen; Windows muss dafür die Auslagerungsdatei vergrößern dürfen (Standard).',
+    k_t2i: 'Text to Image', k_edit: 'Bearbeiten', k_t2v: 'Text to Video', k_i2v: 'Image to Video', k_flf2v: 'First + Last Frame', k_l2v: 'Layout to Video', k_v2v: 'Video to Video',
+    k_upscale: 'Hochskalieren', k_video: 'Video hochskalieren', k_interp: 'Zwischenbilder', k_prompt: 'schreibt Prompts', k_cutout: 'Freistellen',
+    s4: 'Modell mit eigener Freigabe', s4n: 'nicht in „Empfohlene“ oder „Alle“',
+    spHow: 'Wohnst du in einem ausgeschlossenen Land, beantrage zuerst die Freigabe über das Formular des Herstellers. Die Antwort kommt meist innerhalb weniger Minuten per Mail.',
+    spLic: 'Lizenztext und Nutzungsrichtlinie ↗', spReq: 'Freigabe beim Hersteller beantragen ↗', spInstall: '{name} installieren',
+    spOk: 'Ich habe den Lizenztext und die Nutzungsrichtlinie gelesen. Falls mein Land ausgeschlossen ist, habe ich eine Freigabe des Herstellers.',
+    note: 'Kurzfassung ohne Gewähr. Maßgeblich ist der Lizenztext des Herstellers.',
+    s5: 'Lizenzen', s5n: 'eine Bestätigung je Lizenz, nicht je Modell', empty: 'Wähle oben Modelle aus, ihre Lizenzen erscheinen hier.',
+    accOpen: 'Ich akzeptiere die offenen Lizenzen', accOne: 'Ich akzeptiere die {name}', for: 'für {list}', licText: 'Lizenztext ↗',
+    s6: 'Hugging-Face-Anmeldung', s6n: 'einmalig für gesperrte Modelle',
+    hf1: '{list} kommt aus einem gesperrten Repo bei Hugging Face.', hfN: '{list} kommen aus gesperrten Repos bei Hugging Face.',
+    hfS1: 'Bei huggingface.co anmelden und auf der Modellseite die Bedingungen akzeptieren: {links}', hfS2: 'Einen Token mit Lesezugriff anlegen: {link}',
+    hfS3: 'Hier einfügen. Er wird in <span class="mono">app\\.env</span> gespeichert und nur an huggingface.co geschickt.', hfSkip: 'oder leer lassen und diese Dateien überspringen',
+    hfSaved: 'Ein Token ist schon gespeichert. Leer lassen, um ihn weiter zu nutzen.',
+    onlyPkg: 'Nur Brennglas-Pakete', n1: '1 Modell', nN: '{n} Modelle', ess: 'Grundausstattung', gated: '+ Anmeldung nötig', free: '{gb} frei auf Laufwerk {d}', noSpace: 'Zu wenig Platz',
+    todo1: '1 Lizenz zu bestätigen', todoN: '{n} Lizenzen zu bestätigen', ready: 'bereit', install: 'Installieren', noComfy: 'ComfyUI fehlt',
+    pr: 'Installation läuft', prEnd: 'Schritte', prn: 'Diese Seite zu schließen hält nichts an, das Konsolenfenster zu schließen schon', prSteps: '{i} von {n} Schritten', prDone: 'fertig', prSkip: 'übersprungen', prErr: 'Fehler',
+    stDl: 'ComfyUI {v} herunterladen', stUnpack: 'ComfyUI entpacken', stUpdate: 'ComfyUI aktualisieren', stNodes: 'Custom Nodes VideoHelperSuite, WAS Node Suite', stFfmpeg: 'ffmpeg', stPkg: 'Brennglas-Pakete', stFile: '{file}',
+    errGated: 'Gesperrt: Token fehlt oder die Bedingungen auf der Modellseite sind nicht akzeptiert.',
+    done: 'Fertig', doneErr: 'Fertig, mit {n} Problem(en)', doneTxt: 'Starte Brennglas mit <span class="mono">start.bat</span>. Um später Modelle dazuzuholen, starte <span class="mono">install.bat</span> erneut.',
+    retry: 'Starte install.bat erneut, um es noch einmal zu versuchen; Downloads setzen dort fort, wo sie aufgehört haben.',
+    claude: 'Brennglas aus der Claude-Desktop-App nutzen: dort unter Settings → Developer → Edit Config diesen Block einfügen (stehen schon andere Server drin, nur den Eintrag „brennglas“), dann Claude Desktop ganz beenden und neu starten.',
+    copy: 'Kopieren', copied: 'Kopiert', back: 'Zurück zur Auswahl', fatal: 'Abgebrochen: {e}', lost: 'Keine Verbindung zum Installer. Läuft das Konsolenfenster noch?',
+  },
+  en: {
+    title: 'Brennglas installer', sub: 'installer {v}', loading: 'Checking what is already there …',
+    intro: 'Pick what you need, accept the licenses, then press <b>Install</b>. Run <span class="mono">install.bat</span> again any time: everything already on this computer stays ticked and only what is missing is downloaded.',
+    s1n: 'Brennglas renders with ComfyUI, the portable build for NVIDIA cards',
+    cNone: 'No portable ComfyUI found next to Brennglas.', cDl: 'Download ComfyUI {v}', cTo: 'to {p}', cOwn: 'Use my own portable ComfyUI', cCheck: 'Check', cChange: 'Change',
+    cBad: 'No portable ComfyUI there (it needs python_embeded and ComfyUI\\main.py).', cAssetNa: 'GitHub does not answer right now. Run install.bat again later or point to your own ComfyUI.',
+    cOld: 'ComfyUI {v} is older than {min}, the version Brennglas is tested with.', cUpdate: 'Update it now (close ComfyUI first)',
+    s2: 'Essentials', s2n: 'pre-selected, only what is missing; untick only if you never work with video',
+    nodes: 'Custom nodes VideoHelperSuite and WAS Node Suite',
+    nodesWhy: 'For all video upscalers (SPAN, RealPLKSR 2×, RelayVSR) and RIFE in-between frames, also for render sequences. Cloned with git, their Python packages go into ComfyUI.',
+    ffWhy: 'For the video editor: cutting, transitions, music, logo and end card, last frame of a shot. Also video files as source and MP4 output when upscaling. Portable in app\\runtime, GPL.',
+    small: 'small', have: 'already installed', warnNodes: 'Without the custom nodes {list} will not run.',
+    gitMissing: 'git is missing on this computer, the custom nodes need it: {link}',
+    s3: 'Models', s3n: 'files shared by several models are downloaded once', pRec: 'Recommended', pAll: 'All', pNone: 'None',
+    thModel: 'Model', thSize: 'Download', thRam: 'RAM', thLic: 'License', thSt: 'Status',
+    g1: 'Image', g2: 'Video', g3: 'Upscale and in-between frames', g4: 'Tools',
+    rec: 'REC', shared: 'shared', login: '+ login', st_installed: 'installed', st_missing: 'missing', st_partial: 'partial',
+    lgYes: 'commercial use allowed', lgLim: 'commercial use restricted', lgNo: 'non-commercial', lgLogin: 'gated on Hugging Face, login needed',
+    lgRam: 'RAM: recommended system memory, also for 12–16 GB cards; ~ = estimated, no RAM measurement of our own',
+    ramEst: 'estimated', ramTip: 'Measured on an RTX 3090 with 96 GB RAM: ComfyUI keeps 15–23 GB in system memory after a model, H3 Video up to 58 GB. 16 and 12 GB cards ran without losing time, the limit is RAM. The recommendation is not tested on low-RAM machines.',
+    ramShort: 'This computer has {gb} GB RAM, less than recommended for {list}. It may get slow or stop; Windows must be allowed to grow the page file (the default).',
+    k_t2i: 'text to image', k_edit: 'edit', k_t2v: 'text to video', k_i2v: 'image to video', k_flf2v: 'first + last frame', k_l2v: 'layout to video', k_v2v: 'video to video',
+    k_upscale: 'image upscale', k_video: 'video upscale', k_interp: 'in-between frames', k_prompt: 'writes prompts', k_cutout: 'background removal',
+    s4: 'Model with a separate permission', s4n: 'not part of “Recommended” or “All”',
+    spHow: 'If you live in an excluded country, first request a permission with the vendor’s form. The answer usually arrives within minutes by e-mail.',
+    spLic: 'License text and use policy ↗', spReq: 'Request a permission from the vendor ↗', spInstall: 'Install {name}',
+    spOk: 'I have read the license text and the use policy. If my country is excluded, I hold a permission from the vendor.',
+    note: 'Summary without warranty. The vendor’s license text is authoritative.',
+    s5: 'Licenses', s5n: 'one confirmation per license, not per model', empty: 'Pick models above, their licenses appear here.',
+    accOpen: 'I accept the open licenses', accOne: 'I accept the {name}', for: 'for {list}', licText: 'License text ↗',
+    s6: 'Hugging Face login', s6n: 'needed once for gated models',
+    hf1: '{list} comes from a gated Hugging Face repo.', hfN: '{list} come from gated Hugging Face repos.',
+    hfS1: 'Log in at huggingface.co and accept the terms on the model page: {links}', hfS2: 'Create a token with read access: {link}',
+    hfS3: 'Paste it here. It is saved in <span class="mono">app\\.env</span> and only sent to huggingface.co.', hfSkip: 'or leave empty and skip these files',
+    hfSaved: 'A token is already saved. Leave this empty to keep using it.',
+    onlyPkg: 'Only Brennglas packages', n1: '1 model', nN: '{n} models', ess: 'essentials', gated: '+ login needed', free: '{gb} free on drive {d}', noSpace: 'Not enough space',
+    todo1: '1 license to accept', todoN: '{n} licenses to accept', ready: 'ready', install: 'Install', noComfy: 'ComfyUI missing',
+    pr: 'Installing', prEnd: 'Steps', prn: 'closing this page does not stop it, closing the console window does', prSteps: '{i} of {n} steps', prDone: 'done', prSkip: 'skipped', prErr: 'error',
+    stDl: 'Download ComfyUI {v}', stUnpack: 'Unpack ComfyUI', stUpdate: 'Update ComfyUI', stNodes: 'Custom nodes VideoHelperSuite, WAS Node Suite', stFfmpeg: 'ffmpeg', stPkg: 'Brennglas packages', stFile: '{file}',
+    errGated: 'Gated: token missing or the terms on the model page are not accepted.',
+    done: 'Done', doneErr: 'Done, with {n} problem(s)', doneTxt: 'Start Brennglas with <span class="mono">start.bat</span>. To add models later, run <span class="mono">install.bat</span> again.',
+    retry: 'Run install.bat again to retry; downloads continue where they stopped.',
+    claude: 'Use Brennglas from the Claude Desktop app: Settings → Developer → Edit Config, paste this block (only the “brennglas” entry if other servers are listed), then quit Claude Desktop completely and start it again.',
+    copy: 'Copy', copied: 'Copied', back: 'Back to the selection', fatal: 'Stopped: {e}', lost: 'No connection to the installer. Is the console window still open?',
+  },
+};
+const KEY = new URLSearchParams(location.search).get('k') ?? '';
+let L = localStorage.getItem('brennglas.installer.lang') === 'en' ? 'en' : 'de';
+const t = (k, v = {}) => (T[L][k] ?? k).replace(/\{(\w+)\}/g, (_, x) => v[x] ?? '');
+const tx = (o) => (o == null ? '' : typeof o === 'string' ? o : o[L] ?? o.en);
+const $ = (id) => document.getElementById(id);
+const gb = (n) => (!n ? '0 MB' : n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : `${Math.max(1, Math.round(n / 1024 ** 2))} MB`);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const link = (url, text) => `<a href="${esc(url)}" target="_blank" rel="noopener">${text}</a>`;
+const GROUPS = [['g1', ['t2i', 'edit']], ['g2', ['t2v', 'i2v', 'flf2v', 'l2v', 'v2v']], ['g3', ['upscale', 'video', 'interp']], ['g4', ['prompt', 'cutout']]];
+
+async function api(path, body) {
+  const res = await fetch(path, body === undefined ? { headers: { 'x-key': KEY } }
+    : { method: 'POST', headers: { 'x-key': KEY, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const out = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(out.error ?? `HTTP ${res.status}`);
+  return out;
+}
+
+let ST = null; // Stand vom Server
+let P = null; // Größen und Lizenzen zur Auswahl
+const S = { comfyMode: 'keep', comfyErr: '', editPath: false, update: false, nodes: true, ffmpeg: true, sel: new Set(), special: new Set(), specialOk: new Set(), accepted: new Set(), token: '' };
+const model = (id) => ST.models.find((m) => m.id === id);
+const nm = (m) => esc(tx(m.name));
+const regular = () => ST.models.filter((m) => !m.license.request);
+const specials = () => ST.models.filter((m) => m.license.request && m.status !== 'installed');
+
+function applyStatic() {
+  document.documentElement.lang = L;
+  document.title = t('title');
+  $('ver').textContent = ST ? t('sub', { v: ST.version }) : '';
+  document.querySelectorAll('[data-t]').forEach((el) => { el.textContent = t(el.dataset.t); });
+  document.querySelectorAll('[data-h]').forEach((el) => { el.innerHTML = t(el.dataset.h); });
+  document.querySelectorAll('[data-lang]').forEach((b) => b.classList.toggle('on', b.dataset.lang === L));
+}
+
+function renderComfy() {
+  const c = ST.comfy;
+  const pathRow = `<div class="pathrow"><input type="text" id="cpath" placeholder="${esc(c.fallback ?? c.dir ?? '')}"><button id="ccheck">${t('cCheck')}</button></div>${S.comfyErr ? `<div class="warn">${esc(S.comfyErr)}</div>` : ''}`;
+  if (c.dir && !S.editPath) {
+    $('comfy').innerHTML = `<div class="found"><span class="ok">✓</span><span>ComfyUI ${esc(c.version ?? '?')}</span><span class="mono">${esc(c.dir)}</span><button id="cchange">${t('cChange')}</button></div>
+      ${c.old ? `<div class="warn" style="margin-top:8px">${t('cOld', { v: esc(c.version ?? '?'), min: esc(c.min) })}</div>
+      <label class="check"><input type="checkbox" id="cupd" ${S.update ? 'checked' : ''}><div>${t('cUpdate')}</div></label>` : ''}`;
+    $('cchange').onclick = () => { S.editPath = true; renderComfy(); };
+    if ($('cupd')) $('cupd').onchange = (e) => { S.update = e.target.checked; update(); };
+    return;
+  }
+  if (c.dir) {
+    $('comfy').innerHTML = `<div>${t('cOwn')}</div>${pathRow}`;
+  } else {
+    const a = c.asset;
+    $('comfy').innerHTML = `<div class="muted" style="margin-bottom:6px">${t('cNone')}</div>
+      <label class="choice"><input type="radio" name="cm" value="download" ${S.comfyMode === 'download' ? 'checked' : ''} ${a ? '' : 'disabled'}>
+        <div>${a ? `<div>${t('cDl', { v: esc(a.version) })} <span class="mono muted">(${gb(a.size)})</span></div><div class="mono faint" style="font-size:12px">${t('cTo', { p: esc(c.fallback) })}</div>` : `<div class="warn" style="margin:0">${t('cAssetNa')}</div>`}</div></label>
+      <label class="choice"><input type="radio" name="cm" value="path" ${S.comfyMode === 'path' ? 'checked' : ''}>
+        <div style="flex:1"><div>${t('cOwn')}</div>${S.comfyMode === 'path' ? pathRow : ''}</div></label>`;
+    $('comfy').querySelectorAll('input[name=cm]').forEach((r) => { r.onchange = () => { S.comfyMode = r.value; renderComfy(); update(); }; });
+  }
+  if ($('ccheck')) $('ccheck').onclick = async () => {
+    try {
+      ST = await api('/api/comfy', { path: $('cpath').value });
+      S.comfyMode = 'keep'; S.editPath = false; S.comfyErr = '';
+      await refresh();
+    } catch { S.comfyErr = t('cBad'); renderComfy(); }
+  };
+}
+
+function renderExtras() {
+  const nodesMissing = ST.nodesMissing.length > 0;
+  const ffMissing = !ST.ffmpeg.present;
+  const lost = ST.models.filter((m) => m.needsNodes && (S.sel.has(m.id) || m.status === 'installed'));
+  const warn = nodesMissing && !S.nodes && lost.length ? `<div class="warn">${t('warnNodes', { list: lost.map(nm).join(', ') })}</div>` : '';
+  const git = nodesMissing && S.nodes && !ST.git ? `<div class="warn">${t('gitMissing', { link: link('https://git-scm.com/', 'git-scm.com ↗') })}</div>` : '';
+  const row = (k, title, why, size, missing, extra = '') => missing
+    ? `<label class="extra"><input type="checkbox" data-x="${k}" ${S[k] ? 'checked' : ''}><div class="what"><div>${title}</div><div class="why">${why}</div>${extra}</div><span class="size">${size}</span></label>`
+    : `<div class="extra" style="cursor:default"><span class="ok" style="width:15px">✓</span><div class="what"><div>${title}</div><div class="why">${t('have')}</div></div></div>`;
+  $('extras').innerHTML = row('nodes', t('nodes'), t('nodesWhy'), t('small'), nodesMissing, warn + git)
+    + row('ffmpeg', 'ffmpeg', t('ffWhy'), ST.ffmpeg.size ? gb(ST.ffmpeg.size) : '', ffMissing);
+  $('extras').querySelectorAll('input[data-x]').forEach((c) => { c.onchange = () => { S[c.dataset.x] = c.checked; render(); }; });
+}
+
+function sizeCell(id) {
+  const s = P?.sizes[id];
+  if (!s) return '';
+  const own = s.extra || !s.unknown ? gb(s.extra) : '';
+  const login = s.gated ? `<span class="login"${own ? '' : ' style="margin:0"'}>${t('login')}</span>` : '';
+  return own + login + (s.hasShared ? `<span class="shared">· ${s.shared ? gb(s.shared) + ' ' : ''}${t('shared')}</span>` : '');
+}
+
+// Schätzung als „~“ vor der Zahl: rechtsbündig bleiben die Zahlen in einer Flucht
+const ramText = (r) => `${r.estimated ? `<span class="shared" style="margin:0" title="${esc(t('ramEst'))}">~</span>` : ''}${r.gb} GB`;
+const ramCell = (m) => `<td class="ram${m.ram?.short ? ' short' : ''}" title="${esc(t('ramTip'))}">${m.ram ? ramText(m.ram) : ''}</td>`;
+
+/** Gewählte Modelle, die mehr RAM empfehlen, als eingebaut ist (Einzelfreigaben mitgezählt). */
+function renderRamWarn() {
+  const short = ST.models.filter((m) => m.ram?.short && m.status !== 'installed' && (S.sel.has(m.id) || S.special.has(m.id)));
+  $('ramwarn').innerHTML = short.length ? `<div class="warn">${t('ramShort', { gb: Math.round(ST.ramTotal / 1024 ** 3), list: short.map(nm).join(', ') })}</div>` : '';
+}
+
+function renderModels() {
+  let html = '';
+  for (const [g, modes] of GROUPS) {
+    const ms = regular().filter((m) => modes.includes(m.modes[0]));
+    if (!ms.length) continue;
+    html += `<tr class="group"><td colspan="6">${t(g)}</td></tr>`;
+    for (const m of ms) {
+      const inst = m.status === 'installed';
+      const what = tx(m.hint) || m.modes.map((x) => t('k_' + x)).join(', ');
+      html += `<tr class="m ${inst ? 'inst' : ''} ${S.sel.has(m.id) && !inst ? 'sel' : ''}" data-id="${esc(m.id)}">
+        <td class="c"><input type="checkbox" ${inst || S.sel.has(m.id) ? 'checked' : ''} ${inst ? 'disabled' : ''}></td>
+        <td><span class="name">${nm(m)}</span>${m.recommended ? `<span class="rec">${t('rec')}</span>` : ''}<span class="hint">${esc(what)}</span></td>
+        <td class="size">${inst ? '' : sizeCell(m.id)}</td>
+        ${ramCell(m)}
+        <td class="lic"><i class="com ${esc(m.license.commercial)}"></i>${esc(m.license.name)}</td>
+        <td class="st ${esc(m.status)}">${t('st_' + m.status)}</td></tr>`;
+    }
+  }
+  $('models').innerHTML = html;
+  $('models').querySelectorAll('tr.m:not(.inst)').forEach((tr) => { tr.onclick = () => {
+    const id = tr.dataset.id;
+    if (S.sel.has(id)) S.sel.delete(id); else S.sel.add(id);
+    refresh();
+  }; });
+}
+
+function renderSpecial() {
+  const list = specials();
+  $('sec-special').classList.toggle('hidden', !list.length);
+  $('special').innerHTML = list.map((m) => `<div class="special" data-sp="${esc(m.id)}">
+    <h3>${nm(m)} <span class="mono">${sizeCell(m.id)}${m.ram ? ` · RAM ${ramText(m.ram)}` : ''}</span></h3>
+    <p>${esc(tx(m.license.summary))}</p>
+    <div class="note">${t('note')}</div>
+    <p style="margin-top:10px">${t('spHow')}</p>
+    <div class="links">${link(m.license.url, t('spLic'))}${link(m.license.request, t('spReq'))}</div>
+    <label class="check"><input type="checkbox" data-pick-sp="${esc(m.id)}" ${S.special.has(m.id) ? 'checked' : ''}><div>${t('spInstall', { name: nm(m) })}</div></label>
+    <label class="check sub ${S.special.has(m.id) ? '' : 'hidden'}"><input type="checkbox" data-ok-sp="${esc(m.id)}" ${S.specialOk.has(m.id) ? 'checked' : ''}><div>${t('spOk')}</div></label>
+  </div>`).join('');
+  $('special').querySelectorAll('input[data-pick-sp]').forEach((c) => { c.onchange = () => {
+    const id = c.dataset.pickSp;
+    if (c.checked) S.special.add(id); else { S.special.delete(id); S.specialOk.delete(id); }
+    refresh();
+  }; });
+  $('special').querySelectorAll('input[data-ok-sp]').forEach((c) => { c.onchange = () => {
+    if (c.checked) S.specialOk.add(c.dataset.okSp); else S.specialOk.delete(c.dataset.okSp);
+    update();
+  }; });
+}
+
+function renderLicenses() {
+  const groups = P?.groups ?? [];
+  if (!groups.length) return void ($('licenses').innerHTML = `<div class="empty">${t('empty')}</div>`);
+  $('licenses').innerHTML = groups.map((g) => {
+    const open = g.key === 'open';
+    const names = open ? ` <span class="names muted">(${g.licenses.map((l) => link(l.url, esc(l.name))).join(', ')})</span>` : '';
+    return `<label class="licard ${S.accepted.has(g.key) ? 'done' : ''}">
+      <input type="checkbox" data-lic="${esc(g.key)}" ${S.accepted.has(g.key) ? 'checked' : ''}>
+      <div style="flex:1"><div class="t"><i class="com ${esc(g.commercial)}"></i>${open ? t('accOpen') : t('accOne', { name: esc(g.key) })}${names}</div>
+      <div class="for">${t('for', { list: g.models.map((id) => nm(model(id))).join(', ') })}</div>
+      ${g.summary ? `<div class="sum">${esc(tx(g.summary))}</div>` : ''}</div>
+      ${open ? '' : link(g.licenses[0].url, t('licText'))}</label>`;
+  }).join('') + `<div class="note">${t('note')}</div>`;
+  $('licenses').querySelectorAll('input[data-lic]').forEach((c) => { c.onchange = () => {
+    if (c.checked) S.accepted.add(c.dataset.lic); else S.accepted.delete(c.dataset.lic);
+    c.closest('.licard').classList.toggle('done', c.checked);
+    update();
+  }; });
+}
+
+function renderHf() {
+  const g = (P?.gated ?? []).map(model);
+  $('sec-hf').classList.toggle('hidden', !g.length);
+  if (!g.length) return;
+  const list = g.map(nm).join(L === 'de' ? ' und ' : ' and ');
+  $('hf').innerHTML = `<div class="muted" style="margin-bottom:6px">${t(g.length > 1 ? 'hfN' : 'hf1', { list })}</div>
+    <ol><li>${t('hfS1', { links: g.filter((m) => m.gatedPage).map((m) => link(m.gatedPage, `${nm(m)} ↗`)).join(', ') })}</li>
+    <li>${t('hfS2', { link: link('https://huggingface.co/settings/tokens', 'huggingface.co/settings/tokens ↗') })}</li>
+    <li>${t('hfS3')}</li></ol>
+    <div class="row"><input type="password" id="tok" placeholder="hf_…" value="${esc(S.token)}"><span class="faint" style="font-size:12px">${t(ST.tokenSet ? 'hfSaved' : 'hfSkip')}</span></div>`;
+  $('tok').oninput = (e) => { S.token = e.target.value; };
+}
+
+function chosen() {
+  return [...S.sel, ...S.special].map(model).filter((m) => m && m.status !== 'installed');
+}
+
+function update() {
+  const models = chosen();
+  const dl = !ST.comfy.dir && S.comfyMode === 'download';
+  const nodes = ST.nodesMissing.length > 0 && S.nodes;
+  const ff = !ST.ffmpeg.present && S.ffmpeg;
+  const total = (P?.total ?? 0) + (dl ? ST.comfy.asset?.size ?? 0 : 0) + (ff ? ST.ffmpeg.size ?? 0 : 0);
+  const parts = [];
+  if (dl) parts.push('ComfyUI');
+  if (nodes || ff) parts.push(t('ess'));
+  if (models.length) parts.push(models.length > 1 ? t('nN', { n: models.length }) : t('n1'));
+  $('sum1').innerHTML = parts.length ? `${parts.join(' · ')} · ${gb(total)}${P?.gated.length ? ` <span class="login">${t('gated')}</span>` : ''}` : t('onlyPkg');
+  // ComfyUI: Archiv und entpackter Ordner liegen kurz nebeneinander, der Installer verlangt dafür das Vierfache
+  const full = total + (dl ? (ST.comfy.asset?.size ?? 0) * 3 : 0) > ST.free;
+  $('sum2').innerHTML = `<span class="${full ? 'bad' : ''}">${t('free', { gb: gb(ST.free), d: esc(ST.drive.replace(/[\\/]$/, '')) })}</span>`;
+  const open = (P?.groups ?? []).filter((g) => !S.accepted.has(g.key)).length + [...S.special].filter((id) => !S.specialOk.has(id)).length;
+  const noComfy = !ST.comfy.dir && (S.comfyMode !== 'download' || !ST.comfy.asset);
+  const todo = $('todo');
+  todo.className = 'todo' + (open || full || noComfy ? '' : ' ready');
+  todo.textContent = noComfy ? t('noComfy') : full ? t('noSpace') : open ? (open > 1 ? t('todoN', { n: open }) : t('todo1')) : t('ready');
+  $('install').disabled = Boolean(open || full || noComfy);
+}
+
+function render() { applyStatic(); renderComfy(); renderExtras(); renderModels(); renderRamWarn(); renderSpecial(); renderLicenses(); renderHf(); update(); }
+
+async function refresh() {
+  P = await api('/api/plan', { models: [...S.sel], special: [...S.special] });
+  render();
+}
+
+document.querySelectorAll('[data-lang]').forEach((b) => { b.onclick = () => {
+  L = b.dataset.lang;
+  localStorage.setItem('brennglas.installer.lang', L);
+  if (!ST) return applyStatic();
+  if ($('progress').classList.contains('hidden')) render(); else { applyStatic(); renderProgress(); }
+}; });
+document.querySelectorAll('[data-pick]').forEach((b) => { b.onclick = () => {
+  S.sel.clear();
+  // Listen vom Server (pickModels): Modelle mit Einzelfreigabe sind dort nie dabei
+  for (const id of b.dataset.pick === 'none' ? [] : ST.pick[b.dataset.pick]) if (model(id)?.status !== 'installed') S.sel.add(id);
+  refresh();
+}; });
+
+$('install').onclick = async () => {
+  $('install').disabled = true;
+  try {
+    await api('/api/install', {
+      comfy: { mode: !ST.comfy.dir && S.comfyMode === 'download' ? 'download' : 'keep' }, update: S.update,
+      nodes: S.nodes, ffmpeg: S.ffmpeg, models: [...S.sel], special: [...S.special],
+      accepted: [...S.accepted], specialOk: [...S.specialOk], token: S.token,
+    });
+    showProgress();
+  } catch (e) {
+    $('todo').className = 'todo'; $('todo').textContent = e.message; $('install').disabled = false;
+  }
+};
+
+// --- Fortschritt: der Server schickt plan, step, progress, done; eine später geöffnete Seite bekommt alles außer progress nachgereicht ---
+const R = { steps: [], state: {}, pct: {}, err: {}, done: null, fatal: '', lost: false };
+function showProgress() {
+  $('setup').classList.add('hidden'); $('bar').classList.add('hidden'); $('progress').classList.remove('hidden');
+  const es = new EventSource(`/events?k=${encodeURIComponent(KEY)}`);
+  es.onmessage = (m) => {
+    const ev = JSON.parse(m.data);
+    R.lost = false;
+    if (ev.type === 'plan') { R.steps = ev.steps; R.state = {}; R.pct = {}; R.err = {}; R.done = null; R.fatal = ''; }
+    else if (ev.type === 'step') { R.state[ev.id] = ev.state; if (ev.state === 'done') R.pct[ev.id] = 100; if (ev.error) R.err[ev.id] = ev.error; }
+    else if (ev.type === 'progress') { if (ev.total) R.pct[ev.id] = (ev.done / ev.total) * 100; return void paintStep(ev.id); }
+    else if (ev.type === 'done') { R.done = ev; es.close(); }
+    else if (ev.type === 'fatal') { R.fatal = ev.error; es.close(); }
+    renderProgress();
+  };
+  // EventSource verbindet selbst neu und bleibt dabei in CONNECTING: Hinweis beim ersten Fehler, die nächste Nachricht nimmt ihn weg
+  es.onerror = () => { if (!R.done && !R.fatal && !R.lost) { R.lost = true; renderProgress(); } };
+  renderProgress();
+}
+function stepLabel(s) { return t(s.key, { v: s.v ?? '', file: s.file ?? '' }); }
+function paintStep(id) {
+  const el = document.querySelector(`[data-step="${CSS.escape(id)}"]`);
+  if (!el) return;
+  const p = R.pct[id] ?? 0;
+  el.querySelector('.fill').style.width = `${p}%`;
+  if (R.state[id] === 'run') el.querySelector('.pct').textContent = `${Math.round(p)} %`;
+  paintOverall();
+}
+function paintOverall() {
+  const n = R.steps.length;
+  const fertig = R.steps.filter((s) => ['done', 'skip', 'error'].includes(R.state[s.id])).length;
+  const lauf = R.steps.find((s) => R.state[s.id] === 'run');
+  const all = n ? Math.round(((fertig + (lauf ? (R.pct[lauf.id] ?? 0) / 100 : 0)) / n) * 100) : 0;
+  if ($('ov')) { $('ov').style.width = `${all}%`; $('ov-p').textContent = `${all} %`; $('ov-t').textContent = t('prSteps', { i: fertig, n }); }
+}
+function renderProgress() {
+  const icon = { run: '↓', done: '✓', skip: '–', error: '✕' };
+  const pctText = (s) => ({ done: t('prDone'), skip: t('prSkip'), error: t('prErr') })[R.state[s.id]] ?? (R.state[s.id] === 'run' ? `${Math.round(R.pct[s.id] ?? 0)} %` : '');
+  const errText = (e) => (e === 'gated' ? t('errGated') : esc(e));
+  let head = R.lost && !R.done && !R.fatal ? `<section><div class="warn">${t('lost')}</div></section>` : '';
+  if (R.fatal) head = `<section><div class="box" style="border-color:#5a2020"><p class="done-head"><span class="bad">✕</span>${t('fatal', { e: esc(R.fatal) })}</p><button onclick="location.reload()">${t('back')}</button></div></section>`;
+  else if (R.done) {
+    const n = R.done.errors;
+    head = `<section><div class="box" style="border-color:${n ? '#5a4620' : '#3c4a18'}">
+      <p class="done-head">${n ? `<span class="bad">!</span>${t('doneErr', { n })}` : `<span class="ok">✓</span>${t('done')}`}</p>
+      <div class="muted">${n ? t('retry') : t('doneTxt')}</div>
+      <div style="margin-top:16px">${t('claude')}</div>
+      <pre id="cfg">${esc(R.done.claude)}</pre><button id="copy">${t('copy')}</button> <button onclick="location.reload()">${t('back')}</button></div></section>`;
+  }
+  $('progress').innerHTML = head + `<section><div class="sec-head"><span class="sec-num">··</span><span class="sec-title">${t(R.done || R.fatal ? 'prEnd' : 'pr')}</span><span class="sec-note">${t('prn')}</span></div>
+    <div class="overall"><div class="head"><span id="ov-t"></span><span id="ov-p"></span></div><div class="track"><div class="fill" id="ov"></div></div></div>
+    <div class="box prog">${R.steps.map((s) => `<div class="step ${R.state[s.id] ?? ''}" data-step="${esc(s.id)}"><span class="icon">${icon[R.state[s.id]] ?? '○'}</span>
+      <div><div class="label">${esc(stepLabel(s))}<span class="mono">${s.size ? gb(s.size) : ''}</span></div>${R.err[s.id] ? `<div class="err">${errText(R.err[s.id])}</div>` : ''}<div class="track"><div class="fill" style="width:${R.pct[s.id] ?? 0}%"></div></div></div>
+      <span class="pct">${pctText(s)}</span></div>`).join('')}</div></section>`;
+  if ($('copy')) $('copy').onclick = (e) => { navigator.clipboard?.writeText(R.done.claude); e.target.textContent = t('copied'); };
+  paintOverall();
+}
+
+(async () => {
+  applyStatic();
+  try {
+    ST = await api('/api/state');
+  } catch (e) {
+    $('loading').textContent = t('lost');
+    return;
+  }
+  if (ST.running) { applyStatic(); return showProgress(); }
+  S.comfyMode = ST.comfy.dir ? 'keep' : ST.comfy.asset ? 'download' : 'path';
+  $('loading').classList.add('hidden'); $('sections').classList.remove('hidden'); $('bar').classList.remove('hidden');
+  await refresh();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,198 @@
+{
+  "name": "h3video-flf2v",
+  "label": {
+    "de": "First + Last Frame",
+    "en": "First + Last Frame"
+  },
+  "submit": {
+    "de": "Video erzeugen",
+    "en": "Generate video"
+  },
+  "inputs": {
+    "image": {
+      "node": "IN_IMAGE",
+      "field": "image",
+      "type": "image",
+      "label": {
+        "de": "Startbild (1) und Endbild (2)",
+        "en": "First frame (1) and last frame (2)"
+      }
+    },
+    "prompt": {
+      "node": "IN_PROMPT",
+      "field": "value",
+      "type": "string",
+      "label": {
+        "de": "Was passiert",
+        "en": "What happens"
+      },
+      "placeholder": {
+        "de": "Stil, Handlung und Kamera der Reihe nach, z. B. „Live-action, cinematic, the woman turns and smiles …“ – englisch wirkt am besten",
+        "en": "Style, action and camera in order, e.g. \"Live-action, cinematic, the woman turns and smiles …\""
+      },
+      "templates": [
+        {
+          "label": {
+            "de": "Jahreszeit wechselt",
+            "en": "Season changes"
+          },
+          "hint": {
+            "de": "Zeitraffer von Bild 1 zu Bild 2 in einer anderen Jahreszeit. Bild 2 am besten per Bearbeiten aus Bild 1 machen (Vorlage „Jahreszeit ändern“).",
+            "en": "Time-lapse from picture 1 to picture 2 in another season. Best make picture 2 from picture 1 with Edit (template “Change the season”)."
+          },
+          "text": "Live-action, cinematic time-lapse, [the scene, e.g. the small café on the cobblestone street] begins in [season at the start, e.g. summer] as established by Picture 1. The camera holds a static shot while the season changes: [how it changes, e.g. the leaves turn yellow and fall, the light turns cold and grey, then snow starts to fall and slowly covers the cobblestones, the awning and the tables], until the scene settles into [season at the end, e.g. the snowy winter day] established by Picture 2 at the end of the shot.",
+          "sound": "[Sounds, e.g. A summer breeze with birdsong fades into rustling dry leaves, then into the muffled quiet of falling snow]."
+        },
+        {
+          "label": {
+            "de": "Tag wird Nacht",
+            "en": "Day turns to night"
+          },
+          "hint": {
+            "de": "Zeitraffer vom Tagbild zum Nachtbild derselben Szene. Bild 2 am besten per Bearbeiten aus Bild 1 machen (Vorlage „Tag zu Nacht“).",
+            "en": "Time-lapse from the day image to the night image of the same scene. Best make picture 2 from picture 1 with Edit (template “Day to night”)."
+          },
+          "text": "Live-action, cinematic time-lapse, [the scene, e.g. the small café on the cobblestone street] begins in daylight as established by Picture 1. The camera holds a static shot while the daylight fades evenly, the sky turns orange and then deep blue, and [lights, e.g. the café windows and the street lamps] switch on one after another, until the scene settles into the night established by Picture 2 at the end of the shot.",
+          "sound": "[Sounds, e.g. Daytime street ambience with distant voices slowly fades into a quiet evening with a few crickets]."
+        }
+      ]
+    },
+    "sound": {
+      "node": "IN_SOUND",
+      "field": "value",
+      "type": "string",
+      "optional": true,
+      "label": {
+        "de": "Ton",
+        "en": "Sound"
+      },
+      "placeholder": {
+        "de": "Geräusche im Bild, z. B. Schritte, Wind, leise Stimmen – leer = Stille",
+        "en": "Sounds in the scene, e.g. footsteps, wind, quiet voices – empty = silence"
+      }
+    },
+    "music": {
+      "node": "IN_MUSIC",
+      "field": "value",
+      "type": "string",
+      "optional": true,
+      "label": {
+        "de": "Musik",
+        "en": "Music"
+      },
+      "placeholder": {
+        "de": "Hintergrundmusik, z. B. ruhiges Klavier – leer = keine",
+        "en": "Background music, e.g. calm piano – empty = none"
+      },
+      "hint": {
+        "de": "Leer = keine Hintergrundmusik. Musik über mehrere Shots besser im Schnitt als durchgehende Spur hinzufügen.",
+        "en": "Empty = no background music. For music across several shots, add one continuous track in the editor instead."
+      },
+      "advanced": true
+    },
+    "duration": {
+      "node": "IN_DURATION",
+      "field": "value",
+      "type": "int",
+      "default": 5,
+      "min": 4,
+      "max": 8,
+      "label": {
+        "de": "Länge",
+        "en": "Length"
+      },
+      "presets": [
+        {
+          "label": "4 s",
+          "value": 4
+        },
+        {
+          "label": "5 s",
+          "value": 5
+        },
+        {
+          "label": "8 s",
+          "value": 8
+        }
+      ]
+    },
+    "fast": {
+      "node": "IN_FAST",
+      "field": "value",
+      "type": "bool",
+      "default": false,
+      "label": {
+        "de": "Schnell (4 statt 8 Schritte)",
+        "en": "Fast (4 instead of 8 steps)"
+      },
+      "hint": {
+        "de": "Etwa doppelt so schnell, dafür mehr Kontrast; höchstens 768 px an der kurzen Kante (Turbo 4 ist auf 768p trainiert).",
+        "en": "About twice as fast, with more contrast; at most 768 px on the short side (turbo 4 is trained at 768p)."
+      }
+    },
+    "loraStrength": {
+      "node": "IN_LORA_STRENGTH",
+      "field": "value",
+      "type": "float",
+      "default": 1,
+      "min": 0.5,
+      "max": 1,
+      "step": 0.05,
+      "advanced": true,
+      "label": {
+        "de": "Turbo-Stärke",
+        "en": "Turbo strength"
+      },
+      "hint": {
+        "de": "Unter 1 dämpft den Kontrast, kostet etwas Schärfe.",
+        "en": "Below 1 softens the contrast at some cost of sharpness."
+      }
+    },
+    "seed": {
+      "node": "IN_SEED",
+      "field": "noise_seed",
+      "type": "int",
+      "random": true,
+      "min": 0,
+      "max": 4294967295,
+      "label": "Seed",
+      "advanced": true
+    },
+    "size": {
+      "node": "IN_SIZE",
+      "field": "megapixels",
+      "type": "float",
+      "default": 1,
+      "min": 0.1,
+      "max": 1,
+      "hidden": true,
+      "fit": {
+        "from": "image",
+        "area": 1032192,
+        "short": {
+          "if": "fast",
+          "max": 768
+        }
+      }
+    }
+  },
+  "refs": {
+    "min": 1,
+    "max": 1,
+    "token": "",
+    "targets": [
+      {
+        "node": "IN_GEN",
+        "field": "last_frame"
+      }
+    ]
+  },
+  "outputs": {
+    "image": {
+      "node": "OUT_IMAGE"
+    },
+    "video": {
+      "node": "OUT_VIDEO"
+    }
+  }
+}

@@ -6,6 +6,29 @@ function audioType(file: File): string {
   return ({ mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4', aac: 'audio/aac', flac: 'audio/flac', ogg: 'audio/ogg' } as Record<string, string>)[ext] ?? file.type;
 }
 
+/** Auch hier entscheidet die Endung: .mkv kommt unter Windows oft ohne Typ. */
+function videoType(file: File): string {
+  const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+  return ({ mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', mkv: 'video/x-matroska' } as Record<string, string>)[ext] ?? file.type;
+}
+
+/** Rohdaten per XHR statt fetch, weil nur so der Fortschritt des Hochladens sichtbar ist. */
+function sendFile<T>(url: string, type: string, file: Blob, onProgress: (share: number) => void): Promise<T> {
+  return new Promise<T>((ok, fail) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url);
+    xhr.setRequestHeader('content-type', type);
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
+    xhr.onload = () => {
+      const body = (() => { try { return JSON.parse(xhr.responseText) as T & { error?: string }; } catch { return null; } })();
+      if (xhr.status >= 200 && xhr.status < 300 && body) ok(body);
+      else fail(new Error(body?.error ?? `HTTP ${xhr.status}`));
+    };
+    xhr.onerror = () => fail(new Error('Upload failed'));
+    xhr.send(file);
+  });
+}
+
 async function json<T>(res: Response): Promise<T> {
   const body = (await res.json().catch(() => ({}))) as T & { error?: string };
   if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`);
@@ -21,20 +44,14 @@ export const api = {
   chain: (id: string) => fetch(`/api/generations/${id}/chain`).then((r) => json<Generation[]>(r)),
   upload: (file: Blob) =>
     fetch('/api/upload', { method: 'POST', headers: { 'content-type': file.type }, body: file }).then((r) => json<UploadResult>(r)),
-  /** Quelle zum Hochskalieren, gestreamt (GB groß); XHR statt fetch, weil nur so der Fortschritt des Hochladens sichtbar ist. */
-  uploadVideoSource: (file: File, onProgress: (share: number) => void) => new Promise<{ path: string }>((ok, fail) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', `/api/video-source?name=${encodeURIComponent(file.name)}`);
-    xhr.setRequestHeader('content-type', 'application/octet-stream');
-    xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
-    xhr.onload = () => {
-      const body = (() => { try { return JSON.parse(xhr.responseText) as { path?: string; error?: string }; } catch { return {}; } })();
-      if (xhr.status >= 200 && xhr.status < 300 && body.path) ok({ path: body.path });
-      else fail(new Error(body.error ?? `HTTP ${xhr.status}`));
-    };
-    xhr.onerror = () => fail(new Error('Upload failed'));
-    xhr.send(file);
-  }),
+  /** Quelle zum Hochskalieren, gestreamt (GB groß). */
+  uploadVideoSource: (file: File, onProgress: (share: number) => void) =>
+    sendFile<{ path?: string }>(`/api/video-source?name=${encodeURIComponent(file.name)}`, 'application/octet-stream', file, onProgress).then((b) => {
+      if (!b.path) throw new Error('Upload failed');
+      return { path: b.path };
+    }),
+  /** Video wie im Video-Feld (gleicher Inhalt = gleiche ID), mit Fortschritt; für ein Bildfeld, das einen Frame daraus nimmt. */
+  uploadVideo: (file: File, onProgress: (share: number) => void) => sendFile<UploadResult>('/api/upload', videoType(file), file, onProgress),
   generations: (cursor: number | null, filter: GenerationFilter = {}, limit = 40) => {
     const q = new URLSearchParams({ limit: String(limit) });
     if (cursor) q.set('cursor', String(cursor));
@@ -61,6 +78,11 @@ export const api = {
     fetch('/api/open-folder', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id }) }).then((r) => json<{ ok: true }>(r)),
   queue: () => fetch('/api/queue').then((r) => json<QueueItem[]>(r)),
   toFront: (id: string) => fetch(`/api/generations/${id}/front`, { method: 'POST' }).then((r) => json<{ ok: true }>(r)),
+  licenseAck: (model: string) => fetch(`/api/models/${encodeURIComponent(model)}/license`, { method: 'POST' }).then((r) => json<{ ok: true }>(r)),
+  /** Bildrate, Frame-Zahl, Länge (wie der Server sie prüft) und Maße eines Videos; mit save landet der Frame als Galerie-Bild (id). */
+  videoFrame: (source: string, frame: number, save: boolean) => fetch('/api/video-frame', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ source, frame, save }),
+  }).then((r) => json<{ fps: number; frames: number; duration: number; width: number; height: number; id?: string }>(r)),
   memory: () => fetch('/api/comfy/memory').then((r) => json<MemoryStats>(r)),
   freeVram: () => fetch('/api/comfy/free', { method: 'POST' }).then((r) => json<{ ok: true }>(r)),
   enhance: (req: GenerateRequest) =>

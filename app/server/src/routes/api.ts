@@ -6,22 +6,22 @@ import type { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import sharp from 'sharp';
-import { AUDIO_NAME, gradeActive, MAX_EXTRA_VIEWS, parseClipGrade, parseEditProject, parseGrade, SHEET_PANELS, SHEET_SIZE, sheetTemplateDefault } from '@brennglas/shared';
+import { AUDIO_NAME, gradeActive, MAX_EXTRA_VIEWS, parseClipGrade, parseEditProject, parseGrade, SHEET_IMPORT, sheetTemplateDefault, uploadedSheet } from '@brennglas/shared';
 import type { ClaudeConfig, FigureKind, FigureSheetRequest, GenerateRequest, ImageSource, ModelInfo, UploadResult, WorkflowInfo } from '@brennglas/shared';
 import type { Workflow } from '../comfy/workflow.ts';
-import { concatClips, frameAt, probe, type ConcatOptions } from '../clips.ts';
-import { saveVideoInput } from '../video-input.ts';
+import { concatClips, frameAt, probe, sourceFrame, type ConcatOptions } from '../clips.ts';
+import { frameCount, saveVideoInput, videoInputPath } from '../video-input.ts';
 import { isVideoFile, videoStem } from '../video-plan.ts';
 import { PlanError, TRANSITIONS, type CutFormat, type Join, type ShotEdit, type Transition } from '../concat-plan.ts';
 import {
   deleteFigure, deleteGeneration, figureUsing, finishDone, getChain, getFigure, getRow, insertFigure, insertGeneration, listFigures, listGenerations,
-  refsOf, setFavorite, toApi, durationStats, updateFigure, usedWorkflows, type DB,
+  licenseAcked, refsOf, setFavorite, setLicenseAck, toApi, durationStats, updateFigure, usedWorkflows, type DB,
 } from '../db.ts';
-import { composeSheet, sheetProblem, sheetPrompt, templateFile } from '../figures.ts';
+import { makeSheet as makeSheetOf, SheetError, sheetProblem } from '../figures.ts';
 import { addClient, broadcast } from '../events.ts';
 import { cropRegion, inputPaths, saveInput, saveOutput } from '../images.ts';
 import { BadRequest, type Jobs } from '../jobs.ts';
-import { missingFiles, type Model } from '../models.ts';
+import { licenseKey, missingFiles, type Model } from '../models.ts';
 import type { Loras } from '../loras.ts';
 import type { VideoJobs } from '../video.ts';
 import { allowedHost, allowedWrite } from '../origin.ts';
@@ -66,14 +66,25 @@ function sendVideo(range: string | undefined, reply: FastifyReply, file: string,
 }
 
 /** Fremde Daten: nur wohlgeformte Quellen durchlassen. */
-function parseImages(raw: unknown): ImageSource[] | undefined {
+export function parseImages(raw: unknown): ImageSource[] | undefined {
   if (raw === undefined) return undefined;
   if (!Array.isArray(raw)) throw new BadRequest('images must be a list');
   return raw.map((x: unknown) => {
-    const s = x as { kind?: unknown; id?: unknown; index?: unknown; aspect?: unknown } | null;
+    const s = x as { kind?: unknown; id?: unknown; index?: unknown; aspect?: unknown; frame?: unknown; source?: unknown } | null;
     if (s?.kind === 'blank' && typeof s.aspect === 'number') return { kind: 'blank', aspect: s.aspect };
+    const frame = (): { frame?: number } => {
+      if (s?.frame === undefined) return {};
+      if (typeof s.frame === 'number' && Number.isInteger(s.frame) && s.frame >= 0) return { frame: s.frame };
+      throw new BadRequest('frame: whole number from 0 expected');
+    };
+    // Datei prüft erst materialize (videoInputPath): nur Upload- oder Galerie-ID, nie ein Pfad
+    if (s?.kind === 'video') {
+      if (typeof s.source !== 'string') throw new BadRequest('Video image source without source');
+      return { kind: 'video', source: s.source, ...frame() };
+    }
     if (typeof s?.id !== 'string') throw new BadRequest('Image source without id');
-    if (s.kind === 'upload' || s.kind === 'output') return { kind: s.kind, id: s.id };
+    if (s.kind === 'upload') return { kind: s.kind, id: s.id };
+    if (s.kind === 'output') return { kind: 'output', id: s.id, ...frame() };
     if (s.kind === 'input' && typeof s.index === 'number' && Number.isInteger(s.index) && s.index >= 0) return { kind: 'input', id: s.id, index: s.index };
     throw new BadRequest(`Unknown image source ${String(s.kind)}`);
   });
@@ -89,7 +100,15 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
 
   app.get('/api/models', async (): Promise<ModelInfo[]> => {
     const missing = await missingFiles(models, listFolder).catch(() => null);
-    return models.map(({ spec, downloads }) => ({ ...spec, missing: missing?.get(spec.id) ?? null, downloads }));
+    return models.map(({ spec, downloads }) => ({ ...spec, missing: missing?.get(spec.id) ?? null, downloads, licenseAck: licenseAcked(db, licenseKey(spec)) }));
+  });
+
+  // Lizenzdialog der Oberfläche: Bestätigung gilt für die aktuelle Lizenz dieses Modells (Schreibzugriff nur vom eigenen Origin)
+  app.post('/api/models/:id/license', async (req, reply) => {
+    const spec = models.find((m) => m.spec.id === (req.params as { id: string }).id)?.spec;
+    if (!spec) return reply.code(404).send({ error: 'Unknown model' });
+    setLicenseAck(db, spec.id, licenseKey(spec));
+    return { ok: true };
   });
 
   app.get('/api/workflows', async (): Promise<WorkflowInfo[]> => {
@@ -114,7 +133,9 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
   });
 
   // Rohdaten statt multipart: der Browser schickt die Datei direkt als Body, ohne Zusatzpaket.
-  app.addContentTypeParser(/^(image|video)\//, { parseAs: 'buffer', bodyLimit: MAX_UPLOAD }, (_req, body, done) => done(null, body));
+  app.addContentTypeParser(/^image\//, { parseAs: 'buffer', bodyLimit: MAX_UPLOAD }, (_req, body, done) => done(null, body));
+  // Quellvideos (Video zu Video) sind oft über 100 MB: gestreamt auf die Platte wie /api/video-source
+  app.addContentTypeParser(/^video\//, (_req, payload, done) => done(null, payload));
 
   // Quelle zum Hochskalieren: kann GB groß sein, darum gestreamt auf die Platte statt in den Speicher; die Antwort ist der Pfad
   app.addContentTypeParser('application/octet-stream', (_req, payload, done) => done(null, payload));
@@ -138,14 +159,11 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
   });
 
   app.post('/api/upload', { bodyLimit: MAX_UPLOAD }, async (req, reply) => {
-    if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
-      return reply.code(415).send({ error: 'Expects an image or video as body (Content-Type image/… or video/…)' });
-    }
-    // Layout-Videos: Ablage nach Inhalt, ffprobe prüft, dass es wirklich ein Video ist
+    // Video-Felder: Ablage nach Inhalt, ffprobe prüft, dass es wirklich ein Video ist
     const type = String(req.headers['content-type'] ?? '');
     if (type.startsWith('video/')) {
       try {
-        const saved = saveVideoInput(dataDir, req.body, type);
+        const saved = await saveVideoInput(dataDir, req.body as Readable, type);
         const info = await probe(join(dataDir, saved.rel)).catch((e: unknown) => {
           // nur Neues wegräumen: ein schon vorhandenes Video kann an Galerie-Einträgen hängen
           if (saved.created) rmSync(join(dataDir, saved.rel), { force: true });
@@ -156,6 +174,9 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
       } catch (e) {
         return reply.code(400).send({ error: (e as Error).message });
       }
+    }
+    if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+      return reply.code(415).send({ error: 'Expects an image or video as body (Content-Type image/… or video/…)' });
     }
     try {
       const saved = await saveInput(dataDir, req.body);
@@ -219,45 +240,58 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
     throw new BadRequest('kind: person, creature or product');
   };
 
-  /** Blatt als Galerie-Eintrag, Porträt als Referenz 1: fertiges Blatt, Fotos je Feld oder per Modell auf der Vorlage. → plan_figurenblatt */
+  /** Blatt-Auftrag prüfen, bauen lässt ihn figures.ts (makeSheet). → plan_figurenblatt */
   async function makeSheet(body: Partial<FigureSheetRequest>): Promise<string> {
     const kind = parseKind(body.kind);
     const map = typeof body.workflow === 'string' ? workflows.get(body.workflow)?.map : undefined;
     if (!map || !('prompt' in map.inputs) || !map.refs?.token || map.refs.max < 1) {
       throw new BadRequest('workflow must be an edit workflow with reference images');
     }
-    const [portrait] = parseImages([body.portrait]) ?? [];
-    if (!portrait || portrait.kind === 'blank') throw new BadRequest('Portrait missing');
-    const photos = (raw: unknown) => (parseImages(raw) ?? []).map((s) => {
+    // Galerie-Videos über materialize: Frame 0 bzw. frame wie im Bildfeld, nicht das Vorschaubild
+    const photos = async (raw: unknown) => jobs.materialize((parseImages(raw) ?? []).map((s) => {
       if (s.kind === 'blank') throw new BadRequest('A blank canvas is not a photo');
       return s;
-    });
-    const extra = photos(body.extra);
-    const views = photos(body.views);
-    const [sheet] = photos(body.sheet === undefined ? undefined : [body.sheet]);
+    }));
+    // Ein Feld neu: Blatt muss fertig sein; Porträt und weitere Ansichten kommen sonst von dort
+    const r = body.redo as { sheetId?: unknown; panel?: unknown } | undefined;
+    if (r !== undefined && (typeof r?.sheetId !== 'string' || typeof r.panel !== 'number')) throw new BadRequest('redo: { sheetId, panel } expected');
+    const base = r ? getRow(db, r.sheetId as string) : undefined;
+    if (r && base?.status !== 'done') throw new BadRequest('redo: the sheet is not finished or does not exist');
+    if (base) {
+      // Nur Blätter im Raster: gerechnet (sheetKind, ältere über ihre Figur) oder aus Fotos je Feld; ein eigenes Blatt hat eigenen Aufbau
+      const g = toApi(base);
+      const grid = uploadedSheet(g) ? false : g.workflow === SHEET_IMPORT ? g.prompt === 'Blatt aus Fotos' : g.params.sheetKind !== undefined || figureUsing(db, base.id) !== null;
+      if (!grid) throw new BadRequest('redo: only for figure sheets rendered by a model or made from photos per panel, not for an uploaded sheet or another image');
+      if (g.params.sheetKind !== undefined && g.params.sheetKind !== kind) throw new BadRequest(`redo: the sheet is a ${String(g.params.sheetKind)} sheet, not ${kind}`);
+    }
+    const old = (index: number): ImageSource => ({ kind: 'input', id: (base as { id: string }).id, index });
+    const [portrait] = body.portrait === undefined && base ? [old(1)] : await photos([body.portrait]);
+    if (!portrait) throw new BadRequest('Portrait missing');
+    const extra = body.extra === undefined && base && body.portrait === undefined
+      ? Array.from({ length: Math.max(0, refsOf(base).length - 1) }, (_, i) => old(i + 2)) : await photos(body.extra);
+    if (body.views !== undefined && !Array.isArray(body.views)) throw new BadRequest('views must be a list');
+    const views = await Promise.all((body.views ?? []).map(async (v) => (v === null ? null : (await photos([v]))[0] ?? null)));
+    const [sheet] = await photos(body.sheet === undefined ? undefined : [body.sheet]);
     if (extra.length > MAX_EXTRA_VIEWS) throw new BadRequest(`At most ${MAX_EXTRA_VIEWS} extra views`);
     if (1 + extra.length > map.refs.max) throw new BadRequest(`${map.name} takes at most ${map.refs.max} reference images`);
-    const refs = [portrait, ...extra];
-    if (sheet) {
-      const png = await sharp(jobs.readSource(sheet)).png().toBuffer();
-      return jobs.importImage(png, { workflow: map.name, prompt: 'Eigenes Blatt', refs });
+    const mp = SHEET_MEGAPIXELS[map.name];
+    try {
+      return await makeSheetOf({
+        kind, map, portrait, extra, views, ...(sheet ? { sheet } : {}),
+        ...(r && base ? { redo: { sheetId: base.id, panel: (r.panel as number) - 1 } } : {}),
+        outfit: typeof body.outfit === 'string' ? body.outfit.trim().slice(0, 200) : '',
+        template: typeof body.template === 'boolean' ? body.template : sheetTemplateDefault(map.name),
+        megapixels: mp ?? Number(map.inputs.megapixels?.default ?? 2),
+        params: mp ? { megapixels: mp } : {},
+      }, {
+        samplesDir: config.samplesDir, read: (s) => jobs.readSource(s),
+        importImage: (png, d) => jobs.importImage(png, d),
+        saveInput: async (png) => (await saveInput(dataDir, png)).inputId,
+        create: (req, meta) => jobs.create(req, meta),
+      });
+    } catch (e) {
+      throw e instanceof SheetError ? new BadRequest(e.message) : e;
     }
-    if (views.length) {
-      // grenze: nur volle Felder, Lücken füllt erst Phase 3 von plan_figurenblatt
-      if (views.length !== SHEET_PANELS[kind].length) throw new BadRequest(`One photo per panel, ${SHEET_PANELS[kind].length} needed`);
-      const png = await composeSheet(kind, views.map((s) => jobs.readSource(s)));
-      return jobs.importImage(png, { workflow: map.name, prompt: 'Blatt aus Fotos', refs });
-    }
-    const outfit = typeof body.outfit === 'string' ? body.outfit.trim().slice(0, 200) : '';
-    const template = typeof body.template === 'boolean' ? body.template : sheetTemplateDefault(map.name);
-    const canvas = template ? readFileSync(templateFile(config.samplesDir, kind, map.name))
-      : await sharp({ create: { ...SHEET_SIZE, channels: 3, background: '#ffffff' } }).png().toBuffer();
-    const tpl = await saveInput(dataDir, canvas);
-    return jobs.create({
-      workflow: map.name, prompt: sheetPrompt(kind, map.refs.token, outfit, extra.length, template),
-      params: SHEET_MEGAPIXELS[map.name] ? { megapixels: SHEET_MEGAPIXELS[map.name] as number } : {},
-      images: [{ kind: 'upload', id: tpl.inputId }, ...refs],
-    });
   }
 
   // Vorschau: Blatt rechnen, ohne schon eine Figur anzulegen; neu würfeln = noch einmal aufrufen
@@ -286,6 +320,12 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
     return row.id;
   };
 
+  // Zwei gleichzeitige Anfragen kommen beide an parseName vorbei, den Rest fängt der UNIQUE-Index (DB v9)
+  const figureFailed = (reply: FastifyReply, e: unknown) => {
+    if ((e as { code?: unknown }).code === 'SQLITE_CONSTRAINT_UNIQUE') return reply.code(400).send({ error: 'A figure with this name already exists' });
+    return reply.code(e instanceof BadRequest ? 400 : 502).send({ error: (e as Error).message });
+  };
+
   // Figur speichern: aus einer Vorschau (sheetId) oder in einem Zug (MCP), dann wird das Blatt erst gerechnet
   app.post('/api/figures', async (req, reply) => {
     const body = (req.body ?? {}) as Partial<FigureSheetRequest> & { name?: unknown; sheetId?: unknown };
@@ -303,7 +343,7 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
       broadcast({ type: 'figures' });
       return listFigures(db).find((f) => f.id === id);
     } catch (e) {
-      return reply.code(e instanceof BadRequest ? 400 : 502).send({ error: (e as Error).message });
+      return figureFailed(reply, e);
     }
   });
 
@@ -322,7 +362,7 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
       broadcast({ type: 'figures' });
       return listFigures(db).find((f) => f.id === id);
     } catch (e) {
-      return reply.code(e instanceof BadRequest ? 400 : 502).send({ error: (e as Error).message });
+      return figureFailed(reply, e);
     }
   });
 
@@ -401,6 +441,31 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
     const row = getRow(db, id);
     return row?.status === 'done' && row.video_path && existsSync(join(dataDir, row.video_path)) ? join(dataDir, row.video_path) : null;
   };
+
+  // Frame eines Video-Felds (Upload-Hash oder Galerie-ID): Bildrate und Länge, mit save als Galerie-Bild zum Bearbeiten (Video zu Video)
+  app.post('/api/video-frame', async (req, reply) => {
+    const b = (req.body ?? {}) as { source?: unknown; frame?: unknown; save?: unknown };
+    const frame = Number(b.frame);
+    if (!Number.isInteger(frame) || frame < 0) return reply.code(400).send({ error: 'frame: whole number from 0 expected' });
+    let file: string;
+    try {
+      file = join(dataDir, videoInputPath(b.source, (id) => getRow(db, id)?.video_path ?? null, (r) => existsSync(join(dataDir, r))));
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message });
+    }
+    try {
+      const info = await probe(file);
+      const frames = frameCount(info);
+      if (frame >= frames) return reply.code(400).send({ error: `Frame ${frame} is past the end (the video has ${frames} frames, counted from 0)` });
+      const id = b.save === true
+        ? await jobs.importImage(await sourceFrame(file, frame, info), { workflow: 'frame', prompt: `Frame ${frame}`, refs: [] })
+        : undefined;
+      // duration roh wie in videoFitError, sonst wichen Hinweis und Server-Prüfung an der Grenze um einen halben Frame ab
+      return { fps: info.fps, frames, duration: info.duration, width: info.width, height: info.height, ...(id ? { id } : {}) };
+    } catch (e) {
+      return reply.code(e instanceof RangeError ? 400 : 502).send({ error: (e as Error).message });
+    }
+  });
 
   // Anschluss-Shot: der letzte Frame wird ein Eingabebild wie ein Upload
   app.post('/api/generations/:id/last-frame', async (req, reply) => {

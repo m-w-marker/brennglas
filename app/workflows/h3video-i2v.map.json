@@ -1,0 +1,187 @@
+{
+  "name": "h3video-i2v",
+  "label": {
+    "de": "Image to Video",
+    "en": "Image to Video"
+  },
+  "submit": {
+    "de": "Video erzeugen",
+    "en": "Generate video"
+  },
+  "inputs": {
+    "image": {
+      "node": "IN_IMAGE",
+      "field": "image",
+      "type": "image",
+      "label": {
+        "de": "Startbild",
+        "en": "First frame"
+      }
+    },
+    "prompt": {
+      "node": "IN_PROMPT",
+      "field": "value",
+      "type": "string",
+      "label": {
+        "de": "Was passiert",
+        "en": "What happens"
+      },
+      "placeholder": {
+        "de": "Stil, Handlung und Kamera der Reihe nach, z. B. „Live-action, cinematic, the woman turns and smiles …“ – englisch wirkt am besten",
+        "en": "Style, action and camera in order, e.g. \"Live-action, cinematic, the woman turns and smiles …\""
+      },
+      "templates": [
+        {
+          "label": {
+            "de": "Wetter schlägt um",
+            "en": "Weather turns"
+          },
+          "hint": {
+            "de": "Die Szene aus dem Startbild bleibt, das Wetter ändert sich (Regen, Schnee, Nebel). Ton nennt die Geräusche des Wetters.",
+            "en": "The scene from the first frame stays, the weather changes (rain, snow, fog). The sound field names the weather sounds."
+          },
+          "text": "Live-action, cinematic, [the scene, e.g. the small café on the cobblestone street] shown in <Picture 1>, preserving the buildings, the objects and the composition. [How the weather changes, e.g. The sunlight fades as grey clouds move in, then rain starts to fall, first a few drops and soon a steady shower; the cobblestones turn dark and shiny and small puddles form]. The camera holds a static shot.",
+          "sound": "[Weather sounds, e.g. Rain starts to patter on the awning and the cobblestones, growing into a steady shower, with water dripping from the edges]."
+        },
+        {
+          "label": {
+            "de": "Porträt wird lebendig",
+            "en": "Portrait comes alive"
+          },
+          "hint": {
+            "de": "Eine Person aus dem Startbild bewegt sich ruhig: Blick, Lächeln, Haare im Wind. Für Porträts und Halbnahe.",
+            "en": "A person from the first frame moves calmly: gaze, smile, hair in the wind. For portraits and medium shots."
+          },
+          "text": "Live-action, cinematic, [the person, e.g. the woman with short curly hair in the dark green sweater] shown in <Picture 1>, preserving her face, hair, clothing and the background. [Small action, e.g. She looks to the side, then turns her head back towards the camera and breaks into a warm smile, a light breeze moves her curls]. The camera pushes in with small amplitude at slow speed.",
+          "sound": "[Sounds, e.g. A soft breeze, quiet outdoor ambience and a light breath as she smiles]."
+        }
+      ]
+    },
+    "sound": {
+      "node": "IN_SOUND",
+      "field": "value",
+      "type": "string",
+      "optional": true,
+      "label": {
+        "de": "Ton",
+        "en": "Sound"
+      },
+      "placeholder": {
+        "de": "Geräusche im Bild, z. B. Schritte, Wind, leise Stimmen – leer = Stille",
+        "en": "Sounds in the scene, e.g. footsteps, wind, quiet voices – empty = silence"
+      }
+    },
+    "music": {
+      "node": "IN_MUSIC",
+      "field": "value",
+      "type": "string",
+      "optional": true,
+      "label": {
+        "de": "Musik",
+        "en": "Music"
+      },
+      "placeholder": {
+        "de": "Hintergrundmusik, z. B. ruhiges Klavier – leer = keine",
+        "en": "Background music, e.g. calm piano – empty = none"
+      },
+      "hint": {
+        "de": "Leer = keine Hintergrundmusik. Musik über mehrere Shots besser im Schnitt als durchgehende Spur hinzufügen.",
+        "en": "Empty = no background music. For music across several shots, add one continuous track in the editor instead."
+      },
+      "advanced": true
+    },
+    "duration": {
+      "node": "IN_DURATION",
+      "field": "value",
+      "type": "int",
+      "default": 5,
+      "min": 4,
+      "max": 8,
+      "label": {
+        "de": "Länge",
+        "en": "Length"
+      },
+      "presets": [
+        {
+          "label": "4 s",
+          "value": 4
+        },
+        {
+          "label": "5 s",
+          "value": 5
+        },
+        {
+          "label": "8 s",
+          "value": 8
+        }
+      ]
+    },
+    "fast": {
+      "node": "IN_FAST",
+      "field": "value",
+      "type": "bool",
+      "default": false,
+      "label": {
+        "de": "Schnell (4 statt 8 Schritte)",
+        "en": "Fast (4 instead of 8 steps)"
+      },
+      "hint": {
+        "de": "Etwa doppelt so schnell, dafür mehr Kontrast; höchstens 768 px an der kurzen Kante (Turbo 4 ist auf 768p trainiert).",
+        "en": "About twice as fast, with more contrast; at most 768 px on the short side (turbo 4 is trained at 768p)."
+      }
+    },
+    "loraStrength": {
+      "node": "IN_LORA_STRENGTH",
+      "field": "value",
+      "type": "float",
+      "default": 1,
+      "min": 0.5,
+      "max": 1,
+      "step": 0.05,
+      "advanced": true,
+      "label": {
+        "de": "Turbo-Stärke",
+        "en": "Turbo strength"
+      },
+      "hint": {
+        "de": "Unter 1 dämpft den Kontrast, kostet etwas Schärfe.",
+        "en": "Below 1 softens the contrast at some cost of sharpness."
+      }
+    },
+    "seed": {
+      "node": "IN_SEED",
+      "field": "noise_seed",
+      "type": "int",
+      "random": true,
+      "min": 0,
+      "max": 4294967295,
+      "label": "Seed",
+      "advanced": true
+    },
+    "size": {
+      "node": "IN_SIZE",
+      "field": "megapixels",
+      "type": "float",
+      "default": 1,
+      "min": 0.1,
+      "max": 1,
+      "hidden": true,
+      "fit": {
+        "from": "image",
+        "area": 1032192,
+        "short": {
+          "if": "fast",
+          "max": 768
+        }
+      }
+    }
+  },
+  "outputs": {
+    "image": {
+      "node": "OUT_IMAGE"
+    },
+    "video": {
+      "node": "OUT_VIDEO"
+    }
+  }
+}

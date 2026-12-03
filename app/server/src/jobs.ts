@@ -3,17 +3,19 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import sharp from 'sharp';
 import type { GenerateRequest, Health, ImageSource, InputSpec, MemoryStats, ParamValue, QueueItem } from '@brennglas/shared';
+import { probe, sourceFrame, stereoSource } from './clips.ts';
 import type { ComfyClient, ComfyMessage } from './comfy/client.ts';
 import { addRefs, applyLora, applyParams, defaultTrigger, dropInput, findNodeId, isSampler, samplerCount, type ApiNode, type Workflow } from './comfy/workflow.ts';
+import { fitParams } from './fit-size.ts';
 import { gpuLoad } from './gpu.ts';
 import {
   finishDone, finishError, getFigure, getRow, insertGeneration, listUnfinished, refsOf, setComfyId, setStatus, toApi, type DB,
 } from './db.ts';
 import { broadcast } from './events.ts';
-import { blankPng, scenePrompt } from './figures.ts';
+import { blankPng, finishSheet, scenePrompt } from './figures.ts';
 import { contentHash, inputPaths, refForComfy, refPixels, saveInput, saveOutput } from './images.ts';
-import { blendTile, limitFor, marginBox, stage1For, TILE_MARGIN, tileGrid } from './upscale-plan.ts';
-import { videoInputPath } from './video-input.ts';
+import { blendTile, limitFor, marginBox, queueTotal, stage1For, TILE_MARGIN, tileGrid } from './upscale-plan.ts';
+import { videoFitError, videoInputPath } from './video-input.ts';
 
 export class BadRequest extends Error {}
 
@@ -60,6 +62,9 @@ export class Jobs {
   private readonly tiled = new Map<string, TiledRun>();
   /** Kachel-Jobs nacheinander: jeder hält ein Ergebnis bis 16k im Speicher. */
   private tileChain: Promise<void> = Promise.resolve();
+  /** Weitere Backend-Warteschlangen (Video), die nur ihren laufenden Prompt in ComfyUI haben. */
+  private readonly ownQueues: Array<() => { jobs: number; pids: string[] }> = [];
+  private queueSeq = 0;
   private readonly db: DB;
   private readonly comfy: ComfyClient;
   private readonly workflows: Map<string, Workflow>;
@@ -67,9 +72,13 @@ export class Jobs {
 
   /** Holt eigene LoRAs neu in die Auswahl, bevor ein Auftrag geprüft wird. */
   private readonly refreshLoras: () => Promise<void>;
+  /** Grund gegen einen Auftrag (fehlende Lizenzbestätigung), sonst null. */
+  private readonly licenseBlock: (workflow: string) => string | null;
 
-  constructor(db: DB, comfy: ComfyClient, workflows: Map<string, Workflow>, dataDir: string, refreshLoras: () => Promise<void> = async () => {}) {
+  constructor(db: DB, comfy: ComfyClient, workflows: Map<string, Workflow>, dataDir: string, refreshLoras: () => Promise<void> = async () => {},
+    licenseBlock: (workflow: string) => string | null = () => null) {
     this.refreshLoras = refreshLoras;
+    this.licenseBlock = licenseBlock;
     this.db = db;
     this.comfy = comfy;
     this.workflows = workflows;
@@ -88,11 +97,14 @@ export class Jobs {
     comfy.on('disconnected', () => broadcast({ type: 'comfy', connected: false }));
   }
 
-  async create(req: GenerateRequest): Promise<string> {
+  /** meta: Angaben nur für die Galerie und das Nachbearbeiten (Figurenblatt), nicht für den Graphen. */
+  async create(req: GenerateRequest, meta: Record<string, ParamValue> = {}): Promise<string> {
     const wf = this.workflows.get(req.workflow);
     if (!wf) throw new BadRequest(`Unknown workflow ${req.workflow}`);
     if (wf.map.kind === 'video') throw new BadRequest(`${req.workflow} runs as a video job`);
     if (wf.map.kind === 'text') throw new BadRequest(`${req.workflow} returns text, use /api/enhance`);
+    const block = this.licenseBlock(req.workflow);
+    if (block) throw new BadRequest(block);
     const imageKey = Object.entries(wf.map.inputs).find(([, s]) => s.type === 'image')?.[0];
     const prompt = req.prompt?.trim() ?? '';
     const params: Record<string, ParamValue> = { ...req.params };
@@ -120,6 +132,16 @@ export class Jobs {
         throw new BadRequest(`${key}: ${(e as Error).message}`);
       }
     });
+    for (const v of videos) {
+      const cover = wf.map.inputs[v.key]?.cover;
+      const fpsKeys = Object.entries(wf.map.inputs).filter(([, s]) => s.fpsOf === v.key).map(([k]) => k);
+      const info = await probe(join(this.dataDir, v.rel)).catch((e: Error) => { throw new BadRequest(`${v.key}: ${e.message}`); });
+      // Start-Frames zählen in der Bildrate der Quelle; der Graph rechnet daraus die Sekunde für den Loader
+      for (const k of fpsKeys) params[k] = info.fps;
+      const why = cover ? videoFitError(v.key, cover, (k) => params[k] ?? wf.map.inputs[k]?.default, info) : null;
+      if (why) throw new BadRequest(why);
+      if (info.channels > 2) v.rel = await stereoSource(this.dataDir, v.rel).catch((e: Error) => { throw new BadRequest(`${v.key}: ${e.message}`); });
+    }
     const min = wf.map.refs?.min ?? 0;
     if (refs.length < min) throw new BadRequest(min === 1 ? 'Second image missing' : `At least ${min + 1} images needed`);
     if (imageKey) params[imageKey] = 'pruefung.png';
@@ -127,8 +149,11 @@ export class Jobs {
       await this.refreshLoras();
       defaultTrigger(wf.map, params);
     }
+    const fits = Object.values(wf.map.inputs).some((s) => s.fit);
+    const main = fits && input ? await sharp(join(this.dataDir, input.path), { limitInputPixels: false }).metadata() : null;
     let lora: string | null;
     try {
+      fitParams(wf, params, main ? { w: main.width ?? 0, h: main.height ?? 0 } : null);
       // erst prüfen, dann hochladen – sonst landet Müll in ComfyUIs input-Ordner
       const check = applyParams(wf, params).graph;
       addRefs(check, wf.map, refs.map(() => 'pruefung.png'));
@@ -171,7 +196,7 @@ export class Jobs {
     applyLora(applied.graph);
     insertGeneration(this.db, {
       id, workflow: req.workflow, prompt,
-      params: { ...(scene ? { ...applied.values, ...scene.params } : applied.values), ...Object.fromEntries(videos.map((v) => [v.key, v.value])) },
+      params: { ...(scene ? { ...applied.values, ...scene.params } : applied.values), ...Object.fromEntries(videos.map((v) => [v.key, v.value])), ...meta },
       // Szene: Bild 1 ist nur die leere Fläche – kein Vorher-Bild, keine Kette
       parentId: scene ? null : input?.parentId ?? null,
       inputPath: scene ? null : input?.path ?? null, inputPreviewPath: scene ? null : input?.preview ?? null,
@@ -270,10 +295,32 @@ export class Jobs {
     };
   }
 
-  /** Leere Flächen werden zu Uploads; gleiche Fläche = gleicher Inhalt = eine Datei. */
-  private async materialize(sources: ImageSource[]): Promise<ImageSource[]> {
+  /** Leere Flächen, Galerie-Videos und hochgeladene Videos werden zu Uploads; gleiche Fläche = gleicher Inhalt = eine Datei. */
+  async materialize(sources: ImageSource[]): Promise<ImageSource[]> {
+    // Video im Bildfeld: der gewählte Frame (Standard 0), derselbe Seek wie Start = N bei Video zu Video
+    const frameUpload = async (rel: string, frame: number): Promise<ImageSource> => {
+      const png = await sourceFrame(join(this.dataDir, rel), frame).catch((e: unknown) => {
+        throw e instanceof RangeError ? new BadRequest(e.message) : e;
+      });
+      return { kind: 'upload', id: (await saveInput(this.dataDir, png)).inputId };
+    };
     // grenze: Fläche wird vor den übrigen Prüfungen geschrieben, bei Ablehnung bleibt sie liegen (wenige KB, Dedup); aufräumen, falls inputs/ wächst
     return Promise.all(sources.map(async (s): Promise<ImageSource> => {
+      if (s.kind === 'video') {
+        let rel: string;
+        try {
+          rel = videoInputPath(s.source, (vid) => getRow(this.db, vid)?.video_path ?? null, (r) => existsSync(join(this.dataDir, r)));
+        } catch (e) {
+          throw new BadRequest(`Image from video: ${(e as Error).message}`);
+        }
+        return frameUpload(rel, s.frame ?? 0);
+      }
+      if (s.kind === 'output') {
+        const row = getRow(this.db, s.id);
+        // nicht das Vorschaubild in output_path (mittlerer Frame)
+        if (row?.status === 'done' && row.video_path && existsSync(join(this.dataDir, row.video_path))) return frameUpload(row.video_path, s.frame ?? 0);
+        if (s.frame !== undefined && row && !row.video_path) throw new BadRequest('frame is only for videos – this gallery item is an image');
+      }
       if (s.kind !== 'blank') return s;
       if (!Number.isFinite(s.aspect) || s.aspect < 0.25 || s.aspect > 4) throw new BadRequest('Aspect ratio of the blank canvas must be between 0.25 and 4');
       return { kind: 'upload', id: (await saveInput(this.dataDir, await blankPng(s.aspect))).inputId };
@@ -281,7 +328,7 @@ export class Jobs {
   }
 
   private resolveSource(s: ImageSource, main: boolean): { path: string; preview: string; parentId: string | null } {
-    if (s.kind === 'blank') throw new BadRequest('Blank canvas not prepared');
+    if (s.kind === 'blank' || s.kind === 'video') throw new BadRequest(s.kind === 'blank' ? 'Blank canvas not prepared' : 'Video frame not prepared');
     if (s.kind === 'output') {
       const parent = getRow(this.db, s.id);
       if (!parent || parent.status !== 'done' || !parent.output_path || !parent.preview_path) {
@@ -334,6 +381,7 @@ export class Jobs {
       if (!run.started) {
         finishError(this.db, id, 'Cancelled', 'cancelled');
         broadcast({ type: 'status', id, status: 'cancelled' });
+        void this.pushQueue();
       } else if (run.pid) {
         const pid = run.pid; // nach dem await kann schon die nächste Kachel laufen
         const q = await this.comfy.queue();
@@ -387,8 +435,28 @@ export class Jobs {
       if (!(e instanceof BadRequest)) this.fail(pid, `Moving to the front failed: ${(e as Error).message}`);
       throw e;
     }
-    const q = await this.comfy.queue();
-    broadcast({ type: 'queue', remaining: q.running.length + q.pending.length });
+    await this.pushQueue();
+  }
+
+  addOwnQueue(fn: () => { jobs: number; pids: string[] }): void {
+    this.ownQueues.push(fn);
+  }
+
+  /** ComfyUIs Queue plus Backend-Jobs, die dort (noch) keinen Prompt haben; ein laufender Kachel-/Video-Job zählt einmal. */
+  private async queueCount(): Promise<{ comfy: boolean; running: number; total: number }> {
+    // ComfyUI weg: die Backend-Jobs warten trotzdem und zählen weiter
+    const q = this.comfy.connected ? await this.comfy.queue().catch(() => null) : null;
+    const inComfy = new Set(q ? [...q.running, ...q.pending] : []);
+    const runs = [...this.tiled.values()].filter((r) => !r.cancel || r.started);
+    const own = [{ jobs: runs.length, pids: runs.flatMap((r) => (r.pid ? [r.pid] : [])) }, ...this.ownQueues.map((f) => f())];
+    return { comfy: q !== null, running: q?.running.length ?? 0, total: queueTotal(inComfy, own) };
+  }
+
+  async pushQueue(): Promise<void> {
+    const seq = ++this.queueSeq;
+    const n = await this.queueCount();
+    // Eine ältere Abfrage, die später antwortet, überschriebe sonst den neueren Stand
+    if (seq === this.queueSeq) broadcast({ type: 'queue', remaining: n.total });
   }
 
   async freeVram(): Promise<void> {
@@ -401,13 +469,8 @@ export class Jobs {
   }
 
   async health(): Promise<Health> {
-    if (!this.comfy.connected) return { comfy: false, queueRunning: 0, queuePending: 0 };
-    try {
-      const q = await this.comfy.queue();
-      return { comfy: true, queueRunning: q.running.length, queuePending: q.pending.length };
-    } catch {
-      return { comfy: false, queueRunning: 0, queuePending: 0 };
-    }
+    const n = await this.queueCount();
+    return { comfy: n.comfy, queueRunning: n.running, queuePending: n.total - n.running };
   }
 
   private queueTiled(id: string, wf: Workflow, params: Record<string, ParamValue>, job: TiledJob): void {
@@ -416,7 +479,8 @@ export class Jobs {
     // Ein Fehler außerhalb von runTiled darf die Kette nicht reißen, sonst warten alle späteren Kachel-Jobs ewig
     this.tileChain = this.tileChain.then(() => this.runTiled(id, run, wf, params, job))
       .catch((e: unknown) => console.error(`Kachel-Job ${id}:`, e))
-      .finally(() => this.tiled.delete(id));
+      .finally(() => { this.tiled.delete(id); void this.pushQueue(); });
+    void this.pushQueue();
   }
 
   /** Stufe 1 am Stück (falls nötig), dann Kacheln und überblendet zusammensetzen (→ plan_upscaler_neu Phase 4). */
@@ -488,6 +552,8 @@ export class Jobs {
     graph[outId] = { ...out, class_type: 'PreviewImage', inputs: { images: out.inputs.images } };
     const pid = await this.comfy.queuePrompt(graph);
     run.pid = pid;
+    // ComfyUIs Status-Meldung kann vor der Antwort kommen, ohne pid zählte die Kachel doppelt
+    void this.pushQueue();
     try {
       let lost = 0;
       let down = 0;
@@ -528,7 +594,7 @@ export class Jobs {
   private async onMessage(m: ComfyMessage): Promise<void> {
     if (m.type === 'status') {
       const remaining = (m.data.status as { exec_info?: { queue_remaining?: number } } | undefined)?.exec_info?.queue_remaining;
-      if (typeof remaining === 'number') broadcast({ type: 'queue', remaining });
+      if (typeof remaining === 'number') void this.pushQueue();
       // Fertig-Meldungen gehen nur an den Absender; nach einem Backend-Neustart bleibt nur dieser Rundruf
       for (const pid of this.active.keys()) void this.checkHistory(pid);
       return;
@@ -632,7 +698,7 @@ export class Jobs {
         mkdirSync(join(this.dataDir, 'videos'), { recursive: true });
         writeFileSync(join(this.dataDir, videoPath), await this.comfy.view(vid));
       }
-      const saved = await saveOutput(this.dataDir, job.id, await this.comfy.view(img));
+      const saved = await saveOutput(this.dataDir, job.id, await this.sheetOutput(job.id, await this.comfy.view(img)));
       const cap = wf.map.outputs.expandedPrompt;
       const text = cap ? entry.outputs[findNodeId(wf.api, cap.node)]?.text?.[0] : undefined;
       finishDone(this.db, job.id, { ...saved, videoPath, expandedPrompt: text ?? null, durationMs: Date.now() - job.startedAt });
@@ -644,6 +710,20 @@ export class Jobs {
     } finally {
       this.finishing.delete(pid);
       if (this.refinish.delete(pid)) await this.finish(pid);
+    }
+  }
+
+  /** Figurenblatt: Ausgabe aufs Raster, echte Felder aus Bild 1 zurückkleben; scheitert das, bleibt das Modellbild erhalten. */
+  private async sheetOutput(id: string, png: Buffer): Promise<Buffer> {
+    const row = getRow(this.db, id);
+    if (!row) return png;
+    const params = toApi(row).params;
+    if (params.sheetKind === undefined) return png;
+    try {
+      return await finishSheet(params, row.input_path ? readFileSync(join(this.dataDir, row.input_path)) : null, png);
+    } catch (e) {
+      console.error(`Blatt ${id}: Zurückkleben gescheitert, Modellbild bleibt:`, e);
+      return png;
     }
   }
 

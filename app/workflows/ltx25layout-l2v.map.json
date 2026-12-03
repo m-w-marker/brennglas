@@ -42,7 +42,31 @@
       "placeholder": {
         "de": "Ein bis zwei Sätze zum fertigen Bild, nicht „clay“ oder „3D“ – englisch wirkt am besten",
         "en": "One or two sentences about the finished shot, not \"clay\" or \"3D\""
-      }
+      },
+      "templates": [
+        {
+          "label": {
+            "de": "Innenraum mit Personen",
+            "en": "Interior with people"
+          },
+          "hint": {
+            "de": "Wer tut was, dazu Licht und Stimmung. Nie „clay“ oder „3D“ schreiben, der Raum kommt aus dem ersten Frame, die Kamera aus dem Layout.",
+            "en": "Who does what, plus light and mood. Never write \"clay\" or \"3D\"; the room comes from the first frame, the camera from the layout."
+          },
+          "text": "[Who does what, e.g. The young barista in a white shirt walks behind the bar towards the man in the navy coat, stops and smiles]. [Place, light and mood, e.g. Glowing bottle shelves, warm evening bar lounge light, deep soft shadows], the camera moves smoothly."
+        },
+        {
+          "label": {
+            "de": "Architektur ohne Personen",
+            "en": "Architecture without people"
+          },
+          "hint": {
+            "de": "Fahrt durch oder um ein Gebäude, passend zur Bewegung im Layout. Licht und kleine Bewegungen (Gras, Spiegelungen) machen es lebendig.",
+            "en": "A move through or around a building, matching the motion in the layout. Light and small motion (grass, reflections) bring it to life."
+          },
+          "text": "[Camera move and building, e.g. Slow smooth push-in towards the glass facade of a modern villa], revealing [what comes into view, e.g. the warm oak interior and the white sofa behind the glass]. [Light, e.g. Warm golden hour sunlight] with [small motion, e.g. soft reflections gliding across the glass and tall grass swaying in the breeze]. Photorealistic, smooth gimbal movement."
+        }
+      ]
     },
     "size": {
       "node": "IN_SIZE",

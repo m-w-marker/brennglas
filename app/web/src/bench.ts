@@ -16,22 +16,23 @@ export interface BenchTimes {
   runs: number;
 }
 
-/** Gemessener Faktor für Modus und Stufe; mp undefined = Video oder Modus ohne Stufen. */
-export function refFactor(b: ModelBench | undefined, mode: Mode, mp: number | undefined, enhanced: boolean): number | undefined {
-  const set = mp === undefined || mp === BENCH_MP ? b : b?.speedAt?.[String(mp)];
+/** Gemessener Faktor für Modus und Stufe (benchStage); ohne Stufe oder bei Modellen ohne Stufen der Grundwert. */
+export function refFactor(b: ModelBench | undefined, mode: Mode, stage: string | undefined, enhanced: boolean): number | undefined {
+  const base = b?.stage ?? (b?.speedAt ? String(BENCH_MP) : undefined);
+  const set = stage === undefined || base === undefined || stage === base ? b : b?.speedAt?.[stage];
   return (enhanced ? set?.speedEnhanced : set?.speed)?.[mode];
 }
 
 /** Faktor eines Statistik-Schlüssels laut Modell-Dateien (Umkehrung von statKey). */
 function factorOf(models: ModelSpec[], key: string): number | undefined {
-  const m = /^(.*?)(?:@([\d.]+))?(\+pe)?$/.exec(key);
+  const m = /^(.*?)(?:@([^+]+))?(\+pe)?$/.exec(key);
   if (!m) return undefined;
-  const [, wf, mp, pe] = m;
+  const [, wf, stage, pe] = m;
   for (const model of models) {
     const mode = (Object.entries(model.modes) as [Mode, string][]).find(([, w]) => w === wf)?.[0];
     // Video-Jobs dauern so lange wie der Clip lang ist, ihr Faktor gilt nur für 100 Frames – nicht in den Takt mischen
     if (mode === 'video' || mode === 'interp') return undefined;
-    if (mode) return refFactor(model.bench, mode, mp === undefined ? undefined : Number(mp), !!pe);
+    if (mode) return refFactor(model.bench, mode, stage, !!pe);
   }
   return undefined;
 }
@@ -46,19 +47,19 @@ export function unitMs(models: ModelSpec[], stats: DurationStats): number | null
 }
 
 /** Eigene Zeit des Workflows bei dieser Stufe, sonst Faktor × Takt dieses Rechners, sonst nichts. */
-export function benchTimes(models: ModelSpec[], stats: DurationStats, model: ModelSpec, mode: Mode, mp?: number): BenchTimes {
+export function benchTimes(models: ModelSpec[], stats: DurationStats, model: ModelSpec, mode: Mode, stage?: string): BenchTimes {
   const wf = model.modes[mode];
   if (!wf) return { runs: 0 };
   const unit = unitMs(models, stats);
   const pick = (enhanced: boolean) => {
-    const own = stats[statKey(wf, mp, enhanced)];
+    const own = stats[statKey(wf, stage, enhanced)];
     if (own && own.n >= MIN_RUNS) return { ms: own.ms, own: true };
-    const factor = refFactor(model.bench, mode, mp, enhanced);
+    const factor = refFactor(model.bench, mode, stage, enhanced);
     return factor && unit ? { ms: factor * unit, own: false } : undefined;
   };
   const plain = pick(false);
   const enhanced = pick(true);
-  const runs = Math.max(stats[statKey(wf, mp, false)]?.n ?? 0, stats[statKey(wf, mp, true)]?.n ?? 0);
+  const runs = Math.max(stats[statKey(wf, stage, false)]?.n ?? 0, stats[statKey(wf, stage, true)]?.n ?? 0);
   return { ...(plain ? { plain } : {}), ...(enhanced ? { enhanced } : {}), runs };
 }
 

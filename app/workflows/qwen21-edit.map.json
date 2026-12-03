@@ -25,7 +25,86 @@
       "placeholder": {
         "de": "Was soll sich ändern? z. B. „mach die Wand blau“",
         "en": "What should change? e.g. “make the wall blue”"
-      }
+      },
+      "templates": [
+        {
+          "label": {
+            "de": "Render zu Foto",
+            "en": "Render to photo"
+          },
+          "hint": {
+            "de": "Aus einem 3D-Render (Clay oder Blockmodell) ein Foto machen. Jede Form mit ihrem echten Material benennen, dazu Aussicht und Licht – ein knapper Prompt lässt das Render stehen. Stärke der Änderung 0,9–0,95.",
+            "en": "Turn a 3D render (clay or blockout) into a photo. Name every shape with its real material, plus view and light – a short prompt leaves the render as it is. Edit strength 0.9–0.95."
+          },
+          "text": "Turn this 3D render into a photorealistic photograph of [the scene, e.g. a modern glass villa living room]. Keep the exact composition, camera angle, proportions and every object in its place. [Each shape and its real material, e.g. The long white block is a low white linen sofa, the brown slab is an oak coffee table, the dark cubes are leather armchairs, the grey floor is polished concrete with a soft wool rug, the green cones are pine trees outside]. [View and surroundings, e.g. The tall windows open onto a green valley with rolling hills and a hazy blue sky]. [Light, e.g. Warm late afternoon sunlight streaming in, soft shadows on the floor]. Real materials with natural texture, high-end interior design magazine photo, full-frame camera, crisp detail."
+        },
+        {
+          "label": {
+            "de": "Jahreszeit ändern",
+            "en": "Change the season"
+          },
+          "hint": {
+            "de": "Gleiche Szene in einer anderen Jahreszeit; die wichtigen Dinge bleiben an ihrem Platz.",
+            "en": "Same scene in another season; the important things stay in place."
+          },
+          "text": "The same [scene, e.g. street with the small café] on [season, e.g. a snowy winter day]: [how the season shows, e.g. fresh white snow covers the cobblestones and the awning, the trees are bare with light frost], [light, e.g. soft overcast winter light]. [What stays, e.g. The café, the tables and the bicycle] stay exactly in their places, same camera angle and framing."
+        },
+        {
+          "label": {
+            "de": "Tag zu Nacht",
+            "en": "Day to night"
+          },
+          "hint": {
+            "de": "Gleiche Szene bei Nacht: sagen, welche Lichter leuchten.",
+            "en": "Same scene at night: say which lights glow."
+          },
+          "text": "The same [scene, e.g. street with the small café] at night: [lights, e.g. the café windows and the street lamps glow warm yellow], [sky, e.g. a deep blue night sky], [details, e.g. soft reflections of the lights on the cobblestones]. [What stays, e.g. The café, the tables and the bicycle] stay exactly in their places, same camera angle and framing."
+        },
+        {
+          "label": {
+            "de": "Hintergrund tauschen",
+            "en": "Replace the background"
+          },
+          "hint": {
+            "de": "Person oder Produkt bleibt, nur die Umgebung wechselt. Das Licht der neuen Umgebung angeben.",
+            "en": "The person or product stays, only the surroundings change. State the light of the new place."
+          },
+          "text": "[The subject, e.g. The woman in the green sweater] stays exactly as in the image, same pose, face, clothing and size. The background is now [new place, e.g. a sunny beach promenade with palm trees and the sea], [light, e.g. bright midday sun from the left], with matching light on [the subject, e.g. her face and sweater] and a natural shadow, same camera angle."
+        },
+        {
+          "label": {
+            "de": "Person aus Bild 2 einsetzen",
+            "en": "Insert the person from image 2"
+          },
+          "hint": {
+            "de": "Die Person als zweites Bild in die Leiste legen. Ort, Haltung und Größe genau beschreiben.",
+            "en": "Add the person as the second image. Describe place, pose and size precisely."
+          },
+          "text": "Place the person from <image2> into this scene [where and doing what, e.g. sitting on the sofa by the window with a cup of coffee], same face, hair and clothing as in <image2>. [Size and direction, e.g. Seen from the side, life-size, facing the window]. The light and colours on the person match the scene, natural shadow, same camera angle, everything else stays the same."
+        },
+        {
+          "label": {
+            "de": "Puppe ersetzen",
+            "en": "Replace stand-in"
+          },
+          "hint": {
+            "de": "Für Renderings mit Platzhalter-Figur in Signalfarbe (orange). Jede Puppe mit ihrem Ort benennen; ohne „No orange figures remain“ bleibt die Puppe stehen und eine Person kommt dazu.",
+            "en": "For renders with a stand-in figure in a signal colour (orange). Name each mannequin with its place; without “No orange figures remain” the mannequin stays and a person is added."
+          },
+          "text": "Replace the orange mannequin [where, e.g. standing in front of the counter] with [the person, e.g. a young woman with short dark hair in a beige trench coat and black trousers], in exactly the same place, pose and size as the mannequin, [direction, e.g. facing the camera]. No orange figures remain. The light and colours on the person match the scene, natural shadow. Everything else stays exactly the same: same room, objects, light and camera angle."
+        },
+        {
+          "label": {
+            "de": "Puppe durch Person aus Bild 2 ersetzen",
+            "en": "Replace stand-in with the person from image 2"
+          },
+          "hint": {
+            "de": "Rendering mit oranger Platzhalter-Figur als Bild 1, die Person (Porträt) als zweites Bild. Gesicht und Kleidung kommen aus Bild 2, Ort und Haltung von der Puppe.",
+            "en": "Render with an orange stand-in figure as image 1, the person (portrait) as the second image. Face and clothing come from image 2, place and pose from the mannequin."
+          },
+          "text": "Replace the orange mannequin [where, e.g. standing in front of the counter] with the person from <image2>, same face, hair and clothing as in <image2>, in exactly the same place, pose and size as the mannequin, [direction, e.g. facing the camera]. No orange figures remain. The light and colours on the person match the scene, natural shadow. Everything else stays exactly the same: same room, objects, light and camera angle."
+        }
+      ]
     },
     "denoise": {
       "node": "IN_DENOISE",

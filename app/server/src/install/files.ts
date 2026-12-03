@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { ReadableStream as WebStream } from 'node:stream/web';
-import type { ModelSpec } from '@brennglas/shared';
+import type { ModelLicense, ModelSpec, Text } from '@brennglas/shared';
 import { loadLoras } from '../comfy/workflow.ts';
 import { loadDownloads, requiredFiles } from '../models.ts';
 
@@ -12,13 +12,20 @@ export interface CatalogFile {
   folder: string;
   name: string;
   url: string | null;
+  /** Bytes aus downloads.json/loras.json; null = unbekannt. */
+  size: number | null;
   gated: boolean;
 }
 
 export interface CatalogModel {
   spec: ModelSpec;
   files: CatalogFile[];
+  /** Läuft nur mit den Custom Nodes der Grundausstattung (VideoHelperSuite, WAS Node Suite). */
+  needsNodes: boolean;
 }
+
+// Node-Klassen aus VideoHelperSuite und WAS Node Suite, wie sie in den Workflow-Exporten stehen.
+const CUSTOM_NODE = /^VHS_|^Image Save$/;
 
 /** Modelle mit ihren Dateien, abgelesen aus den Loadern der Workflows (wie models.ts), dazu die Links und Grund-LoRAs. */
 export function catalog(appDir: string): CatalogModel[] {
@@ -30,20 +37,82 @@ export function catalog(appDir: string): CatalogModel[] {
     .sort((a, b) => a.order - b.order)
     .map((spec) => {
       const files = new Map<string, CatalogFile>();
+      let needsNodes = false;
       for (const wf of Object.values(spec.modes)) {
         if (!wf) continue;
-        for (const d of requiredFiles(json(join(appDir, 'workflows', `${wf}.api.json`)) as Parameters<typeof requiredFiles>[0])) {
+        const api = json(join(appDir, 'workflows', `${wf}.api.json`)) as Parameters<typeof requiredFiles>[0];
+        needsNodes ||= Object.values(api as Record<string, { class_type?: unknown }>).some((n) => typeof n?.class_type === 'string' && CUSTOM_NODE.test(n.class_type));
+        for (const d of requiredFiles(api)) {
           const key = `${d.folder}/${d.name}`;
-          files.set(key, { key, folder: d.folder, name: d.name, url: links[key]?.url ?? null, gated: links[key]?.gated === true });
+          const l = links[key];
+          files.set(key, { key, folder: d.folder, name: d.name, url: l?.url ?? null, size: l?.size ?? null, gated: l?.gated === true });
         }
       }
       // Grund-LoRAs kommen ohne Abfrage mit (Entscheidung 18.11.2026, zusammen ~3 GB)
       for (const [name, e] of Object.entries(loras)) {
         const key = `loras/${name}`;
-        if (e.model === spec.id && e.url) files.set(key, { key, folder: 'loras', name, url: e.url, gated: false });
+        if (e.model === spec.id && e.url) files.set(key, { key, folder: 'loras', name, url: e.url, size: e.size ?? null, gated: false });
       }
-      return { spec, files: [...files.values()] };
+      return { spec, files: [...files.values()], needsNodes };
     });
+}
+
+/** Auswahl der Seite; Einzelfreigaben nur über „special“, damit ein Aufruf den eigenen Schritt nicht umgehen kann. */
+export function selectModels(all: CatalogModel[], models: string[], special: string[]): CatalogModel[] {
+  const byId = new Map(all.map((m) => [m.spec.id, m]));
+  const take = (list: string[], isSpecial: boolean) => list.map((id) => {
+    const m = byId.get(id);
+    if (!m || Boolean(m.spec.license.request) !== isSpecial) throw new Error(`unknown model: ${id}`);
+    return m;
+  });
+  return [...take(models, false), ...take(special, true)];
+}
+
+/** „Empfohlene“ und „Alle“: Modelle mit Einzelfreigabe (license.request) nie, die laufen über ihren eigenen Schritt. */
+export function pickModels(all: CatalogModel[], pick: 'rec' | 'all'): CatalogModel[] {
+  return all.filter((m) => !m.spec.license.request && (pick === 'all' || m.spec.recommended === true));
+}
+
+// Lizenzen ohne Auflagen für die Nutzung: zusammen eine Bestätigung statt eine je Modell.
+const OPEN_LICENSES = new Set(['Apache License 2.0', 'MIT', 'CC BY 4.0']);
+
+export interface LicenseGroup {
+  key: string; // „open“ oder der Lizenzname
+  licenses: { name: string; url: string }[];
+  commercial: ModelLicense['commercial'];
+  /** Kurzfassung aus der Modelldatei; bei den offenen keine. */
+  summary: Text | null;
+  models: string[];
+}
+
+/** Zu bestätigende Lizenzen der Auswahl: offene zusammen, jede andere einmal; Einzelfreigaben haben ihren eigenen Schritt. */
+export function licenseGroups(chosen: CatalogModel[]): LicenseGroup[] {
+  const out = new Map<string, LicenseGroup>();
+  for (const m of chosen) {
+    const l = m.spec.license;
+    if (l.request) continue;
+    const open = l.commercial === 'yes' && OPEN_LICENSES.has(l.name);
+    const key = open ? 'open' : l.name;
+    const g = out.get(key) ?? { key, licenses: [], commercial: l.commercial, summary: open ? null : l.summary, models: [] };
+    if (!g.licenses.some((x) => x.name === l.name)) g.licenses.push({ name: l.name, url: l.url });
+    g.models.push(m.spec.id);
+    out.set(key, g);
+  }
+  return [...out.values()].sort((a, b) => Number(b.key === 'open') - Number(a.key === 'open'));
+}
+
+/** Was ein Modell zusätzlich lädt, gemessen an Vorhandenem und der übrigen Auswahl; der Rest ist geteilt. */
+export function extraFiles(m: CatalogModel, chosen: CatalogModel[], present: Set<string>): { extra: CatalogFile[]; shared: CatalogFile[] } {
+  const other = new Set(present);
+  for (const o of chosen) if (o.spec.id !== m.spec.id) for (const f of o.files) other.add(f.key);
+  return { extra: m.files.filter((f) => !other.has(f.key)), shared: m.files.filter((f) => other.has(f.key)) };
+}
+
+/** RAM-Empfehlung je Modell gegen den eingebauten Speicher; Windows meldet von 32 GB etwa 31,9 GiB, darum gerundet. */
+export function ramNeed(m: CatalogModel, totalBytes: number): { gb: number; estimated: boolean; short: boolean } | null {
+  const b = m.spec.bench;
+  if (!b) return null;
+  return { gb: b.ramGB, estimated: b.ramMeasured !== true, short: Math.round(totalBytes / 1024 ** 3) < b.ramGB };
 }
 
 /** Liegt die Datei fertig im ComfyUI-Modellordner? Eine halbe .part zählt nicht. */
@@ -88,10 +157,15 @@ export async function remoteSize(url: string, token?: string): Promise<number | 
   }
 }
 
+/** mkdir auf ein Laufwerk wirft unter Windows EPERM, auch mit recursive; liegt Brennglas direkt im Laufwerk, kommt ComfyUI dorthin. */
+export function ensureDir(dir: string): void {
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+}
+
 /** Lädt nach dest; eine vorhandene dest.part wird fortgesetzt. Erst die vollständige Datei bekommt ihren Namen. */
 export async function download(url: string, dest: string, token?: string, onBytes?: (done: number, total: number | null) => void): Promise<void> {
   const part = `${dest}.part`;
-  mkdirSync(dirname(dest), { recursive: true });
+  ensureDir(dirname(dest));
   const have = existsSync(part) ? statSync(part).size : 0;
   const res = await fetch(url, { headers: { ...auth(url, token), ...(have ? { Range: `bytes=${have}-` } : {}) } });
   if (gated(res)) throw new GatedError(url);

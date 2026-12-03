@@ -4,10 +4,10 @@ import Fastify from 'fastify';
 import { config } from './config.ts';
 import { ComfyClient } from './comfy/client.ts';
 import { loadLoras, loadWorkflow, type Workflow } from './comfy/workflow.ts';
-import { adoptLegacyDb, openDb } from './db.ts';
+import { adoptLegacyDb, licenseAcked, openDb } from './db.ts';
 import { Jobs } from './jobs.ts';
 import { Loras } from './loras.ts';
-import { loadModels } from './models.ts';
+import { licenseBlock, loadModels } from './models.ts';
 import { registerApi } from './routes/api.ts';
 import { seedFigures, seedSamples } from './samples.ts';
 import { VideoJobs } from './video.ts';
@@ -43,9 +43,11 @@ const comfy = new ComfyClient(config.comfyUrl);
 // grenze: nur der Standardordner, extra_model_paths.yaml unbeachtet – bei Bedarf dort mitlesen
 const loraDir = config.comfyDir ? join(config.comfyDir, 'ComfyUI', 'models', 'loras') : null;
 const loraLib = new Loras(loras, models.map((m) => m.spec), loraDir, () => comfy.listModels('loras'));
-const jobs = new Jobs(db, comfy, workflows, config.dataDir, () => loraLib.refresh(workflows.values()));
+const jobs = new Jobs(db, comfy, workflows, config.dataDir, () => loraLib.refresh(workflows.values()),
+  (wf) => licenseBlock(models, wf, (key) => licenseAcked(db, key)));
 const videoWfs = [...workflows.values()].filter((w) => w.map.kind === 'video');
-const video = videoWfs.length ? new VideoJobs(db, comfy, videoWfs, config.dataDir) : null;
+const video = videoWfs.length ? new VideoJobs(db, comfy, videoWfs, config.dataDir, () => void jobs.pushQueue()) : null;
+if (video) jobs.addOwnQueue(() => video.queued());
 
 const app = Fastify({ logger: { level: 'warn' } });
 registerApi(app, { db, jobs, video, workflows, models, loras: loraLib, listFolder: (f) => comfy.listModels(f), dataDir: config.dataDir });

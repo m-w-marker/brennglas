@@ -526,8 +526,10 @@
     0
    ],
    "filename_prefix": "brennglas_wan22cam_i2v",
-   "format": "auto",
-   "codec": "auto"
+   "format": "mp4",
+   "format.codec": "h264",
+   "format.codec.encoding": "re-encode",
+   "format.codec.encoding.crf": 14
   },
   "class_type": "SaveVideo",
   "_meta": {

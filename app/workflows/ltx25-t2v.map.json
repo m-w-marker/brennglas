@@ -20,7 +20,31 @@
       "placeholder": {
         "de": "Szene, Bewegung, Kamera (z. B. langsame Kamerafahrt nach links) – englisch wirkt am besten",
         "en": "Scene, motion, camera (e.g. slow dolly to the left)"
-      }
+      },
+      "templates": [
+        {
+          "label": {
+            "de": "Szene mit Person",
+            "en": "Scene with a person"
+          },
+          "hint": {
+            "de": "Erst die Handlung, dann Aussehen, Ort, Ablauf, Licht und Ton. Kamera und Einstellungsgröße in den Feldern darunter.",
+            "en": "Action first, then look, place, sequence, light and sound. Camera and shot size in the fields below."
+          },
+          "text": "[Main action, e.g. A young woman in a yellow raincoat walks along a rainy harbour promenade]. [Appearance, e.g. She has short dark hair and carries a paper bag]. [Setting, e.g. Fishing boats rock gently in the grey water, gulls glide overhead]. [What happens next, e.g. She stops at the railing, looks out to sea and smiles]. [Light and colour, e.g. Soft grey morning light, muted blue tones]. Sound: [sounds, e.g. rain on the hood, lapping waves and distant gulls]."
+        },
+        {
+          "label": {
+            "de": "Natur und Landschaft",
+            "en": "Nature and landscape"
+          },
+          "hint": {
+            "de": "Landschaft mit sanfter Bewegung in der Natur; eine ruhige Kamera wirkt am besten.",
+            "en": "Landscape with gentle motion in nature; a calm camera works best."
+          },
+          "text": "[Landscape, e.g. A misty pine forest at sunrise] with [movement, e.g. fog drifting slowly between the trunks and rays of light breaking through]. [Event, e.g. A red fox steps out of the fog, sniffs the ground and trots away]. [Light, e.g. Warm golden backlight, soft haze, long shadows]. Sound: [sounds, e.g. birdsong, a soft breeze and crunching pine needles]."
+        }
+      ]
     },
     "camera": {
       "node": "IN_CAMERA",

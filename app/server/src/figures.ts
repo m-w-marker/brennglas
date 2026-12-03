@@ -1,7 +1,7 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import sharp from 'sharp';
-import { SHEET_PANELS, SHEET_SIZE, type FigureKind, type SheetPanel } from '@brennglas/shared';
+import { SHEET_IMPORT, SHEET_PANELS, SHEET_SIZE, SHEET_UPLOADED, type FigureKind, type GenerateRequest, type ImageSource, type ParamValue, type SheetPanel, type WorkflowMap } from '@brennglas/shared';
 
 /** Leere Fläche ~1 MP im Raster 32; die Workflows skalieren selbst auf ihre MP, es zählt nur das Seitenverhältnis. */
 export function blankSize(aspect: number): [number, number] {
@@ -104,14 +104,185 @@ export function fitInto(w: number, h: number, p: SheetPanel): { left: number; to
 
 /** Ein Foto je Feld zu einem Blatt auf Weiß. */
 export async function composeSheet(kind: FigureKind, images: Buffer[]): Promise<Buffer> {
-  const panels = SHEET_PANELS[kind];
-  if (images.length !== panels.length) throw new Error(`One photo per panel, ${panels.length} expected`);
-  const layers = await Promise.all(images.map(async (img, i) => {
-    const meta = await sharp(img).metadata();
-    const at = fitInto(meta.width ?? 1, meta.height ?? 1, panels[i] as SheetPanel);
-    return { input: await sharp(img).resize(at.width, at.height, { fit: 'fill' }).png().toBuffer(), left: at.left, top: at.top };
-  }));
-  return sharp({ create: { ...SHEET_SIZE, channels: 3, background: '#ffffff' } }).composite(layers).png().toBuffer();
+  if (images.length !== SHEET_PANELS[kind].length) throw new Error(`One photo per panel, ${SHEET_PANELS[kind].length} expected`);
+  return composeCanvas(kind, SHEET_STEP, null, images.map((photo) => ({ photo })));
+}
+
+/** Blattgröße in 1/32-Schritten von 1920 × 1088: so trifft jede Feldkante (Raster 32) ganze Pixel. n = 32 ist das Grundblatt. */
+const SHEET_STEP = 32;
+export function sheetGrid(megapixels: number): { width: number; height: number; n: number } {
+  const unit = (SHEET_SIZE.width / SHEET_STEP) * (SHEET_SIZE.height / SHEET_STEP);
+  const n = Math.max(1, Math.floor(Math.sqrt((megapixels * 2 ** 20) / unit)));
+  return { width: (SHEET_SIZE.width / SHEET_STEP) * n, height: (SHEET_SIZE.height / SHEET_STEP) * n, n };
+}
+
+/** Felder der Art auf einem Blatt der Stufe n. */
+export function gridPanels(kind: FigureKind, n: number): SheetPanel[] {
+  const s = (v: number) => (v / SHEET_STEP) * n;
+  return SHEET_PANELS[kind].map((p) => ({ x: s(p.x), y: s(p.y), w: s(p.w), h: s(p.h) }));
+}
+
+/** Inhalt eines Felds: Foto (eingepasst auf Weiß), Ausschnitt eines fertigen Blatts oder null = leer für das Modell. */
+export type PanelFill = { photo: Buffer } | { sheet: Buffer } | null;
+
+/** Blatt der Stufe n: Grund (Vorlage, sonst Weiß) auf Blattgröße, darüber je Feld Foto oder Blatt-Ausschnitt. */
+export async function composeCanvas(kind: FigureKind, n: number, base: Buffer | null, fills: PanelFill[]): Promise<Buffer> {
+  const panels = gridPanels(kind, n);
+  if (fills.length !== panels.length) throw new Error(`${panels.length} panels expected`);
+  const size = { width: (SHEET_SIZE.width / SHEET_STEP) * n, height: (SHEET_SIZE.height / SHEET_STEP) * n };
+  const ground = base ? sharp(await sharp(base).resize(size.width, size.height, { fit: 'fill' }).removeAlpha().png().toBuffer())
+    : sharp({ create: { ...size, channels: 3, background: '#ffffff' } });
+  const layers = (await Promise.all(fills.map(async (f, i) => {
+    const p = panels[i] as SheetPanel;
+    if (!f) return [];
+    if ('sheet' in f) {
+      const whole = await sharp(f.sheet).resize(size.width, size.height, { fit: 'fill' }).removeAlpha().png().toBuffer();
+      return [{ input: await sharp(whole).extract({ left: p.x, top: p.y, width: p.w, height: p.h }).png().toBuffer(), left: p.x, top: p.y }];
+    }
+    const meta = await sharp(f.photo).metadata();
+    const at = fitInto(meta.width ?? 1, meta.height ?? 1, p);
+    // Feld erst weiß, damit von der Vorlage nichts neben dem Foto stehen bleibt
+    return [{ input: { create: { width: p.w, height: p.h, channels: 3 as const, background: '#ffffff' } }, left: p.x, top: p.y },
+      { input: await sharp(f.photo).resize(at.width, at.height, { fit: 'fill' }).removeAlpha().png().toBuffer(), left: at.left, top: at.top }];
+  }))).flat();
+  return sharp(await ground.composite(layers).png().toBuffer()).removeAlpha().png().toBuffer();
+}
+
+/** Ergebnis des Modells aufs Raster des Bild-1-Blatts bringen und die Felder keep (ab 0) pixelgenau daraus zurückkleben. */
+export async function pasteBack(kind: FigureKind, keep: number[], canvasPng: Buffer, outPng: Buffer): Promise<Buffer> {
+  const c = await sharp(canvasPng).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  const n = (c.info.width * SHEET_STEP) / SHEET_SIZE.width;
+  if (!Number.isInteger(n) || c.info.height !== (SHEET_SIZE.height / SHEET_STEP) * n) throw new Error(`Sheet ${c.info.width}x${c.info.height} is off the grid`);
+  const meta = await sharp(outPng).metadata();
+  const same = meta.width === c.info.width && meta.height === c.info.height;
+  // Modelle runden auf ihr Latent-Raster (16/32), die Abweichung zum Blatt sind wenige Pixel
+  const o = await (same ? sharp(outPng) : sharp(outPng).resize(c.info.width, c.info.height, { fit: 'fill', kernel: 'lanczos3' }))
+    .removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  const out = o.data;
+  const panels = gridPanels(kind, n);
+  for (const i of keep) {
+    const p = panels[i];
+    if (!p) continue;
+    for (let y = p.y; y < p.y + p.h; y++) {
+      const a = (y * c.info.width + p.x) * 3;
+      c.data.copy(out, a, a, a + p.w * 3);
+    }
+  }
+  return sharp(out, { raw: { width: c.info.width, height: c.info.height, channels: 3 } }).png().toBuffer();
+}
+
+/** Nach einem Blatt-Lauf (params sheetKind, sheetKeep „1,3“ ab 1): Ausgabe aufs Raster, echte Felder aus Bild 1 zurück. */
+export async function finishSheet(params: Record<string, unknown>, canvasPng: Buffer | null, outPng: Buffer): Promise<Buffer> {
+  const kind = params.sheetKind;
+  if (kind !== 'person' && kind !== 'creature' && kind !== 'product') return outPng;
+  if (!canvasPng) throw new Error('Sheet canvas (image 1) missing');
+  const keep = String(params.sheetKeep ?? '').split(',').filter(Boolean).map((s) => Number(s) - 1);
+  return pasteBack(kind, keep, canvasPng, outPng);
+}
+
+const PANEL_SHOTS: Record<FigureKind, (ref: string) => string[]> = {
+  person: () => ['full body frontal view from head to feet', 'full body back view from head to feet',
+    'medium shot from the waist up in three-quarter (45-degree) view, cropped by the bottom edge',
+    'close-up of the head and shoulders with the face turned slightly to the right, the shoulders continuing out of the bottom edge'],
+  creature: () => ['full body front view', 'full body side view in exact profile facing right', 'full body back view', 'head close-up in three-quarter view'],
+  product: (ref) => ['front view', 'three-quarter (45-degree) view', 'back view',
+    `large close-up of a detail that is clearly visible in ${ref}, such as its material, a seam or a fitting`],
+};
+const PANEL_PLACE: Record<FigureKind, string[]> = {
+  person: ['first panel from the left', 'second panel from the left', 'third panel from the left', 'fourth panel from the left'],
+  creature: ['top left panel', 'top right panel', 'bottom left panel', 'bottom right panel'],
+  product: ['first panel from the left', 'second panel from the left', 'third panel from the left', 'fourth panel from the left'],
+};
+
+/** Lücken füllen: Bild 1 ist das Blatt mit Fotos, filled = Felder (ab 0), die das Modell ergänzt; Rest wie sheetPrompt. → plan_figurenblatt Phase 3 */
+export function fillPrompt(kind: FigureKind, token: string, filled: number[], detail?: string, views = 0, template = true): string {
+  const sheet = imageToken(token, 1);
+  const ref = imageToken(token, 2);
+  const noun = kind === 'person' ? 'character' : kind;
+  const shots = PANEL_SHOTS[kind](ref);
+  const kept = PANEL_PLACE[kind].map((p, i) => (filled.includes(i) ? null : `the ${p}`)).filter((p): p is string => !!p);
+  const more = Array.from({ length: views }, (_, i) => imageToken(token, 3 + i));
+  const further = more.length ? ` ${more.join(', ')} ${more.length > 1 ? 'show' : 'shows'} further views of the same ${noun}.` : '';
+  const layout = kind === 'creature' ? 'in a 2 × 2 grid' : 'side by side from left to right';
+  const keepText = kept.length ? ` Keep ${kept.join(', ')} exactly as they are.` : '';
+  const todo = filled.map((i) => `the ${PANEL_PLACE[kind][i]}: ${shots[i]}`).join('; ');
+  const grey = template ? ' The grey shapes in the empty panels only mark the placement; ignore their body shapes and proportions.' : '';
+  const keepId = kind === 'person' ? 'identity, facial features, hair, body build and clothing'
+    : kind === 'creature' ? 'anatomy, body shape, colours and markings' : 'shape, proportions, colours and materials';
+  const extra = detail ? (kind === 'person' ? ` The character is wearing ${detail}.` : ` Details not visible in ${ref}: ${detail}.`) : '';
+  return `${sheet} is a ${noun} reference sheet with four panels ${layout}.${keepText} Fill the empty `
+    + `${filled.length > 1 ? 'panels' : 'panel'} with the same ${noun} as in ${ref} and on the sheet, in the same style: ${todo}.${grey} `
+    + `Keep the ${keepId} consistent across all panels.${further}${extra} Sharp focus, realistic textures, plain white background `
+    + 'in the filled panels, no text or labels.';
+}
+
+/** Falsche Eingabe zum Blatt (400), kein Server-Fehler. */
+export class SheetError extends Error {}
+
+/** Ein Blatt-Auftrag, schon geprüft; views[i] null = Feld leer, redo = Feld (ab 0) eines fertigen Blatts neu. */
+export interface SheetOrder {
+  kind: FigureKind;
+  map: WorkflowMap;
+  portrait: ImageSource;
+  extra: ImageSource[];
+  views: (ImageSource | null)[];
+  sheet?: ImageSource;
+  redo?: { sheetId: string; panel: number };
+  outfit: string;
+  template: boolean;
+  /** Größe des Laufs in MP; das Blatt bekommt die Rastergröße darunter (sheetGrid). */
+  megapixels: number;
+  /** Megapixel als Parameter mitgeben (Workflows mit Feld megapixels). */
+  params: Record<string, ParamValue>;
+}
+
+export interface SheetDeps {
+  samplesDir: string;
+  read: (s: ImageSource) => Buffer;
+  importImage: (png: Buffer, d: { workflow: string; prompt: string; refs: ImageSource[] }) => Promise<string>;
+  /** Bild ablegen, liefert die Upload-ID. */
+  saveInput: (png: Buffer) => Promise<string>;
+  create: (req: GenerateRequest, meta: Record<string, ParamValue>) => Promise<string>;
+}
+
+/** Blatt als Galerie-Eintrag, Porträt als Referenz 1: fertiges Blatt, volle Fotos, Fotos mit Lücken, ein Feld neu oder ganz per Modell. */
+export async function makeSheet(o: SheetOrder, d: SheetDeps): Promise<string> {
+  const refs = [o.portrait, ...o.extra];
+  // Ein Feld neu geht vor: Fotos und fertiges Blatt zählen dann nicht
+  const views = o.redo ? [] : o.views;
+  if (o.sheet && !o.redo) {
+    const png = await sharp(d.read(o.sheet)).png().toBuffer();
+    return d.importImage(png, { workflow: SHEET_IMPORT, prompt: SHEET_UPLOADED, refs });
+  }
+  const panels = SHEET_PANELS[o.kind].length;
+  if (views.length && views.length !== panels) throw new SheetError(`One entry per panel, ${panels} needed (null = empty)`);
+  const photos = views.filter((v): v is ImageSource => !!v);
+  if (views.length && photos.length === panels) {
+    return d.importImage(await composeSheet(o.kind, photos.map(d.read)), { workflow: SHEET_IMPORT, prompt: 'Blatt aus Fotos', refs });
+  }
+  if (views.length && !photos.length) throw new SheetError('No photo in any panel; leave views out to render the whole sheet');
+  const token = o.map.refs?.token ?? '';
+  const { n } = sheetGrid(o.megapixels);
+  const base = o.template ? readFileSync(templateFile(d.samplesDir, o.kind, o.map.name)) : null;
+  let fills: PanelFill[] = Array.from({ length: panels }, () => null);
+  let prompt: string;
+  if (o.redo) {
+    if (!Number.isInteger(o.redo.panel) || o.redo.panel < 0 || o.redo.panel >= panels) throw new SheetError(`panel: 1 to ${panels}`);
+    const old = d.read({ kind: 'output', id: o.redo.sheetId });
+    fills = fills.map((_, i) => (i === o.redo?.panel ? null : { sheet: old }));
+    prompt = fillPrompt(o.kind, token, [o.redo.panel], o.outfit, o.extra.length, o.template);
+  } else if (photos.length) {
+    fills = views.map((v) => (v ? { photo: d.read(v) } : null));
+    prompt = fillPrompt(o.kind, token, fills.flatMap((f, i) => (f ? [] : [i])), o.outfit, o.extra.length, o.template);
+  } else {
+    prompt = sheetPrompt(o.kind, token, o.outfit, o.extra.length, o.template);
+  }
+  const canvas = await composeCanvas(o.kind, n, base, fills);
+  const keep = fills.flatMap((f, i) => (f ? [String(i + 1)] : [])).join(',');
+  return d.create(
+    { workflow: o.map.name, prompt, params: o.params, images: [{ kind: 'upload', id: await d.saveInput(canvas) }, ...refs] },
+    { sheetKind: o.kind, sheetKeep: keep },
+  );
 }
 
 export interface SceneFigure {

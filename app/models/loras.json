@@ -3,73 +3,85 @@
     "model": "krea2",
     "label": "Dark Brush",
     "trigger": "monochrome ink wash style",
-    "url": "https://huggingface.co/Comfy-Org/Krea-2/resolve/main/loras/krea2_darkbrush.safetensors"
+    "url": "https://huggingface.co/Comfy-Org/Krea-2/resolve/main/loras/krea2_darkbrush.safetensors",
+    "size": 469291992
   },
   "krea2_dotmatrix.safetensors": {
     "model": "krea2",
     "label": "Dot Matrix",
     "trigger": "monochrome stippling style",
-    "url": "https://huggingface.co/Comfy-Org/Krea-2/resolve/main/loras/krea2_dotmatrix.safetensors"
+    "url": "https://huggingface.co/Comfy-Org/Krea-2/resolve/main/loras/krea2_dotmatrix.safetensors",
+    "size": 469291992
   },
   "krea2_kidsdrawing.safetensors": {
     "model": "krea2",
     "label": "Kids Drawing",
     "trigger": "naive expressive sketch style",
-    "url": "https://huggingface.co/Comfy-Org/Krea-2/resolve/main/loras/krea2_kidsdrawing.safetensors"
+    "url": "https://huggingface.co/Comfy-Org/Krea-2/resolve/main/loras/krea2_kidsdrawing.safetensors",
+    "size": 469291992
   },
   "krea2_neondrip.safetensors": {
     "model": "krea2",
     "label": "Neon Drip",
     "trigger": "textured abstract style",
-    "url": "https://huggingface.co/Comfy-Org/Krea-2/resolve/main/loras/krea2_neondrip.safetensors"
+    "url": "https://huggingface.co/Comfy-Org/Krea-2/resolve/main/loras/krea2_neondrip.safetensors",
+    "size": 469291992
   },
   "krea2_rainywindow.safetensors": {
     "model": "krea2",
     "label": "Rainy Window",
     "trigger": "rainy window style",
-    "url": "https://huggingface.co/Comfy-Org/Krea-2/resolve/main/loras/krea2_rainywindow.safetensors"
+    "url": "https://huggingface.co/Comfy-Org/Krea-2/resolve/main/loras/krea2_rainywindow.safetensors",
+    "size": 469291992
   },
   "krea2_retroanime.safetensors": {
     "model": "krea2",
     "label": "Retro Anime",
     "trigger": "purple retro anime style",
-    "url": "https://huggingface.co/Comfy-Org/Krea-2/resolve/main/loras/krea2_retroanime.safetensors"
+    "url": "https://huggingface.co/Comfy-Org/Krea-2/resolve/main/loras/krea2_retroanime.safetensors",
+    "size": 469291992
   },
   "krea2_softwatercolor.safetensors": {
     "model": "krea2",
     "label": "Soft Watercolor",
     "trigger": "art deco watercolor style",
-    "url": "https://huggingface.co/Comfy-Org/Krea-2/resolve/main/loras/krea2_softwatercolor.safetensors"
+    "url": "https://huggingface.co/Comfy-Org/Krea-2/resolve/main/loras/krea2_softwatercolor.safetensors",
+    "size": 469291992
   },
   "krea2_sunsetblur.safetensors": {
     "model": "krea2",
     "label": "Sunset Blur",
     "trigger": "ethereal motion blur style",
-    "url": "https://huggingface.co/Comfy-Org/Krea-2/resolve/main/loras/krea2_sunsetblur.safetensors"
+    "url": "https://huggingface.co/Comfy-Org/Krea-2/resolve/main/loras/krea2_sunsetblur.safetensors",
+    "size": 469291992
   },
   "krea2_vintagetarot.safetensors": {
     "model": "krea2",
     "label": "Vintage Tarot",
     "trigger": "vintage tarot style",
-    "url": "https://huggingface.co/Comfy-Org/Krea-2/resolve/main/loras/krea2_vintagetarot.safetensors"
+    "url": "https://huggingface.co/Comfy-Org/Krea-2/resolve/main/loras/krea2_vintagetarot.safetensors",
+    "size": 469291992
   },
   "zimage_pixelart.safetensors": {
     "model": "zimage",
     "label": "Pixel Art",
     "trigger": "Pixel art style.",
-    "url": "https://huggingface.co/tarn59/pixel_art_style_lora_z_image_turbo/resolve/main/pixel_art_style_z_image_turbo.safetensors"
+    "url": "https://huggingface.co/tarn59/pixel_art_style_lora_z_image_turbo/resolve/main/pixel_art_style_z_image_turbo.safetensors",
+    "size": 170128328
   },
   "zimage_clay.safetensors": {
     "model": "zimage",
     "label": "Clay Animation",
     "trigger": "Clay animation, Clay.",
-    "url": "https://huggingface.co/artificialguybr/ClayAnimation-Redmond-ZIMAGE/resolve/main/%5BZImage.Turbo%5DClayAnimation_Redmond.safetensors"
+    "url": "https://huggingface.co/artificialguybr/ClayAnimation-Redmond-ZIMAGE/resolve/main/%5BZImage.Turbo%5DClayAnimation_Redmond.safetensors",
+    "size": 85094904
   },
   "zimage_saturdaymorning.safetensors": {
     "model": "zimage",
     "label": "Saturday Morning",
     "trigger": "cartoon, saturd4ym0rning",
-    "url": "https://huggingface.co/renderartist/Saturday-Morning-Z-Image-Turbo/resolve/main/Saturday_Morning_Z_Image_Turbo_v1_renderartist_1500.safetensors"
+    "url": "https://huggingface.co/renderartist/Saturday-Morning-Z-Image-Turbo/resolve/main/Saturday_Morning_Z_Image_Turbo_v1_renderartist_1500.safetensors",
+    "size": 74465728
   },
   "qwen21_consistency.safetensors": {
     "model": "qwen21",
@@ -77,7 +89,8 @@
       "edit"
     ],
     "label": "Consistency",
-    "url": "https://huggingface.co/ausboss/Qwen-Image-2.1-Consistency-LoRA/resolve/main/qwen-image-2.1-consistency.safetensors"
+    "url": "https://huggingface.co/ausboss/Qwen-Image-2.1-Consistency-LoRA/resolve/main/qwen-image-2.1-consistency.safetensors",
+    "size": 159436496
   },
   "qwen21_outfitswap.safetensors": {
     "model": "qwen21",
@@ -85,7 +98,8 @@
       "edit"
     ],
     "label": "Outfit Swap",
-    "url": "https://huggingface.co/ausboss/Qwen-Image-2.1-Outfit-Swap-Consistency-LoRA/resolve/main/qwen-image-2.1-outfit-swap.safetensors"
+    "url": "https://huggingface.co/ausboss/Qwen-Image-2.1-Outfit-Swap-Consistency-LoRA/resolve/main/qwen-image-2.1-outfit-swap.safetensors",
+    "size": 159436488
   },
   "qwen21_restore.safetensors": {
     "model": "qwen21",
@@ -94,7 +108,8 @@
     ],
     "label": "Restore",
     "trigger": "Restore the photo: remove blur, noise and compression artifacts and recover sharp, natural detail, keeping the same composition, people and colors.",
-    "url": "https://huggingface.co/ausboss/Qwen-Image-2.1-Restore-LoRA/resolve/main/qwen-image-2.1-restore.safetensors"
+    "url": "https://huggingface.co/ausboss/Qwen-Image-2.1-Restore-LoRA/resolve/main/qwen-image-2.1-restore.safetensors",
+    "size": 159436584
   },
   "flux3_consistency.safetensors": {
     "model": "flux3",
@@ -102,7 +117,8 @@
       "edit"
     ],
     "label": "Consistency",
-    "url": "https://huggingface.co/ausboss/FLUX-3-Image-Klein-Consistency-LoRA/resolve/main/flux-3-image-klein-consistency.safetensors"
+    "url": "https://huggingface.co/ausboss/FLUX-3-Image-Klein-Consistency-LoRA/resolve/main/flux-3-image-klein-consistency.safetensors",
+    "size": 160696888
   },
   "flux3_outpaint.safetensors": {
     "model": "flux3",
@@ -111,6 +127,7 @@
     ],
     "label": "Outpaint",
     "trigger": "Outpaint the image: replace the solid gray areas with a seamless continuation of the scene, keeping the existing picture unchanged.",
-    "url": "https://huggingface.co/ausboss/FLUX-3-Image-Klein-Outpaint-LoRA/resolve/main/flux-3-image-klein-outpaint.safetensors"
+    "url": "https://huggingface.co/ausboss/FLUX-3-Image-Klein-Outpaint-LoRA/resolve/main/flux-3-image-klein-outpaint.safetensors",
+    "size": 160697104
   }
 }

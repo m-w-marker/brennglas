@@ -12,9 +12,10 @@
   "class_type": "SaveVideo",
   "inputs": {
    "filename_prefix": "brennglas_ltx25_flf2v",
-   "format": "auto",
-   "format.codec": "auto",
-   "codec": "auto",
+   "format": "mp4",
+   "format.codec": "h264",
+   "format.codec.encoding": "re-encode",
+   "format.codec.encoding.crf": 14,
    "video": [
     "218",
     0
@@ -861,7 +862,7 @@
  "604": {
   "inputs": {
    "string": [
-    "247",
+    "606",
     0
    ],
    "substring": " ",
@@ -883,13 +884,31 @@
     0
    ],
    "on_true": [
-    "247",
+    "606",
     0
    ]
   },
   "class_type": "ComfySwitchNode",
   "_meta": {
    "title": "Switch (PE leer → eigener Prompt)"
+  }
+ },
+ "606": {
+  "class_type": "RegexReplace",
+  "inputs": {
+   "string": [
+    "247",
+    0
+   ],
+   "regex_pattern": "^\\s*(.{60})(.*?)\\s*\\1.*$",
+   "replace": "\\1\\2",
+   "case_insensitive": false,
+   "multiline": false,
+   "dotall": true,
+   "count": 1
+  },
+  "_meta": {
+   "title": "PE-Wiederholung kürzen"
   }
  }
 }

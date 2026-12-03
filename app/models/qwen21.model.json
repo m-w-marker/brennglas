@@ -31,6 +31,7 @@
       "edit": 3.8
     },
     "ramGB": 32,
+    "ramMeasured": true,
     "speedAt": {
       "1": {
         "speed": {
@@ -50,6 +51,21 @@
         "speedEnhanced": {
           "t2i": 3.7,
           "edit": 7.8
+        }
+      },
+      "2·3img": {
+        "speed": {
+          "edit": 1.4
+        }
+      },
+      "2·4img": {
+        "speed": {
+          "edit": 1.4
+        }
+      },
+      "2·5img": {
+        "speed": {
+          "edit": 1.4
         }
       }
     }

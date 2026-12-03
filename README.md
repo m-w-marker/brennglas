@@ -39,8 +39,11 @@ It is also an MCP server, so Claude can direct whole clips for you.
 ## What it does
 
 - Text to image and editing with up to 16 reference images.
-- Consistent characters and products: save one once, put up to three into any scene.
+- Consistent characters and products: save one once, put up to three into any scene. The character sheet comes from the model or from your own photos (kept pixel exact, empty panels filled in), and single panels can be redone.
 - Text to video, image to video, first plus last frame, with sound. Camera presets, or exact camera paths with Wan Fun Camera.
+- Video to video with MiniMax H3: your clip keeps its motion (depth or gray guide), a prompt or a new start image changes the look, the original sound can stay.
+- Edit any frame of a video: drop a clip from your disk or the gallery into an edit model, pick the frame, rework it, then continue video to video from exactly that frame.
+- Prompt templates per model (product shot, architecture, day to night, replace a mannequin in a render, weather or style for H3 video and more), filled in English with the part to change marked.
 - [Layout to video](#layout-to-video): a grey 3D animation sets camera and motion, one rendered frame sets the look.
 - Upscaling of images up to 4× and 16K, and of videos and render sequences to 4K or 8K.
 - Background removal (BiRefNet, Lucida) with transparency, also as a layer mask in the image editor.
@@ -54,8 +57,11 @@ It is also an MCP server, so Claude can direct whole clips for you.
 You need Windows 10 or 11, an NVIDIA GPU with 12 GB or more (tested on 24 GB, simulated on 12 GB) and about 10 GB plus 5 to 50 GB per model. On 12 to 16 GB cards, plan 32 GB RAM for images and 64 GB for video.
 
 1. `git clone https://github.com/m-w-marker/brennglas.git` or download the ZIP. Pick a drive with free space, not your user folder.
-2. Double click `install.bat`. It sets up Node.js, ComfyUI, optionally ffmpeg, and the models you pick (nothing system wide).
+2. Double click `install.bat`. It opens a page in your browser (German or English): pick ComfyUI, the essentials and the models, accept their licenses, press Install. Nothing is installed system wide.
 3. Double click `start.bat`. The gallery starts with eight sample images; Remix shows how each was made.
+
+<img src="screenshots/installer.png" alt="Installer page in the browser: model table with download size, recommended RAM and license per model" width="640"><br>
+The installer page: size, recommended RAM and license per model, pick Recommended, All or single models.
 
 Run `install.bat` again to add models. **Updating:** `git pull` (or unpack the new ZIP over the old folder), then `install.bat` once. Your gallery and settings stay.
 
@@ -73,9 +79,9 @@ Set `COMFY_DIR` in `app\.env` to your portable ComfyUI folder (the one with `pyt
 Start ComfyUI, run `pnpm dev` in `app` and open http://127.0.0.1:5173.
 
 `install.bat` uses your portable [ComfyUI](https://github.com/comfyanonymous/ComfyUI) 0.45 or newer or downloads it (about 2 GB), adds
-ffmpeg ([FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds), GPL, about 90 MB) for cutting and video upscaling, and on request
+as essentials (pre-selected, you can untick them) ffmpeg ([FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds), GPL, about 90 MB) for cutting and video upscaling and
 [VideoHelperSuite](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite) and [WAS Node Suite](https://github.com/WASasquatch/was-node-suite-comfyui)
-for render sequences. For gated models it opens the Hugging Face page and asks once for a read token.
+for the video upscalers and RIFE. For gated models the page links the Hugging Face page and takes a read token once.
 
 </details>
 
@@ -98,7 +104,7 @@ With the built-in MCP server Claude plans a shot list, renders and checks start 
 
 > Make a 15 second spot for our ceramics brand HALDE. Three shots of the blue vase in a calm Japandi living room, golden hour light, our logo in the corner and an end card.
 
-**Connect Claude Desktop:** `install.bat` prints a ready config block at the end. Paste it in Settings → Developer → Edit Config, then restart Claude Desktop completely (also from the tray). Brennglas must be running.<br>
+**Connect Claude Desktop:** `install.bat` shows a ready config block at the end. Paste it in Settings → Developer → Edit Config, then restart Claude Desktop completely (also from the tray). Brennglas must be running.<br>
 **Claude Code:** open the Brennglas folder, `.mcp.json` registers the server.
 
 <details><summary>Config by hand, tools, other clients</summary>
@@ -134,6 +140,7 @@ Each model has its own license; Brennglas shows it before first use. Short summa
 | Krea 2 Turbo | image | [Krea 2 Community](https://huggingface.co/krea/Krea-2-Turbo) | Below USD 1M yearly revenue, with content filters or an equivalent review. |
 | Z-Image Turbo | image | [Apache 2.0](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo) | Yes. |
 | LTX-2.5 22B, Layout-To-Render | video with sound, layout to video | [LTX-2.x Community](https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2_x) | Below USD 10M yearly revenue. |
+| MiniMax H3 Video | video with sound, video to video | [MiniMax H3 Community](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE) | Below USD 20M yearly revenue. Not in the EU, UK, South Korea or USA without approval from MiniMax ([form](https://platform.minimax.io/h3-license)); the installer offers it in a step of its own. |
 | Wan 2.2 Fun Camera 14B | video with camera path | [Apache 2.0](https://huggingface.co/alibaba-pai/Wan2.2-Fun-A14B-Control-Camera) | Yes. |
 | SeedVR2 7B | upscaling | [Apache 2.0](https://huggingface.co/ByteDance-Seed/SeedVR2-7B) | Yes. |
 | RealPLKSR 4× (Nomos2), DAT2 4× (Nomos2 hq) | image upscaling | [CC BY 4.0](https://huggingface.co/Phips/4xNomos2_realplksr_dysample) | Yes, with attribution (Philip Hofmann). |
@@ -143,6 +150,9 @@ Each model has its own license; Brennglas shows it before first use. Short summa
 | RIFE 4.26 | frame interpolation | [MIT](https://huggingface.co/Comfy-Org/frame_interpolation) | Yes. |
 | BiRefNet, Lucida | background removal | [MIT](https://huggingface.co/ZhengPeng7/BiRefNet) | Yes. |
 | Gemma 4 E2B, Qwen 3.5 9B | prompt assistant | [Apache 2.0](https://huggingface.co/Qwen/Qwen3.5-9B) | Yes. |
+
+MiniMax H3 is licensed under the MiniMax H3 Community License Agreement, Copyright © 2026 MiniMax. All Rights Reserved.
+Brennglas asks you to confirm that license before the first H3 video, in the browser and for Claude alike. Label H3 videos you publish as machine-generated (Exhibit A of the license). Report misuse of H3 in Brennglas via the [issues](https://github.com/m-w-marker/brennglas/issues).
 
 Missing a model? [Open an issue](https://github.com/m-w-marker/brennglas/issues).
 
@@ -162,18 +172,20 @@ The RAM column is estimated from the measured memory use, not tested on a comput
 | Krea 2 Turbo | image ~35 s | image ~38 s | 32 GB |
 | FLUX 3 Image Klein | image ~10 s, edit ~24 s | image ~14 s, edit ~28 s | 32 GB |
 | Qwen-Image-2.1 Turbo | image ~9 s, edit ~19 s | image ~26 s, edit ~39 s | 32 GB |
-| LTX-2.5 22B | image to video ~57 s (720p, 5 s; 1080p ~2 min) |  | 64 GB |
+| LTX-2.5 22B | image to video ~44 s (720p, 5 s; 1080p ~2 min) |  | 64 GB |
+| MiniMax H3 Video | text to video ~6 min, image to video ~6.8 min, first + last frame ~7.6 min (~1 MP, 5 s, turbo 8 steps) |  | 64 GB |
 | Wan 2.2 Fun Camera 14B | image to video ~1.6 min (480p, 5 s; 720p ~5.5 min) |  | 64 GB |
 | LTX-2.5 Layout-To-Render | layout to video ~1.7 min (720p, 5 s) |  | 64 GB |
-| SeedVR2 7B | upscale ~13 s (image to 4k) |  | 32 GB |
-| RealPLKSR 4× | upscale ~6 s (2 MP image, 4×, model loaded) |  | 16 GB |
-| DAT2 4× | upscale ~35 s (2 MP image, 4×) |  | 16 GB |
-| SPAN 2× | video upscale ~62 s (100 frames 1080p → 4K) |  | 32 GB |
-| RealPLKSR 2× | video upscale ~4.4 min (100 frames 1080p → 4K) |  | 32 GB |
-| RelayVSR 4× | video upscale ~3 min (100 frames 1080p → 8K) |  | 64 GB |
-| RIFE 4.26 | frame interpolation ~6 s (100 frames 1088² → 48 fps) |  | 16 GB |
-| BiRefNet | background removal ~1 s (12 MP photo, model loaded) |  | 16 GB |
-| Lucida | background removal ~1 s (12 MP photo, model loaded) |  | 16 GB |
+| MiniMax H3 Video to Video | video to video ~8.4 min (~1 MP, 5 s, turbo 8 steps, depth) |  | 64 GB (estimated) |
+| SeedVR2 7B | upscale ~13 s (image to 4k) |  | 32 GB (estimated) |
+| RealPLKSR 4× | upscale ~6 s (2 MP image, 4×, model loaded) |  | 16 GB (estimated) |
+| DAT2 4× | upscale ~35 s (2 MP image, 4×) |  | 16 GB (estimated) |
+| SPAN 2× | video upscale ~62 s (100 frames 1080p → 4K) |  | 32 GB (estimated) |
+| RealPLKSR 2× | video upscale ~4.4 min (100 frames 1080p → 4K) |  | 32 GB (estimated) |
+| RelayVSR 4× | video upscale ~3 min (100 frames 1080p → 8K) |  | 64 GB (estimated) |
+| RIFE 4.26 | frame interpolation ~6 s (100 frames 1088² → 48 fps) |  | 16 GB (estimated) |
+| BiRefNet | background removal ~1 s (12 MP photo, model loaded) |  | 16 GB (estimated) |
+| Lucida | background removal ~1 s (12 MP photo, model loaded) |  | 16 GB (estimated) |
 <!-- model-speed:end -->
 
 ## Model files
@@ -240,6 +252,19 @@ Log in, open the model page and accept the license once. Then their links work i
 
 </details>
 
+<details><summary>MiniMax H3 Video</summary>
+
+| File | Folder | Purpose |
+|---|---|---|
+| [minimax_h3_fl2va_pruned_int8_convrot.safetensors](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors) | `diffusion_models` | model |
+| [minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/loras/minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors) | `loras` | LoRA |
+| [minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors) | `loras` | LoRA |
+| [qwen3vl_32b_minimax_h3_int8_convrot.safetensors](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors) | `text_encoders` | text encoder |
+| [minimax_h3_audio_vae_fp32.safetensors](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_audio_vae_fp32.safetensors) | `vae` | VAE |
+| [minimax_h3_video_vae_int8_convrot.safetensors](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_video_vae_int8_convrot.safetensors) | `vae` | VAE |
+
+</details>
+
 <details><summary>Wan 2.2 Fun Camera 14B</summary>
 
 | File | Folder | Purpose |
@@ -263,6 +288,21 @@ Log in, open the model page and accept the license once. Then their links work i
 | [ltx-2.5-22b-ic-lora-layout-to-render-1.0.safetensors](https://huggingface.co/Lightricks/LTX-2.5-22b-IC-LoRA-Layout-To-Render/resolve/main/ltx-2.5-22b-ic-lora-layout-to-render-1.0.safetensors) | `loras` | LoRA |
 | [gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors](https://huggingface.co/Lightricks/LTX-2.5/resolve/main/text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors) | `text_encoders` | text encoder |
 | [ltx-2.5-video-vae-bf16.safetensors](https://huggingface.co/Lightricks/LTX-2.5/resolve/main/vae/ltx-2.5-video-vae-bf16.safetensors) | `vae` | VAE |
+
+</details>
+
+<details><summary>MiniMax H3 Video to Video</summary>
+
+| File | Folder | Purpose |
+|---|---|---|
+| [minimax_h3_fl2va_pruned_int8_convrot.safetensors](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors) | `diffusion_models` | model |
+| [depth_anything_3_mono_large.safetensors](https://huggingface.co/Comfy-Org/Depth-Anything-3/resolve/main/geometry_estimation/depth_anything_3_mono_large.safetensors) | `geometry_estimation` | depth model |
+| [minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/loras/minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors) | `loras` | LoRA |
+| [minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors) | `loras` | LoRA |
+| [minimax_h3_fun_controlnet_union_2.0_pruned_int8_convrot.safetensors](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/model_patches/minimax_h3_fun_controlnet_union_2.0_pruned_int8_convrot.safetensors) | `model_patches` | ControlNet |
+| [qwen3vl_32b_minimax_h3_int8_convrot.safetensors](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors) | `text_encoders` | text encoder |
+| [minimax_h3_audio_vae_fp32.safetensors](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_audio_vae_fp32.safetensors) | `vae` | VAE |
+| [minimax_h3_video_vae_int8_convrot.safetensors](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_video_vae_int8_convrot.safetensors) | `vae` | VAE |
 
 </details>
 

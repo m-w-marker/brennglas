@@ -20,13 +20,27 @@
     }
   },
   "bench": {
+    "stage": "720p·5s",
     "speed": {
-      "i2v": 5.6
+      "i2v": 4.3
     },
     "basis": {
       "de": "720p, 5 s; 1080p ~2 min",
       "en": "720p, 5 s; 1080p ~2 min"
     },
-    "ramGB": 64
+    "ramGB": 64,
+    "ramMeasured": true,
+    "speedAt": {
+      "480p·5s": {
+        "speed": {
+          "i2v": 1.9
+        }
+      },
+      "1080p·5s": {
+        "speed": {
+          "i2v": 11.1
+        }
+      }
+    }
   }
 }

@@ -1,0 +1,288 @@
+{
+  "name": "h3v2v-v2v",
+  "label": {
+    "de": "Video to Video",
+    "en": "Video to Video"
+  },
+  "submit": {
+    "de": "Video erzeugen",
+    "en": "Generate video"
+  },
+  "inputs": {
+    "image": {
+      "node": "IN_IMAGE",
+      "field": "image",
+      "type": "image",
+      "label": {
+        "de": "Erstes Frame (holt Brennglas aus dem Quellvideo; bearbeitete Fassung hier hineinziehen)",
+        "en": "First frame (taken from the source video; drop your edited version here)"
+      }
+    },
+    "source": {
+      "node": "IN_SOURCE",
+      "field": "video",
+      "type": "video",
+      "label": {
+        "de": "Quellvideo",
+        "en": "Source video"
+      },
+      "hint": {
+        "de": "Wird auf 24 fps gebracht und auf das Format des ersten Frames beschnitten. Ab dem Start muss es die gewählte Länge plus bis zu 0,7 s abdecken.",
+        "en": "Converted to 24 fps and cropped to the first frame's format. From the start it must cover the chosen length plus up to 0.7 s."
+      },
+      "cover": {
+        "startFrame": "start",
+        "length": "duration",
+        "margin": 0.7,
+        "audioIf": "keepAudio"
+      }
+    },
+    "start": {
+      "node": "IN_START",
+      "field": "value",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 1000000,
+      "label": {
+        "de": "Start-Frame",
+        "en": "Start frame"
+      },
+      "hint": {
+        "de": "Gezählt ab 0 in der Bildrate des Quellvideos. Brennglas holt diesen Frame ins Bildfeld oben.",
+        "en": "Counted from 0 in the source video's frame rate. Brennglas puts this frame into the image field above."
+      },
+      "frameOf": "source",
+      "frameTo": "image"
+    },
+    "sourceFps": {
+      "node": "IN_SOURCE_FPS",
+      "field": "value",
+      "type": "float",
+      "default": 24,
+      "min": 1,
+      "max": 1000,
+      "hidden": true,
+      "fpsOf": "source"
+    },
+    "prompt": {
+      "node": "IN_PROMPT",
+      "field": "value",
+      "type": "string",
+      "label": {
+        "de": "Prompt",
+        "en": "Prompt"
+      },
+      "placeholder": {
+        "de": "Das fertige Video, z. B. „the same forest on a snowy winter day …“ – englisch wirkt am besten",
+        "en": "The finished video, e.g. \"the same forest on a snowy winter day …\""
+      },
+      "templates": [
+        {
+          "label": {
+            "de": "Jahreszeit wechseln",
+            "en": "Change the season"
+          },
+          "hint": {
+            "de": "Das Quellvideo in einer anderen Jahreszeit. Erstes Frame vorher per Bearbeiten umarbeiten (Vorlage „Jahreszeit ändern“), Steuerung Depth. Ton nur mit „Originalton übernehmen“.",
+            "en": "The source video in another season. Edit the first frame beforehand (template “Change the season”), control Depth. Sound only with “Keep original audio”."
+          },
+          "text": "[Subject and motion as in the source video, e.g. A red deer stag with large antlers walks slowly through the forest and lowers its head to graze, two deer rest nearby] in [season, e.g. a snowy winter forest]. [How the season shows, e.g. Fresh white snow covers the ground and the branches, the trees are bare and frosted], [light, e.g. soft overcast winter light], [camera as in the source video, e.g. the handheld camera pans slowly to the right]."
+        },
+        {
+          "label": {
+            "de": "Figur tauschen",
+            "en": "Swap a figure"
+          },
+          "hint": {
+            "de": "Eine Figur im Quellvideo wird durch eine andere ersetzt, Bewegung und Kamera bleiben. Erstes Frame vorher per Bearbeiten umarbeiten (neue Figur an derselben Stelle).",
+            "en": "A figure in the source video is replaced by another, motion and camera stay. Edit the first frame beforehand (new figure in the same place)."
+          },
+          "text": "[The new figure, e.g. A man in a full-body bright yellow banana costume with a brown stem on top, black gloves and white sneakers] [motion as in the source video, e.g. walks calmly towards the bar, then stops and nods to the barista] in [place, e.g. a cozy bar lounge with glowing bottle shelves]. [What stays, e.g. The barista, the armchairs and the bar] stay as in the source video, [light, e.g. warm evening light], [camera as in the source video, e.g. the camera drifts slowly]."
+        },
+        {
+          "label": {
+            "de": "Stil ändern",
+            "en": "Change the style"
+          },
+          "hint": {
+            "de": "Das Quellvideo in einem anderen Bildstil (Zeichentrick, Aquarell, Knetanimation). Erstes Frame vorher per Bearbeiten im neuen Stil umarbeiten.",
+            "en": "The source video in another visual style (cartoon, watercolor, claymation). Edit the first frame into the new style beforehand."
+          },
+          "text": "[Style, e.g. 2D-animated, hand-drawn with clean outlines and soft watercolor colors]. [Subject and motion as in the source video, e.g. A young woman in a yellow raincoat walks along a rainy harbour promenade], [setting, e.g. boats and grey water beside her, light rain], [camera as in the source video, e.g. the camera tracks alongside her]. The whole video keeps this drawn style in every frame."
+        }
+      ]
+    },
+    "control": {
+      "node": "IN_CONTROL",
+      "field": "value",
+      "type": "enum",
+      "default": "depth",
+      "options": [
+        "depth",
+        "gray"
+      ],
+      "label": {
+        "de": "Steuerung",
+        "en": "Control"
+      },
+      "optionLabels": {
+        "depth": {
+          "de": "Depth (Form, sauberste Flächen)",
+          "en": "Depth (shape, cleanest surfaces)"
+        },
+        "gray": {
+          "de": "Gray (Helligkeit, hält feine Muster)",
+          "en": "Gray (brightness, keeps fine patterns)"
+        }
+      },
+      "optionHints": {
+        "gray": {
+          "de": "Muster des Originals (z. B. Laub) können durchscheinen.",
+          "en": "Patterns of the original (e.g. leaves) may show through."
+        }
+      }
+    },
+    "strength": {
+      "node": "IN_STRENGTH",
+      "field": "value",
+      "type": "float",
+      "default": 0.7,
+      "min": 0.6,
+      "max": 1,
+      "step": 0.05,
+      "label": {
+        "de": "Stärke der Führung",
+        "en": "Guidance strength"
+      },
+      "hint": {
+        "de": "Unter 0,6 erfindet H3 eigene Bewegung.",
+        "en": "Below 0.6 H3 invents its own motion."
+      }
+    },
+    "guide": {
+      "node": "IN_GUIDE",
+      "field": "value",
+      "type": "float",
+      "default": 0.6,
+      "min": 0.3,
+      "max": 1,
+      "step": 0.05,
+      "label": {
+        "de": "Führung bis",
+        "en": "Guidance until"
+      },
+      "hint": {
+        "de": "Anteil der Rechenschritte mit Führung: früh loslassen gibt mehr eigene Details.",
+        "en": "Share of steps with guidance: letting go early leaves more own detail."
+      }
+    },
+    "keepAudio": {
+      "node": "IN_KEEP_AUDIO",
+      "field": "value",
+      "type": "bool",
+      "default": false,
+      "label": {
+        "de": "Originalton übernehmen",
+        "en": "Keep original audio"
+      },
+      "hint": {
+        "de": "Ohne bleibt das Video stumm: mit Führung erzeugt H3 keinen Ton. Das Quellvideo braucht dafür eine Tonspur.",
+        "en": "Without it the video stays silent: with guidance H3 makes no sound. Needs a source video with sound."
+      }
+    },
+    "duration": {
+      "node": "IN_DURATION",
+      "field": "value",
+      "type": "int",
+      "default": 5,
+      "min": 4,
+      "max": 8,
+      "label": {
+        "de": "Länge",
+        "en": "Length"
+      },
+      "presets": [
+        {
+          "label": "4 s",
+          "value": 4
+        },
+        {
+          "label": "5 s",
+          "value": 5
+        },
+        {
+          "label": "8 s",
+          "value": 8
+        }
+      ]
+    },
+    "fast": {
+      "node": "IN_FAST",
+      "field": "value",
+      "type": "bool",
+      "default": false,
+      "label": {
+        "de": "Schnell (4 statt 8 Schritte)",
+        "en": "Fast (4 instead of 8 steps)"
+      },
+      "hint": {
+        "de": "Etwa doppelt so schnell, dafür mehr Kontrast; höchstens 768 px an der kurzen Kante (Turbo 4 ist auf 768p trainiert).",
+        "en": "About twice as fast, with more contrast; at most 768 px on the short side (turbo 4 is trained at 768p)."
+      }
+    },
+    "loraStrength": {
+      "node": "IN_LORA_STRENGTH",
+      "field": "value",
+      "type": "float",
+      "default": 1,
+      "min": 0.5,
+      "max": 1,
+      "step": 0.05,
+      "advanced": true,
+      "label": {
+        "de": "Turbo-Stärke",
+        "en": "Turbo strength"
+      },
+      "hint": {
+        "de": "Unter 1 dämpft den Kontrast, kostet etwas Schärfe.",
+        "en": "Below 1 softens the contrast at some cost of sharpness."
+      }
+    },
+    "seed": {
+      "node": "IN_SEED",
+      "field": "noise_seed",
+      "type": "int",
+      "random": true,
+      "min": 0,
+      "max": 4294967295,
+      "label": "Seed",
+      "advanced": true
+    },
+    "size": {
+      "node": "IN_SIZE",
+      "field": "megapixels",
+      "type": "float",
+      "default": 1,
+      "min": 0.1,
+      "max": 1,
+      "hidden": true,
+      "fit": {
+        "from": "image",
+        "area": 1032192,
+        "short": {
+          "if": "fast",
+          "max": 768
+        }
+      }
+    }
+  },
+  "outputs": {
+    "image": {
+      "node": "OUT_IMAGE"
+    },
+    "video": {
+      "node": "OUT_VIDEO"
+    }
+  }
+}

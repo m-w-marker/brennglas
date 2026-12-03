@@ -1,4 +1,4 @@
-import type { DurationStats, FieldSpec, Figure, Text, GenerateRequest, Generation, ImageSource, Mode, ModelInfo, ParamValue, WorkflowInfo } from '@brennglas/shared';
+import { benchStage, coverFit, parseStage, type DurationStats, type FieldSpec, type Figure, type Text, type GenerateRequest, type Generation, type ImageSource, type Mode, type ModelInfo, type ParamValue, type PromptTemplate, type WorkflowInfo } from '@brennglas/shared';
 import { api, GEN_DRAG, imageUrl, refUrl, videoUrl } from '../api.ts';
 import { fillRange, copyText, h } from '../dom.ts';
 import { lang, t, tx } from '../i18n.ts';
@@ -10,6 +10,16 @@ interface Item {
   src: { kind: 'file'; file: Blob } | ImageSource;
   url: string;
   name: string;
+  /** Video (Galerie oder Platte): Bildrate und Frame-Zahl für den Frame-Zähler der Kachel, Maße für den Upscale-Faktor. */
+  clip?: { fps: number; frames: number; width?: number; height?: number };
+}
+
+/** Ein Video, das noch hochlädt; zieht beim Modellwechsel mit in die neue Leiste um (drain → follow). */
+interface Upload {
+  file: File;
+  pct: number;
+  redraw: () => void;
+  done: Promise<{ source: string; clip: NonNullable<Item['clip']> }>;
 }
 
 interface Field {
@@ -27,8 +37,10 @@ interface ImageField {
   set(items: Item[]): void;
   add(it: Item): void;
   take(f: Blob | null | undefined, name?: string): void;
-  /** Leert die Leiste und gibt die Bilder heraus, für den Umzug in ein anderes Formular. */
-  drain(): Item[];
+  /** Leert die Leiste und gibt Bilder und laufende Uploads heraus, für den Umzug in ein anderes Formular. */
+  drain(): { items: Item[]; uploads: Upload[] };
+  /** Laufenden Upload übernehmen: Fortschritt hier zeigen, fertig hier ablegen. */
+  follow(u: Upload): void;
   /** Höchstzahl ändern, ohne Bilder zu verwerfen (Szene: Figuren belegen Referenzplätze). */
   limit(n: number): void;
 }
@@ -92,6 +104,47 @@ export interface Tool {
 }
 
 const lbl = (spec: FieldSpec, key: string) => h('span', { class: 'lbl' }, tx(spec.label) ?? key);
+
+/** Vorlage füllt den Prompt vor; eigener Text wird nur nach Rückfrage ersetzt, die erste [Stelle] ist danach markiert. */
+function templateField(list: PromptTemplate[], prompt: HTMLTextAreaElement, sound: () => Field | undefined): HTMLElement {
+  const sel = h('select', {}, h('option', { value: '' }, t('tpl.none')), ...list.map((x, i) => h('option', { value: String(i) }, x.label[lang])));
+  const hint = h('small', { class: 'opt-hint hidden' });
+  let prev = '';
+  // Pfeiltasten im geschlossenen select lösen change aus: dann bleibt der Fokus hier (WCAG 3.2.2)
+  let byKey = false;
+  const showHint = () => {
+    const tpl = list[Number(sel.value)];
+    hint.textContent = sel.value && tpl ? `${tpl.hint[lang]} ${t('tpl.fill')}` : '';
+    hint.classList.toggle('hidden', !hint.textContent);
+  };
+  // Prompt inzwischen ausgefüllt oder von außen gesetzt (Weiter bearbeiten, Remix): sonst löst dieselbe Vorlage kein change aus
+  const sync = () => {
+    if (sel.value && list[Number(sel.value)]?.text !== prompt.value) {
+      sel.value = prev = '';
+      showHint();
+    }
+  };
+  sel.addEventListener('keydown', () => { byKey = true; });
+  sel.addEventListener('pointerdown', () => { byKey = false; sync(); });
+  sel.addEventListener('focus', sync);
+  sel.addEventListener('change', () => {
+    const tpl = sel.value ? list[Number(sel.value)] : undefined;
+    const own = prompt.value.trim() !== '' && !list.some((x) => x.text === prompt.value);
+    if (tpl && own && !window.confirm(t('tpl.replace'))) sel.value = prev;
+    else if (tpl) {
+      prompt.value = tpl.text;
+      if (tpl.sound !== undefined) sound()?.set(tpl.sound);
+      const m =/\[[^\]]*\]/.exec(tpl.text);
+      if (!byKey) {
+        prompt.focus();
+        if (m) prompt.setSelectionRange(m.index, m.index + m[0].length);
+      }
+    }
+    prev = sel.value;
+    showHint();
+  });
+  return h('label', {}, h('span', { class: 'lbl' }, t('tpl.label')), sel, hint);
+}
 
 function selectField(key: string, spec: FieldSpec): Field {
   const sel = h('select', {}, ...(spec.options ?? []).map((o) => h('option', { value: o, selected: o === spec.default }, tx(spec.optionLabels?.[o]) ?? o)));
@@ -173,6 +226,7 @@ async function itemSize(it: Item): Promise<{ w: number; h: number } | null> {
       const g = await api.generation(it.src.id);
       return g.width && g.height ? { w: g.width, h: g.height } : null;
     }
+    if (it.src.kind === 'video') return it.clip?.width && it.clip.height ? { w: it.clip.width, h: it.clip.height } : null;
     if (it.src.kind === 'input' && it.src.index === 0) {
       const s = await api.inputSize(it.src.id);
       return s.width && s.height ? { w: s.width, h: s.height } : null;
@@ -336,8 +390,16 @@ function imageBar(key: string, spec: FieldSpec, max: number, token: string, onEr
   let list: Item[] = [];
   let cap = max;
   let dragFrom: number | null = null;
-  const fileInput = h('input', { type: 'file', accept: 'image/*', multiple: max > 1, class: 'hidden' });
+  const fileInput = h('input', { type: 'file', accept: 'image/*,video/mp4,video/webm,video/quicktime,.mkv', multiple: max > 1, class: 'hidden' });
   const box = h('div', { class: 'imgbar' });
+  // Laufende Video-Uploads; epoch verwirft die, deren Leiste inzwischen neu gesetzt wurde
+  const uploads = new Map<number, Upload>();
+  let uploadSeq = 0;
+  let epoch = 0;
+  const status = h('small', { class: 'opt-hint' });
+  const drawStatus = () => { status.textContent = [...uploads.values()].map((u) => t('srcv.uploading', { name: u.file.name, pct: u.pct })).join(' · '); };
+  // Neuer Stand der Leiste: laufende Uploads verfallen und fallen sofort aus Anzeige, Zählung und Umzug (drain)
+  const bump = () => { epoch++; uploads.clear(); drawStatus(); };
   const hint = max > 1 && token ? h('p', { class: 'bar-hint' }, t('bar.hint', { n: max, a: refToken(token, 2), b: refToken(token, 3) })) : null;
 
   // Nach dem Hochladen ist src kein 'file' mehr, die Vorschau-URL bleibt aber ein Blob
@@ -358,10 +420,12 @@ function imageBar(key: string, spec: FieldSpec, max: number, token: string, onEr
     const tiles = list.map((it, i) => {
       const rm = h('button', { type: 'button', class: 'drop-clear', title: t('drop.remove') }, '×');
       rm.addEventListener('click', (e) => { e.stopPropagation(); release(it); list.splice(i, 1); render(); });
+      const video = it.src.kind === 'video' || it.url.endsWith('/video') ? h('video', { src: it.url, muted: true, preload: 'auto' }) : null;
       const tile = h('div', { class: i === 0 ? 'bar-tile main' : 'bar-tile', draggable: max > 1, title: it.name },
-        h('img', { src: it.url, alt: '' }),
+        video ?? h('img', { src: it.url, alt: '' }),
         max > 1 ? h('span', { class: 'bar-n' }, String(i + 1)) : null,
-        max === 1 ? h('span', { class: 'drop-name' }, it.name) : null, rm);
+        max === 1 ? h('span', { class: 'drop-name' }, it.name) : null,
+        video && (it.src.kind === 'output' || it.src.kind === 'video') ? frameCounter(it.src, it.clip, video) : null, rm);
       tile.addEventListener('dragstart', (e) => { dragFrom = i; e.dataTransfer?.setData('text/plain', String(i)); });
       tile.addEventListener('dragend', () => { dragFrom = null; });
       tile.dataset.i = String(i);
@@ -374,6 +438,8 @@ function imageBar(key: string, spec: FieldSpec, max: number, token: string, onEr
 
   function add(it: Item) {
     if (max === 1) {
+      // Das zuletzt Hineingelegte gilt: ein noch laufender Upload überschreibt es später nicht
+      bump();
       list.forEach(release);
       list = [];
     }
@@ -385,8 +451,35 @@ function imageBar(key: string, spec: FieldSpec, max: number, token: string, onEr
 
   function take(f: Blob | null | undefined, fallback = t('drop.pasted')) {
     if (!f) return;
+    if (f instanceof File && VIDEO_NAME.test(f.name)) return takeVideo(f);
     if (!f.type.startsWith('image/')) return onError(t('drop.notImage'));
     add({ src: { kind: 'file', file: f }, url: URL.createObjectURL(f), name: f instanceof File ? f.name : fallback });
+  }
+
+  /** Video von der Platte: sofort hochladen wie im Video-Feld (gleiche ID), dann Kachel mit Frame-Zähler; der Server zieht den Frame. */
+  function takeVideo(f: File) {
+    if (max > 1 && list.length + uploads.size >= cap) return onError(t('bar.full', { n: cap }));
+    const u: Upload = {
+      file: f, pct: 0, redraw: () => {},
+      done: api.uploadVideo(f, (share) => { u.pct = Math.round(share * 100); u.redraw(); })
+        .then(async (r) => ({ source: r.inputId, clip: await api.videoFrame(r.inputId, 0, false) })),
+    };
+    follow(u);
+  }
+
+  function follow(u: Upload) {
+    // Einzelfeld: der neue Upload ersetzt, was vorher lief oder lag
+    if (max === 1) bump();
+    onError('');
+    const key = ++uploadSeq;
+    const mine = epoch;
+    uploads.set(key, u);
+    u.redraw = drawStatus;
+    drawStatus();
+    u.done
+      .then((r) => { if (mine === epoch) add({ src: { kind: 'video', source: r.source }, url: URL.createObjectURL(u.file), name: u.file.name, clip: r.clip }); })
+      .catch((e: Error) => { if (mine === epoch) onError(t('bar.videoFailed', { name: u.file.name, error: e.message })); })
+      .finally(() => { uploads.delete(key); drawStatus(); });
   }
 
   box.addEventListener('dragover', (e) => { e.preventDefault(); box.classList.add('over'); });
@@ -403,23 +496,59 @@ function imageBar(key: string, spec: FieldSpec, max: number, token: string, onEr
       dragFrom = null;
       return render();
     }
-    if (gen) return add({ src: { kind: 'output', id: gen }, url: imageUrl(gen, 'thumb'), name: t('src.gallery') });
+    // Video: das Backend nimmt den gewählten Frame, das Vorschaubild wäre der mittlere – die Kachel zeigt darum das Video auf diesem Frame
+    if (gen) return void api.generation(gen).catch(() => null).then(async (g) => {
+      const clip = g?.video ? await api.videoFrame(gen, 0, false).catch(() => undefined) : undefined;
+      add({ src: { kind: 'output', id: gen }, url: g?.video ? videoUrl(gen) : imageUrl(gen, 'thumb'), name: t('src.gallery'), ...(clip ? { clip } : {}) });
+    });
     for (const file of [...(e.dataTransfer?.files ?? [])]) take(file);
   });
   fileInput.addEventListener('change', () => { for (const file of [...(fileInput.files ?? [])]) take(file); fileInput.value = ''; });
 
   render();
   return {
-    el: h('div', { class: 'field' }, lbl(spec, key), box, hint, fileInput),
+    el: h('div', { class: 'field' }, lbl(spec, key), box, status, hint, fileInput),
     max,
     get: () => list,
-    set: (items) => { list.forEach(release); items.slice(max).forEach(release); list = items.slice(0, max); render(); },
+    set: (items) => { bump(); list.forEach(release); items.slice(max).forEach(release); list = items.slice(0, max); render(); },
     add,
     take,
-    drain: () => { const out = list; list = []; render(); return out; },
+    follow,
+    drain: () => {
+      const out = { items: list, uploads: [...uploads.values()] };
+      bump();
+      list = [];
+      render();
+      return out;
+    },
     // Zu viele bleiben stehen und der Server meldet es – stilles Wegwerfen verlöre Bilder
     limit: (n) => { cap = Math.min(max, Math.max(0, n)); render(); },
   };
+}
+
+/** Zeit eines Frames in der Bildrate der Quelle, dieselbe Zeile wie beim Start-Frame von Video zu Video. */
+const frameText = (frame: number, r: { fps: number; frames: number }) => t('frame.at', {
+  s: (frame / r.fps).toLocaleString(lang, { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+  fps: r.fps.toLocaleString(lang, { maximumFractionDigits: 2 }), n: r.frames,
+});
+
+/** Frame-Zähler einer Video-Kachel: der Frame geht als src.frame an den Server (gezählt wie Start bei Video zu Video), die Kachel springt mit. */
+function frameCounter(src: { frame?: number }, clip: Item['clip'], video: HTMLVideoElement): HTMLElement {
+  const last = clip ? clip.frames - 1 : undefined;
+  const input = h('input', { type: 'number', min: 0, max: last, step: 1, value: String(src.frame ?? 0) });
+  const note = h('small', { class: 'opt-hint' });
+  const show = () => {
+    const n = Math.min(Math.max(0, Math.floor(Number(input.value) || 0)), last ?? Infinity);
+    src.frame = n;
+    if (!clip) return;
+    note.textContent = frameText(n, clip);
+    // grenze: Kachel zeigt Frame n; bei Quellen außer 24/25 fps greift der Loader mitunter den nächsten, Server und Video zu Video gleich
+    video.currentTime = (n + 0.5) / clip.fps;
+  };
+  input.addEventListener('input', show);
+  input.addEventListener('change', () => { input.value = String(src.frame ?? 0); });
+  show();
+  return h('label', { class: 'bar-frame' }, h('span', { class: 'lbl' }, t('bar.frame')), input, note);
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -430,11 +559,13 @@ function videoField(key: string, spec: FieldSpec, onError: (msg: string) => void
   let url = '';
   // Zählt jede Änderung: eine Upload-Antwort zu einem inzwischen ersetzten Video wird verworfen
   let ticket = 0;
-  const fileInput = h('input', { type: 'file', accept: 'video/mp4,video/webm,video/quicktime', class: 'hidden' });
+  const fileInput = h('input', { type: 'file', accept: 'video/mp4,video/webm,video/quicktime,.mkv', class: 'hidden' });
   const box = h('div', { class: 'imgbar' });
   const release = () => { if (url.startsWith('blob:')) URL.revokeObjectURL(url); url = ''; };
 
   function render(name = '') {
+    // Wert hat sich geändert (Upload fertig, Galerie, entfernt): frameWiring holt den Start-Frame
+    box.dispatchEvent(new Event('video-change', { bubbles: true }));
     if (value === undefined) {
       const empty = h('div', { class: 'drop', tabindex: 0 }, h('div', { class: 'drop-text' }, h('strong', {}, t('vid.title')), t('vid.sub')));
       empty.addEventListener('click', () => fileInput.click());
@@ -444,20 +575,19 @@ function videoField(key: string, spec: FieldSpec, onError: (msg: string) => void
     const rm = h('button', { type: 'button', class: 'drop-clear', title: t('drop.remove') }, '×');
     rm.addEventListener('click', () => { ticket++; release(); value = undefined; render(); });
     const preview = url ? h('video', { src: url, muted: true, loop: true, autoplay: true, playsinline: true }) : null;
-    // das muted-Attribut per setAttribute schaltet den Ton nicht ab, nur die Eigenschaft
-    if (preview) preview.muted = true;
     box.replaceChildren(h('div', { class: 'bar-tile main' }, preview, h('span', { class: 'drop-name' }, name), rm));
   }
 
   function take(f: File | undefined) {
     if (!f) return;
-    if (!f.type.startsWith('video/')) return onError(t('vid.notVideo'));
+    // Endung wie im Bildfeld: .mkv kommt unter Windows oft ohne Typ
+    if (!VIDEO_NAME.test(f.name) && !f.type.startsWith('video/')) return onError(t('vid.notVideo'));
     onError('');
     release();
     value = undefined;
     const mine = ++ticket;
     box.replaceChildren(h('div', { class: 'drop' }, h('div', { class: 'drop-text' }, t('vid.uploading'))));
-    void api.upload(f).then((u) => {
+    void api.uploadVideo(f, () => {}).then((u) => {
       if (mine !== ticket) return;
       value = u.inputId;
       url = URL.createObjectURL(f);
@@ -487,6 +617,52 @@ function videoField(key: string, spec: FieldSpec, onError: (msg: string) => void
 
   render();
   return { el: h('div', { class: 'field' }, lbl(spec, key), box, fileInput, spec.hint ? h('small', { class: 'opt-hint' }, tx(spec.hint) ?? '') : null), get: () => value, set };
+}
+
+/** Start-Frame (frameOf): Zeit in der Bildrate der Quelle daneben; den Frame legt das Backend als Galerie-Bild ins Bildfeld, solange dort kein eigenes liegt. */
+function frameWiring(start: Field, video: Field, bar: ImageField | undefined, onError: (msg: string) => void, cover?: { length: Field; margin: number }) {
+  const note = h('small', { class: 'opt-hint' });
+  const short = h('small', { class: 'opt-hint frame-short' });
+  start.el.append(note, short);
+  let auto: string | null = null;
+  let timer = 0;
+  let ticket = 0;
+  // Ersetzt wird nur ein leeres Bildfeld oder der zuletzt selbst geholte Frame, nie ein eigenes (bearbeitetes) Bild
+  const ours = () => {
+    const items = bar?.get() ?? [];
+    const first = items[0]?.src;
+    return !!bar && (items.length === 0 || (items.length === 1 && first?.kind === 'output' && first.id === auto));
+  };
+  const run = () => {
+    const source = video.get();
+    const frame = Number(start.get() ?? 0);
+    const mine = ++ticket;
+    note.textContent = '';
+    short.textContent = '';
+    if (typeof source !== 'string' || !Number.isInteger(frame) || frame < 0) return;
+    api.videoFrame(source, frame, ours()).then((r) => {
+      if (mine !== ticket) return;
+      note.textContent = frameText(frame, r);
+      // Gleiche Rechnung wie der Server vor dem Rechnen (videoFitError), nur schon beim Einstellen sichtbar
+      if (cover) {
+        const length = Number(cover.length.get());
+        const fit = coverFit({ frame, fps: r.fps, duration: r.duration, length, margin: cover.margin });
+        const n1 = (x: number) => x.toLocaleString(lang, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+        const vars = { have: n1(Math.max(0, fit.have)), len: length, need: n1(fit.need), margin: n1(cover.margin), max: fit.latest };
+        if (!fit.ok) short.textContent = t(fit.latest >= 0 ? 'frame.shortStart' : 'frame.shortVideo', vars);
+      }
+      if (r.id && bar && ours()) {
+        auto = r.id;
+        bar.set([{ src: { kind: 'output', id: r.id }, url: imageUrl(r.id, 'thumb'), name: t('frame.name', { n: frame }) }]);
+      }
+    }).catch((e: Error) => { if (mine === ticket) onError(e.message); });
+  };
+  const later = () => { clearTimeout(timer); timer = window.setTimeout(run, 600); };
+  video.el.addEventListener('video-change', later);
+  start.el.addEventListener('input', later);
+  cover?.length.el.addEventListener('click', later);
+  const set = start.set;
+  start.set = (v) => { set(v); later(); };
 }
 
 const VIDEO_NAME = /\.(mp4|mov|mkv|webm)$/i;
@@ -540,9 +716,9 @@ function sourceField(key: string, spec: FieldSpec, onError: (msg: string) => voi
   };
 }
 
-const MODES: readonly Mode[] = ['t2i', 'edit', 't2v', 'i2v', 'flf2v', 'l2v', 'upscale', 'video', 'interp', 'prompt', 'cutout'];
+const MODES: readonly Mode[] = ['t2i', 'edit', 't2v', 'i2v', 'flf2v', 'l2v', 'v2v', 'upscale', 'video', 'interp', 'prompt', 'cutout'];
 const MODE_KEY = {
-  t2i: 'mode.t2i', edit: 'mode.edit', upscale: 'mode.upscale', video: 'mode.video', t2v: 'mode.t2v', i2v: 'mode.i2v', flf2v: 'mode.flf2v', l2v: 'mode.l2v', prompt: 'mode.prompt', cutout: 'mode.cutout', interp: 'mode.interp',
+  t2i: 'mode.t2i', edit: 'mode.edit', upscale: 'mode.upscale', video: 'mode.video', t2v: 'mode.t2v', i2v: 'mode.i2v', flf2v: 'mode.flf2v', l2v: 'mode.l2v', v2v: 'mode.v2v', prompt: 'mode.prompt', cutout: 'mode.cutout', interp: 'mode.interp',
 } as const;
 const PICK = 'brennglas.model';
 
@@ -553,7 +729,7 @@ const GROUP_KEY = {
   cutout: 'group.cutout', text: 'group.text',
 } as const;
 const groupOf = (m: ModelInfo): (typeof GROUPS)[number] =>
-  m.modes.t2i || m.modes.edit ? 'image' : m.modes.t2v || m.modes.i2v || m.modes.l2v ? 'movie' : m.modes.prompt ? 'text' : m.modes.cutout ? 'cutout'
+  m.modes.t2i || m.modes.edit ? 'image' : m.modes.t2v || m.modes.i2v || m.modes.l2v || m.modes.v2v ? 'movie' : m.modes.prompt ? 'text' : m.modes.cutout ? 'cutout'
     : m.modes.interp ? 'interp' : m.modes.video ? 'upscaleVideo' : 'upscaleImage';
 
 function remembered(): string | null {
@@ -592,6 +768,7 @@ function buildForm(wf: WorkflowInfo, send: () => void, setError: (msg: string) =
       prompt.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send();
       });
+      if (spec.templates?.length) section.append(templateField(spec.templates, prompt, () => fields.get('sound')));
       section.append(h('label', {}, lbl(spec, key), prompt));
       continue;
     }
@@ -640,6 +817,12 @@ function buildForm(wf: WorkflowInfo, send: () => void, setError: (msg: string) =
     sw.set = (v) => { set(v); sync(); };
     sw.el.addEventListener('change', sync);
     sync();
+  }
+  for (const [key, spec] of Object.entries(wf.inputs)) {
+    const start = fields.get(key), video = spec.frameOf ? fields.get(spec.frameOf) : undefined;
+    const cover = spec.frameOf ? wf.inputs[spec.frameOf]?.cover : undefined;
+    const length = cover?.length ? fields.get(cover.length) : undefined;
+    if (start && video) frameWiring(start, video, image && image.key === spec.frameTo ? image.field : undefined, setError, length ? { length, margin: cover?.margin ?? 0 } : undefined);
   }
   if (factor && image) {
     const f = factor, bar = image.field;
@@ -736,8 +919,8 @@ export function inputPanel(
     if (!f) continue;
     forms.set(wf.name, f);
     sections.append(f.section);
-    // Stufe (Draft/Balanced/High) gewechselt: Zeitzeilen folgen
-    f.section.addEventListener('click', () => { if (f === active && model) showBench(model, mode, true); });
+    // Stufe, Größe, Länge oder Zahl der Bilder gewechselt: Zeitzeilen folgen
+    for (const ev of ['click', 'change', 'bar-change']) f.section.addEventListener(ev, () => { if (f === active && model) showBench(model, mode, true); });
   }
 
   // Modelle nur mit Modi, die hier keinen Reiter haben, bleiben draußen
@@ -765,7 +948,11 @@ export function inputPanel(
   const missing = h('p', { class: 'model-missing hidden' });
   const tabsEl = h('div', { class: 'tabs' }, ...tabs);
   const modelRow = h('div', { class: 'model-row' }, h('label', {}, h('span', { class: 'lbl' }, t('model.label')), modelSelect), licence, bench, missing);
-  modelSelect.addEventListener('change', () => select(modelSelect.value));
+  modelSelect.addEventListener('change', () => {
+    select(modelSelect.value);
+    // Einzelfreigabe gleich bei der Wahl binden: so steht es auch in der Absage des Backends an Claude
+    if (model?.license.request && !model.licenseAck) void ensureLicense(model);
+  });
   let toolOn = false;
   let tool: Tool | null = null;
 
@@ -837,8 +1024,9 @@ export function inputPanel(
     let cut = 0;
     if (next === mode && f !== active && active?.image && f.image) {
       const moving = active.image.field.drain();
-      if (moving.length) f.image.field.set(moving);
-      cut = Math.max(0, moving.length - f.image.field.max);
+      if (moving.items.length) f.image.field.set(moving.items);
+      for (const u of moving.uploads) f.image.field.follow(u);
+      cut = Math.max(0, moving.items.length + moving.uploads.length - f.image.field.max);
     }
     const changed = m !== model;
     mode = next;
@@ -867,15 +1055,17 @@ export function inputPanel(
   }
 
   window.addEventListener('paste', (e) => {
+    // Eine im Explorer kopierte Videodatei kommt als Datei mit Namen, ein Bild auch als Bildinhalt
+    const video = [...(e.clipboardData?.files ?? [])].find((f) => VIDEO_NAME.test(f.name));
     const item = [...(e.clipboardData?.items ?? [])].find((i) => i.type.startsWith('image/'));
-    if (!item || toolOn) return;
+    if ((!video && !item) || toolOn) return;
     // Text aus Office bringt ein Bild mit; im Textfeld gewinnt der Text
     const target = e.target as HTMLElement | null;
     if (target?.closest('input, textarea') && e.clipboardData?.types.includes('text/plain')) return;
     if (!active?.image) switchTo('edit');
     if (!active?.image) return;
     e.preventDefault();
-    active.image.field.take(item.getAsFile());
+    active.image.field.take(video ?? item?.getAsFile());
   });
 
   async function send(e?: Event) {
@@ -904,6 +1094,17 @@ export function inputPanel(
     setError('');
     const text = f.prompt?.value.trim() ?? '';
     if (f.prompt && !text) return void f.prompt.focus();
+    // Nur wörtliche Stellen der Vorlagen zählen, eigene eckige Klammern bleiben erlaubt
+    const soundField = f.fields.get('sound');
+    const sound = String(soundField?.get() ?? '');
+    const open = f.wf.inputs.prompt?.templates?.flatMap((x) => `${x.text} ${x.sound ?? ''}`.match(/\[[^\]]*\]/g) ?? [])
+      .find((p) => text.includes(p) || sound.includes(p));
+    if (open && f.prompt && !window.confirm(t('tpl.unfilled', { part: open }))) {
+      if (!text.includes(open)) return void soundField?.el.querySelector<HTMLElement>('input, textarea')?.focus();
+      const i = f.prompt.value.indexOf(open);
+      f.prompt.focus();
+      return void f.prompt.setSelectionRange(i, i + open.length);
+    }
     busy = true;
     submit.disabled = true;
     try {
@@ -971,20 +1172,27 @@ export function inputPanel(
     ownLine.classList.add('hidden');
     if (!b) return;
     const d = (ms: number) => shortDuration(ms, lang);
-    const mpVal = active?.fields.get('megapixels')?.get();
-    const mp = typeof mpVal === 'number' ? mpVal : undefined;
-    const at = mp === undefined ? '' : ` (${mp.toLocaleString(lang)} MP)`;
-    const speed = refFactor(b, md, mp, false);
-    const enh = refFactor(b, md, mp, true);
-    const times = benchTimes(models, stats, m, md, mp);
+    const val = (k: string) => active?.fields.get(k)?.get();
+    // Bilder wie beim Absenden: Szene = leere Fläche + je Figur Porträt und Blatt + Leiste
+    const items = active?.image?.field.get().length ?? 0;
+    const figs = active?.figures?.get().length ?? 0;
+    const stage = benchStage({ megapixels: val('megapixels'), size: val('size'), duration: val('duration') }, figs ? 1 + 2 * figs + items : items);
+    const st = stage === undefined ? null : parseStage(stage);
+    const label = !st ? null : st.mp !== undefined
+      ? [`${st.mp.toLocaleString(lang)} MP`, st.images ? t('bench.images', { n: st.images }) : null].filter(Boolean).join(', ')
+      : `${st.size}p, ${st.duration?.toLocaleString(lang)} s`;
+    const at = label ? ` (${label})` : '';
+    const speed = refFactor(b, md, stage, false);
+    const enh = refFactor(b, md, stage, true);
+    const times = benchTimes(models, stats, m, md, stage);
     // Referenz der RTX 3090, darunter RAM, dann die eigene GPU (gemessen oder geschätzt)
     const pair = (a: number | undefined, e: number | undefined) =>
       [a !== undefined ? d(a) : null, e !== undefined ? t('bench.enh', { s: d(e) }) : null].filter(Boolean).join(' · ');
     const ref = t('bench.ref', { at, s: speed === undefined ? t('bench.notYet')
-      : pair(speed * BENCH_UNIT_MS, enh === undefined ? undefined : enh * BENCH_UNIT_MS) + (tx(b.basis) ? ` (${tx(b.basis)})` : '') });
+      : pair(speed * BENCH_UNIT_MS, enh === undefined ? undefined : enh * BENCH_UNIT_MS) + (!label && tx(b.basis) ? ` (${tx(b.basis)})` : '') });
     benchLine.textContent = ref;
     benchLine.title = t('bench.title');
-    ramLine.textContent = t('bench.ram', { n: b.ramGB });
+    ramLine.textContent = t('bench.ram', { n: b.ramGB }) + (b.ramMeasured ? '' : ` ${t('bench.est')}`);
     ramLine.title = t('bench.title');
     const { plain, enhanced } = times;
     const wf = m.modes[md];

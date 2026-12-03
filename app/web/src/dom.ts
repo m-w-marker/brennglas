@@ -11,6 +11,8 @@ export function h<K extends keyof HTMLElementTagNameMap>(
     if (v === undefined || v === false) continue;
     if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
     else if (k === 'class') el.className = String(v);
+    // das muted-Attribut stellt nur beim HTML-Parser stumm, ein per Script gebautes Video braucht die Eigenschaft
+    else if (k === 'muted' && el instanceof HTMLMediaElement) el.muted = el.defaultMuted = true;
     // draggable/contenteditable/spellcheck kennen nur "true", leer gilt dort als ungültig (Ziehen ging nicht)
     else el.setAttribute(k, v === true ? (ENUMERATED.has(k) ? 'true' : '') : String(v));
   }

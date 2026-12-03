@@ -1,9 +1,10 @@
+import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Mode, ModelSpec } from '@brennglas/shared';
 import type { ApiGraph, Workflow } from './comfy/workflow.ts';
 
-const MODES: readonly Mode[] = ['t2i', 'edit', 'upscale', 'video', 't2v', 'i2v', 'flf2v', 'l2v', 'prompt', 'cutout', 'interp'];
+const MODES: readonly Mode[] = ['t2i', 'edit', 'upscale', 'video', 't2v', 'i2v', 'flf2v', 'l2v', 'v2v', 'prompt', 'cutout', 'interp'];
 
 /** Loader-Node → ComfyUI-Modellordner und das Feld mit dem Dateinamen. */
 const LOADERS: Record<string, { folder: string; field: string }> = {
@@ -18,7 +19,24 @@ const LOADERS: Record<string, { folder: string; field: string }> = {
   LoadBackgroundRemovalModel: { folder: 'background_removal', field: 'bg_removal_name' },
   UpscaleModelLoader: { folder: 'upscale_models', field: 'model_name' },
   FrameInterpolationModelLoader: { folder: 'frame_interpolation', field: 'model_name' },
+  ModelPatchLoader: { folder: 'model_patches', field: 'name' },
+  LoadDA3Model: { folder: 'geometry_estimation', field: 'model_name' },
 };
+
+/** Was eine Bestätigung abdeckt: bei Einzelfreigabe Name, Link, Formular und Kurzfassung – ändert sich eins, wird neu gefragt. */
+export const licenseKey = (spec: ModelSpec): string => {
+  const l = spec.license;
+  return l.request ? createHash('sha256').update(JSON.stringify([l.name, l.url, l.request, l.summary ?? null])).digest('hex').slice(0, 16) : l.name;
+};
+
+/** Grund, warum ein Workflow nicht laufen darf: ein Modell mit Einzelfreigabe ohne Bestätigung (Lizenz V.2), sonst null. */
+export function licenseBlock(models: Model[], workflow: string, acked: (key: string) => boolean): string | null {
+  // Gehört der Workflow mehreren Modellen, zählt jedes mit Einzelfreigabe
+  const spec = models.map((m) => m.spec).find((s) => s.license.request && Object.values(s.modes).includes(workflow) && !acked(licenseKey(s)));
+  if (!spec?.license.request) return null;
+  const name = typeof spec.name === 'string' ? spec.name : spec.name.en;
+  return `${name}: licence not confirmed yet – choose the model once in Brennglas in the browser and confirm its licence (approval form: ${spec.license.request})`;
+}
 
 export interface ModelFile {
   folder: string;
@@ -43,11 +61,14 @@ export interface Model {
   downloads: Record<string, string>;
 }
 
+/** size in Bytes: der Installer kennt sie so auch für gesperrte Dateien, ohne Anmeldung. */
+export interface DownloadEntry { url: string; size?: number; gated?: boolean }
+
 /** Download-Links je ordner/datei; fehlt oder bricht die Liste, startet die App trotzdem, nur ohne Links. */
-export function loadDownloads(dir: string): Record<string, { url: string; gated?: boolean }> {
+export function loadDownloads(dir: string): Record<string, DownloadEntry> {
   try {
     const v: unknown = JSON.parse(readFileSync(join(dir, 'downloads.json'), 'utf8'));
-    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, { url: string; gated?: boolean }>) : {};
+    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, DownloadEntry>) : {};
   } catch {
     return {};
   }

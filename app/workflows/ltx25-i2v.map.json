@@ -29,7 +29,42 @@
       "placeholder": {
         "de": "Szene, Bewegung, Kamera (z. B. langsame Kamerafahrt nach links) – englisch wirkt am besten",
         "en": "Scene, motion, camera (e.g. slow dolly to the left)"
-      }
+      },
+      "templates": [
+        {
+          "label": {
+            "de": "Person geht",
+            "en": "Person walking"
+          },
+          "hint": {
+            "de": "Eine Person aus dem Startbild geht los und bleibt stehen. Die Kamera im Feld „Kamera“ wählen.",
+            "en": "A person from the first frame walks and stops. Pick the camera in the Camera field."
+          },
+          "text": "[The person, e.g. the young woman in the red coat] walks calmly [direction, e.g. towards the bar], then stops and [small action, e.g. looks around and smiles]. The movements are natural and unhurried, the clothes move slightly with each step. [Place and light, e.g. a cozy café in warm evening light]. Sound: [sounds, e.g. soft footsteps and quiet chatter in the background]."
+        },
+        {
+          "label": {
+            "de": "Übergabe zwischen zwei Personen",
+            "en": "Handover between two people"
+          },
+          "hint": {
+            "de": "Eine Person reicht der anderen etwas. Beide sollten im Startbild schon zu sehen sein, sonst erfindet das Modell sie.",
+            "en": "One person hands something to the other. Both should already be in the first frame, otherwise the model invents them."
+          },
+          "text": "[Person A, e.g. the barista in the black apron] hands [object, e.g. a white espresso cup on its saucer] to [person B, e.g. the man in the navy coat], who reaches out and takes it with a smile. Both stay in their places, the hand movements are calm and precise. [Place and light, e.g. a bar lounge in dim warm light]. Sound: [sounds, e.g. the clink of porcelain and soft music in the background]."
+        },
+        {
+          "label": {
+            "de": "Produkt dreht sich",
+            "en": "Product turntable"
+          },
+          "hint": {
+            "de": "Das Produkt dreht sich langsam, Licht wandert über die Oberfläche. Schrift und Logos verschmieren, besser im Schnitt einblenden.",
+            "en": "The product turns slowly while light moves across its surface. Lettering and logos smear; add them in the editor instead."
+          },
+          "text": "[The product, e.g. matte black wireless headphones] stands on [surface, e.g. a round light grey pedestal] in the centre of the frame and turns slowly on its own axis. Soft highlights glide across its surface and reveal its shape and materials. The background stays calm and softly out of focus. [Light, e.g. clean bright studio light with a soft shadow]. Sound: [sounds, e.g. a quiet, warm ambient tone]."
+        }
+      ]
     },
     "camera": {
       "node": "IN_CAMERA",

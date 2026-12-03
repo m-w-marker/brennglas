@@ -76,3 +76,8 @@ export function blendTile(canvas: Uint8Array, cw: number, tile: Uint8Array, t: T
     }
   }
 }
+
+/** Zähler oben: ComfyUIs Queue plus Backend-Jobs (Kacheln, Video); deren Prompt in ComfyUI zählt nicht doppelt. */
+export function queueTotal(inComfy: ReadonlySet<string>, own: ReadonlyArray<{ jobs: number; pids: string[] }>): number {
+  return own.reduce((n, o) => n + o.jobs - o.pids.filter((p) => inComfy.has(p)).length, inComfy.size);
+}

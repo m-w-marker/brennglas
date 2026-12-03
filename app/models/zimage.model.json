@@ -29,6 +29,7 @@
       "t2i": 3.7
     },
     "ramGB": 32,
+    "ramMeasured": true,
     "speedAt": {
       "1": {
         "speed": {

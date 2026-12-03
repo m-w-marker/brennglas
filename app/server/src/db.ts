@@ -1,7 +1,7 @@
 import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import Database from 'better-sqlite3';
-import { statKey, type DurationStats, type Figure, type FigureKind, type Generation, type GenerationFilter, type GenStatus, type Page, type ParamValue, type SeriesRef } from '@brennglas/shared';
+import { benchStage, statKey, type DurationStats, type Figure, type FigureKind, type Generation, type GenerationFilter, type GenStatus, type Page, type ParamValue, type SeriesRef } from '@brennglas/shared';
 
 export type DB = Database.Database;
 
@@ -47,6 +47,18 @@ const MIGRATIONS = [
      sheet_id    TEXT NOT NULL REFERENCES generations(id),
      created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
    );`,
+  // Lizenzbestätigung je Modell: value = licenseKey der Modell-Datei, ändert sich die Lizenz, zählt die alte nicht mehr
+  `CREATE TABLE license_acks (
+     model_id    TEXT PRIMARY KEY,
+     value       TEXT NOT NULL,
+     created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+   );`,
+  // Figurennamen eindeutig: ältere Doppelte bekommen den ID-Anfang angehängt statt zu verschwinden; hochgeladene Blätter ohne Modell-Etikett
+  `UPDATE figures SET name = name || ' (' || substr(id, 1, 8) || ')'
+     WHERE rowid NOT IN (SELECT MIN(rowid) FROM figures GROUP BY name COLLATE NOCASE);
+   CREATE UNIQUE INDEX idx_fig_name ON figures(name COLLATE NOCASE);
+   UPDATE generations SET workflow = 'sheet'
+     WHERE prompt IN ('Eigenes Blatt', 'Blatt aus Fotos') AND comfy_prompt_id IS NULL AND duration_ms = 0 AND refs_json IS NOT NULL;`,
 ];
 
 export interface RefImage {
@@ -184,7 +196,7 @@ function parseParams(text: string): Record<string, ParamValue> {
   return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, ParamValue>) : {};
 }
 
-export function refsOf(r: GenRow): RefImage[] {
+export function refsOf(r: Pick<GenRow, 'refs_json'>): RefImage[] {
   const v = parseJson(r.refs_json);
   return Array.isArray(v)
     ? v.filter((x: unknown): x is RefImage =>
@@ -278,14 +290,18 @@ export function listGenerations(db: DB, cursor: number | null, limit: number, fi
 /** Ältere Läufe zählten die Wartezeit in der Queue mit und bleiben aus der Statistik draußen (→ plan_modellhilfe.md Phase 2). */
 export const STATS_SINCE = '2026-11-24T20:30:00.000Z';
 
-/** Median der letzten 30 Läufe je Workflow, Megapixel-Stufe und Erweiterung (Bild: enhance, Video: pe). */
+/** Median der letzten 30 Läufe je Workflow, Stufe (benchStage) und Erweiterung (Bild: enhance, Video: pe). */
 export function durationStats(db: DB): DurationStats {
-  const rows = db.prepare(`SELECT workflow, params_json, duration_ms FROM generations
-    WHERE status = 'done' AND duration_ms > 0 AND created_at >= ? ORDER BY rowid DESC LIMIT 3000`).all(STATS_SINCE) as { workflow: string; params_json: string; duration_ms: number }[];
+  const rows = db.prepare(`SELECT workflow, params_json, duration_ms, input_path, refs_json FROM generations
+    WHERE status = 'done' AND duration_ms > 0 AND created_at >= ? ORDER BY rowid DESC LIMIT 3000`).all(STATS_SINCE) as
+    { workflow: string; params_json: string; duration_ms: number; input_path: string | null; refs_json: string | null }[];
   const by = new Map<string, number[]>();
   for (const r of rows) {
     const p = parseParams(r.params_json);
-    const key = statKey(r.workflow, typeof p.megapixels === 'number' ? p.megapixels : undefined, p.enhance === true || p.pe === true);
+    // Szene aus Figuren: Bild 1 ist die leere Fläche, gespeichert sind nur die Referenzen
+    const refs = refsOf(r).length;
+    const images = r.input_path || refs ? 1 + refs : 0;
+    const key = statKey(r.workflow, benchStage(p, images), p.enhance === true || p.pe === true);
     const list = by.get(key) ?? [];
     if (list.length < 30) by.set(key, [...list, r.duration_ms]);
   }
@@ -322,6 +338,16 @@ interface FigureRow {
   kind: FigureKind;
   sheet_id: string;
   created_at: string;
+}
+
+/** Bestätigt, wenn irgendein Modell mit genau dieser Lizenz (licenseKey) bestätigt wurde – h3video zählt für h3v2v. */
+export function licenseAcked(db: DB, key: string): boolean {
+  return db.prepare('SELECT 1 FROM license_acks WHERE value = ? LIMIT 1').get(key) !== undefined;
+}
+
+export function setLicenseAck(db: DB, modelId: string, value: string): void {
+  db.prepare(`INSERT INTO license_acks (model_id, value) VALUES (?, ?)
+    ON CONFLICT(model_id) DO UPDATE SET value = excluded.value, created_at = excluded.created_at`).run(modelId, value);
 }
 
 export function insertFigure(db: DB, f: { id: string; name: string; kind: FigureKind; sheetId: string }): void {

@@ -25,6 +25,7 @@
       "de": "720p, 5 s",
       "en": "720p, 5 s"
     },
-    "ramGB": 64
+    "ramGB": 64,
+    "ramMeasured": true
   }
 }

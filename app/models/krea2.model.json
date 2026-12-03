@@ -13,7 +13,7 @@
   },
   "license": {
     "name": "Krea 2 Community License",
-    "url": "https://huggingface.co/krea/Krea-2-Turbo",
+    "url": "https://krea.ai/krea-2-licensing",
     "commercial": "limited",
     "summary": {
       "de": "Kommerzielle Nutzung von Modell und Bildern nur bei unter 1 Mio. USD Jahresumsatz, darüber Enterprise-Lizenz. Beim Einsatz sind Inhaltsfilter oder eine gleichwertige Prüfung Pflicht (Abschnitt 4.2).",
@@ -28,6 +28,7 @@
       "t2i": 3.7
     },
     "ramGB": 32,
+    "ramMeasured": true,
     "speedAt": {
       "1": {
         "speed": {

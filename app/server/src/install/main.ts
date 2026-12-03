@@ -1,143 +1,303 @@
-// Installer: ComfyUI, Custom Nodes, Abhängigkeiten, Modelle (→ docs/plan/plan_installer.md Phase 2 und 3).
+// Installer: die Seite im Browser wählt, dieses Skript arbeitet (→ docs/plan/plan_installer.md Phase 5).
 // Start über install.bat in der Wurzel; jeder Lauf prüft den Stand und ergänzt nur, was fehlt.
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, renameSync, rmSync, statfsSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
+import { totalmem } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { catalog, download, filesToLoad, GatedError, isPresent, remoteSize, type CatalogFile, type CatalogModel } from './files.ts';
-import { COMFY_ASSET, COMFY_MIN, COMFY_RELEASE, comfyVersion, FFMPEG_RELEASE, isPortableComfy, pickComfyAsset, pickFfmpegAsset, readEnv, versionAtLeast, writeEnv } from './setup.ts';
+import { catalog, download, ensureDir, extraFiles, filesToLoad, GatedError, isPresent, licenseGroups, pickModels, ramNeed, remoteSize, selectModels, type CatalogModel } from './files.ts';
+import { COMFY_ASSET, COMFY_MIN, COMFY_RELEASE, comfyVersion, FFMPEG_RELEASE, isPortableComfy, pickComfyAsset, pickFfmpegAsset, readEnv, spaceAt, versionAtLeast, writeEnv } from './setup.ts';
+import { BadRequest, startServer, type InstallerServer } from './web.ts';
 import { FFMPEG_DIR, toolPath } from '../tools.ts';
-import type { Text } from '@brennglas/shared';
-
-const en = (x: Text): string => (typeof x === 'string' ? x : x.en);
 
 const APP = fileURLToPath(new URL('../../../', import.meta.url));
 const ENV = join(APP, '.env');
 const EXAMPLE = join(APP, '.env.example');
-const gb = (n: number) => `${(n / 1024 ** 3).toFixed(1)} GB`;
-
-// Zeilen-Warteschlange statt rl.question: so kommen auch umgeleitete Antworten an, und ein geschlossenes Fenster heißt „leer“.
-const rl = createInterface({ input: process.stdin });
-const lines: string[] = [];
-const waiting: ((s: string) => void)[] = [];
-let closed = false;
-rl.on('line', (l) => { const w = waiting.shift(); if (w) w(l); else lines.push(l); });
-rl.on('close', () => { closed = true; for (const w of waiting.splice(0)) w(''); });
-function ask(q: string): Promise<string> {
-  process.stdout.write(q);
-  const next = lines.shift();
-  if (next !== undefined) return Promise.resolve(next.trim());
-  if (closed) return Promise.resolve('');
-  return new Promise((r) => waiting.push((s) => r(s.trim())));
-}
-const yes = async (q: string) => (await ask(q)).toLowerCase().startsWith('y');
-
-function openBrowser(url: string): void {
-  spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore' }).unref();
-}
-
-function progress(name: string) {
-  let last = 0;
-  return (done: number, total: number | null) => {
-    if (Date.now() - last < 500) return;
-    last = Date.now();
-    const size = (n: number) => (total && total < 1024 ** 3 ? `${Math.round(n / 1024 ** 2)} MB` : gb(n));
-    process.stdout.write(`\r  ${name}  ${size(done)}${total ? ` of ${size(total)}` : ''}   `);
-  };
-}
-
-const freeBytes = (dir: string) => { const s = statfsSync(dir); return s.bavail * s.bsize; };
+const PAGE = fileURLToPath(new URL('page.html', import.meta.url));
+// ComfyUI neben den Brennglas-Ordner, nicht hinein: ein Update von Brennglas fasst es so nie an.
+const FALLBACK = resolve(APP, '..', '..', 'ComfyUI_windows_portable');
+const UA = { 'User-Agent': 'brennglas-installer' };
 
 // Windows bringt tar mit, es entpackt auch 7z und zip.
 const TAR = (() => { const root = process.env.SystemRoot ?? process.env.windir; return root ? join(root, 'System32', 'tar.exe') : 'tar.exe'; })();
 
-// --- 1. ComfyUI ---
-async function installComfy(parent: string): Promise<void> {
-  const res = await fetch(COMFY_RELEASE, { headers: { 'User-Agent': 'brennglas-installer' } });
-  const asset = pickComfyAsset(res.ok ? await res.json() : null);
-  if (!asset) throw new Error('Could not find the ComfyUI download on GitHub. Try again later.');
-  // Archiv und entpackter Ordner liegen kurz nebeneinander.
-  if (freeBytes(parent) < asset.size * 4) throw new Error(`Not enough space in ${parent}: about ${gb(asset.size * 4)} needed.`);
-  const archive = join(parent, COMFY_ASSET);
-  console.log(`Downloading ComfyUI ${asset.version} (${gb(asset.size)}) to ${parent}`);
-  await download(asset.url, archive, undefined, progress(COMFY_ASSET));
-  console.log('\nUnpacking ComfyUI ...');
-  const r = spawnSync(TAR, ['-xf', archive, '-C', parent], { stdio: 'inherit' });
-  if (r.status !== 0) throw new Error(`Unpacking failed. Unpack ${archive} with 7-Zip into ${parent}, then run install.bat again.`);
-  rmSync(archive, { force: true });
-}
-
-async function ensureComfy(): Promise<string> {
-  let dir = process.env.COMFY_DIR ?? readEnv(ENV, 'COMFY_DIR');
-  if (!dir || !isPortableComfy(dir)) {
-    if (dir) console.log(`No portable ComfyUI found in ${dir}.`);
-    const fallback = resolve(APP, '..', '..', 'ComfyUI_windows_portable');
-    console.log('Brennglas needs ComfyUI, the portable build for NVIDIA cards.');
-    for (;;) {
-      const a = (await ask(`Path of your portable ComfyUI, or Enter to download it to\n  ${fallback}\n> `)).replace(/^"|"$/g, '');
-      dir = a ? resolve(a) : fallback;
-      if (!a && !isPortableComfy(dir)) await installComfy(dirname(dir));
-      if (isPortableComfy(dir)) break;
-      console.log(`No portable ComfyUI in ${dir} (it needs python_embeded and ComfyUI\\main.py).`);
-      if (closed) throw new Error('No ComfyUI selected.');
-    }
-    writeEnv(ENV, EXAMPLE, 'COMFY_DIR', dir);
-  }
-  const v = comfyVersion(dir);
-  if (v && versionAtLeast(v, COMFY_MIN)) {
-    console.log(`ComfyUI ${v} in ${dir}`);
-    return dir;
-  }
-  console.log(`ComfyUI ${v ?? '(unknown version)'} is older than ${COMFY_MIN}, the version Brennglas is tested with.`);
-  if (await yes('Update ComfyUI now? Close ComfyUI first. (y/n) ')) {
-    spawnSync('cmd', ['/c', 'update_comfyui_stable.bat', 'nopause'], { cwd: join(dir, 'update'), stdio: 'inherit' });
-    console.log(`ComfyUI is now ${comfyVersion(dir) ?? 'unknown'}.`);
-  }
-  return dir;
-}
-
-// --- 2. Custom Nodes, nur für das Hochskalieren von Render-Sequenzen ---
 const NODES: { name: string; url: string }[] = [
   { name: 'ComfyUI-VideoHelperSuite', url: 'https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite' },
   { name: 'was-node-suite-comfyui', url: 'https://github.com/WASasquatch/was-node-suite-comfyui' },
 ];
 
-async function ensureNodes(comfy: string): Promise<void> {
-  const dir = join(comfy, 'ComfyUI', 'custom_nodes');
-  const missing = NODES.filter((n) => !existsSync(join(dir, n.name)));
-  if (!missing.length) return;
-  if (!(await yes(`\nUpscaling render sequences needs two custom nodes (${missing.map((n) => n.name).join(', ')}). Install them? (y/n) `))) return;
-  for (const n of missing) {
-    const target = join(dir, n.name);
-    const ok = spawnSync('git', ['clone', '--depth', '1', n.url, target], { stdio: 'inherit' }).status === 0;
-    if (!ok) {
-      // Halber Klon gälte beim nächsten Lauf als installiert
-      rmSync(target, { recursive: true, force: true });
-      console.log(`Could not clone ${n.name}. Git is needed for this step: https://git-scm.com/`);
-      continue;
-    }
-    const req = join(dir, n.name, 'requirements.txt');
-    if (existsSync(req)) spawnSync(join(comfy, 'python_embeded', 'python.exe'), ['-s', '-m', 'pip', 'install', '-r', req], { stdio: 'inherit' });
+/** Aus .env, sonst ein portables neben Brennglas (neue ZIP-Fassung ohne .env daneben entpackt), nie stattdessen neu laden. */
+function comfyDir(): string | null {
+  const d = process.env.COMFY_DIR ?? readEnv(ENV, 'COMFY_DIR');
+  if (d && isPortableComfy(d)) return d;
+  return isPortableComfy(FALLBACK) ? FALLBACK : null;
+}
+/** Auch in die laufende Umgebung: ein ungültiges COMFY_DIR von außen hätte sonst Vorrang vor der .env. */
+function useComfy(dir: string): void {
+  writeEnv(ENV, EXAMPLE, 'COMFY_DIR', dir);
+  process.env.COMFY_DIR = dir;
+}
+const modelsDirOf = (comfy: string) => join(comfy, 'ComfyUI', 'models');
+const ffmpegPresent = () => toolPath('ffmpeg') !== 'ffmpeg' || spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0;
+const gitPresent = () => spawnSync('git', ['--version'], { stdio: 'ignore' }).status === 0;
+const repoPage = (url: string) => url.split('/').slice(0, 5).join('/');
+
+/** Lange Schritte asynchron, damit der Fortschritt in der Zwischenzeit zur Seite fließt; die Ausgabe landet in der Konsole. */
+function run(cmd: string, args: string[], opts: { cwd?: string; shell?: boolean } = {}): Promise<number> {
+  return new Promise((done) => {
+    const p = spawn(cmd, args, { stdio: 'inherit', env: { ...process.env, COREPACK_ENABLE_DOWNLOAD_PROMPT: '0' }, ...opts });
+    p.on('error', () => done(-1));
+    p.on('close', (code) => done(code ?? -1));
+  });
+}
+
+let releases: Promise<[ReturnType<typeof pickComfyAsset>, ReturnType<typeof pickFfmpegAsset>]> | null = null;
+const getJson = (url: string) => fetch(url, { headers: UA }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+const assets = () => (releases ??= Promise.all([getJson(COMFY_RELEASE).then(pickComfyAsset), getJson(FFMPEG_RELEASE).then(pickFfmpegAsset)]));
+
+const all = catalog(APP);
+const appVersion = (JSON.parse(readFileSync(join(APP, 'package.json'), 'utf8')) as { version?: string }).version ?? '?';
+
+function present(): Set<string> {
+  const dir = comfyDir();
+  if (!dir) return new Set();
+  return new Set(all.flatMap((m) => m.files).filter((f) => isPresent(modelsDirOf(dir), f)).map((f) => f.key));
+}
+function status(have: Set<string>, m: CatalogModel): 'installed' | 'partial' | 'missing' {
+  const n = m.files.filter((f) => have.has(f.key)).length;
+  return n === m.files.length ? 'installed' : n ? 'partial' : 'missing';
+}
+
+// --- Anfragen der Seite ---
+const asObj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+function ids(v: unknown, what: string): string[] {
+  if (v === undefined) return [];
+  if (!Array.isArray(v) || !v.every((x) => typeof x === 'string')) throw new BadRequest(`${what}: list expected`);
+  return v as string[];
+}
+function selection(b: Record<string, unknown>): CatalogModel[] {
+  try {
+    return selectModels(all, ids(b.models, 'models'), ids(b.special, 'special'));
+  } catch (e) {
+    throw e instanceof BadRequest ? e : new BadRequest((e as Error).message);
   }
 }
 
-// --- 3. ffmpeg: Schnitt, Videodateien als Quelle, MP4 aus Sequenzen; portabel nach app/runtime/ffmpeg ---
-async function ensureFfmpeg(): Promise<void> {
-  if (toolPath('ffmpeg') !== 'ffmpeg' || spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0) return;
-  if (!(await yes('\nCutting videos and upscaling video files need ffmpeg (about 90 MB). Install it? (y/n) '))) return;
-  const res = await fetch(FFMPEG_RELEASE, { headers: { 'User-Agent': 'brennglas-installer' } });
-  const asset = pickFfmpegAsset(res.ok ? await res.json() : null);
-  if (!asset) return void console.log('Could not find the ffmpeg download on GitHub. Run install.bat again later.');
+async function state() {
+  const dir = comfyDir();
+  const have = present();
+  const v = dir ? comfyVersion(dir) : null;
+  const [comfyAsset, ffAsset] = await assets();
+  const ff = ffmpegPresent();
+  const space = spaceAt(dir ? modelsDirOf(dir) : dirname(FALLBACK));
+  return {
+    version: appVersion,
+    comfy: dir ? { dir, version: v, old: !v || !versionAtLeast(v, COMFY_MIN), min: COMFY_MIN }
+      : { dir: null, fallback: FALLBACK, asset: comfyAsset && { version: comfyAsset.version, size: comfyAsset.size } },
+    git: gitPresent(),
+    nodesMissing: NODES.filter((n) => !dir || !existsSync(join(dir, 'ComfyUI', 'custom_nodes', n.name))).map((n) => n.name),
+    ffmpeg: { present: ff, size: ff ? null : ffAsset?.size ?? null },
+    free: space.free,
+    ramTotal: totalmem(),
+    drive: space.drive,
+    tokenSet: Boolean(readEnv(ENV, 'HF_TOKEN')),
+    running,
+    pick: { rec: pickModels(all, 'rec').map((m) => m.spec.id), all: pickModels(all, 'all').map((m) => m.spec.id) },
+    models: all.map((m) => ({
+      id: m.spec.id, name: m.spec.name, hint: m.spec.hint ?? null, recommended: m.spec.recommended === true,
+      modes: Object.keys(m.spec.modes), license: m.spec.license, needsNodes: m.needsNodes, status: status(have, m),
+      ram: ramNeed(m, totalmem()),
+      gatedPage: (() => { const g = m.files.find((f) => f.gated && f.url); return g?.url ? repoPage(g.url) : null; })(),
+    })),
+  };
+}
+
+/** Größen und Lizenzen zur aktuellen Auswahl; die Seite rechnet nichts selbst, die Logik prüft der Harness. */
+function plan(body: unknown) {
+  const have = present();
+  const chosen = selection(asObj(body)).filter((m) => status(have, m) !== 'installed');
+  const sizes: Record<string, { extra: number; unknown: boolean; shared: number; hasShared: boolean; gated: boolean }> = {};
+  for (const m of all) {
+    if (status(have, m) === 'installed') continue;
+    const { extra, shared } = extraFiles(m, chosen, have);
+    const sum = (fs: typeof extra) => fs.reduce((s, f) => s + (f.size ?? 0), 0);
+    sizes[m.spec.id] = { extra: sum(extra), unknown: extra.some((f) => f.size == null), shared: sum(shared), hasShared: shared.length > 0, gated: extra.some((f) => f.gated) };
+  }
+  const todo = filesToLoad(modelsDirOf(comfyDir() ?? FALLBACK), chosen);
+  return {
+    sizes,
+    total: todo.reduce((s, f) => s + (f.size ?? 0), 0),
+    unknown: todo.some((f) => f.size == null),
+    gated: chosen.filter((m) => m.files.some((f) => f.gated && !have.has(f.key))).map((m) => m.spec.id),
+    groups: licenseGroups(chosen),
+  };
+}
+
+function setComfy(body: unknown) {
+  const p = asObj(body).path;
+  if (typeof p !== 'string' || !p.trim()) throw new BadRequest('path missing');
+  // Ein Lauf hat seine Schritte für das bisherige ComfyUI geplant
+  if (running) throw new BadRequest('installation running');
+  const dir = resolve(p.trim().replace(/^"|"$/g, ''));
+  if (!isPortableComfy(dir)) throw new BadRequest('no portable ComfyUI here');
+  useComfy(dir);
+  return state();
+}
+
+let running = false;
+let server: InstallerServer;
+
+interface Options { comfy: 'keep' | 'download'; update: boolean; nodes: boolean; ffmpeg: boolean; models: CatalogModel[]; token?: string }
+
+function install(body: unknown) {
+  if (running) throw new BadRequest('already running');
+  const b = asObj(body);
+  const have = present();
+  const models = selection(b).filter((m) => status(have, m) !== 'installed');
+  const accepted = new Set(ids(b.accepted, 'accepted'));
+  const specialOk = new Set(ids(b.specialOk, 'specialOk'));
+  const open = licenseGroups(models).filter((g) => !accepted.has(g.key)).map((g) => g.key);
+  const notOk = models.filter((m) => m.spec.license.request && !specialOk.has(m.spec.id)).map((m) => m.spec.id);
+  if (open.length || notOk.length) throw new BadRequest(`not accepted: ${[...open, ...notOk].join(', ')}`);
+  const comfy = asObj(b.comfy).mode === 'download' ? 'download' : 'keep';
+  const dir = comfyDir();
+  if (comfy === 'keep' && !dir) throw new BadRequest('ComfyUI missing');
+  if (comfy === 'download' && dir) throw new BadRequest('ComfyUI is already there');
+  // start.bat liest den Pfad aus der .env, auch für das neben Brennglas gefundene
+  if (dir && readEnv(ENV, 'COMFY_DIR') !== dir) useComfy(dir);
+  const token = typeof b.token === 'string' && b.token.trim() ? b.token.trim() : undefined;
+  if (token) writeEnv(ENV, EXAMPLE, 'HF_TOKEN', token);
+  running = true;
+  void work({ comfy, update: b.update === true, nodes: b.nodes === true, ffmpeg: b.ffmpeg === true, models, token: token ?? readEnv(ENV, 'HF_TOKEN') })
+    .catch((e: Error) => server.send({ type: 'fatal', error: e.message }))
+    .finally(() => { running = false; });
+  return { ok: true };
+}
+
+// --- Der Lauf ---
+interface Step { id: string; key: string; en: string; v?: string; size?: number | null; file?: string }
+
+function progress(id: string) {
+  let last = 0;
+  return (done: number, total: number | null) => {
+    if (Date.now() - last < 300) return;
+    last = Date.now();
+    server.send({ type: 'progress', id, done, total });
+  };
+}
+
+/** Ziel des Laufs, einmal festgelegt: COMFY_DIR kann sich sonst zwischen zwei Schritten ändern. */
+interface Ctx { dir: string | null; comfyFailed: boolean; skippedRepos: Set<string> }
+
+async function work(o: Options): Promise<void> {
+  const [comfyAsset, ffAsset] = await assets();
+  const ctx: Ctx = { dir: comfyDir(), comfyFailed: false, skippedRepos: new Set() };
+  const missingNodes = NODES.filter((n) => !ctx.dir || !existsSync(join(ctx.dir, 'ComfyUI', 'custom_nodes', n.name)));
+  const files = filesToLoad(modelsDirOf(ctx.dir ?? FALLBACK), o.models);
+  const steps: Step[] = [];
+  if (o.comfy === 'download') steps.push({ id: 'comfy', key: 'stDl', en: 'Download ComfyUI', v: comfyAsset?.version, size: comfyAsset?.size ?? null }, { id: 'unpack', key: 'stUnpack', en: 'Unpack ComfyUI' });
+  if (o.update && o.comfy === 'keep') steps.push({ id: 'update', key: 'stUpdate', en: 'Update ComfyUI' });
+  if (o.nodes && missingNodes.length) steps.push({ id: 'nodes', key: 'stNodes', en: 'Custom nodes' });
+  if (o.ffmpeg && !ffmpegPresent()) steps.push({ id: 'ffmpeg', key: 'stFfmpeg', en: 'ffmpeg', size: ffAsset?.size ?? null });
+  steps.push({ id: 'deps', key: 'stPkg', en: 'Brennglas packages' });
+  for (const f of files) steps.push({ id: `f:${f.key}`, key: 'stFile', en: f.name, file: f.name, size: f.size });
+  server.send({ type: 'plan', steps });
+
+  let errors = 0;
+  for (const s of steps) {
+    server.send({ type: 'step', id: s.id, state: 'run' });
+    console.log(`\n> ${s.en}`);
+    try {
+      const r = await doStep(s, o, ctx, comfyAsset, ffAsset, missingNodes);
+      server.send({ type: 'step', id: s.id, state: r === 'skip' ? 'skip' : 'done' });
+      if (r === 'skip') { errors++; console.log('  skipped'); }
+    } catch (e) {
+      errors++;
+      const gated = e instanceof GatedError;
+      if (gated && s.file) ctx.skippedRepos.add(repoPage((e as GatedError).message));
+      // Ohne ComfyUI fehlt Nodes und Modellen das Ziel; ffmpeg und die Pakete laufen trotzdem
+      if (s.id === 'comfy' || s.id === 'unpack') ctx.comfyFailed = true;
+      server.send({ type: 'step', id: s.id, state: 'error', error: gated ? 'gated' : (e as Error).message });
+      console.log(`  failed: ${gated ? 'gated repo, token missing or terms not accepted' : (e as Error).message}`);
+    }
+  }
+  server.send({ type: 'done', errors, claude: claudeConfig() });
+  console.log(errors ? `\nFinished with ${errors} problem(s), see the page. Run install.bat again to retry.` : '\nDone. Start Brennglas with start.bat. You can close this window.');
+}
+
+async function doStep(s: Step, o: Options, ctx: Ctx, comfyAsset: ReturnType<typeof pickComfyAsset>, ffAsset: ReturnType<typeof pickFfmpegAsset>,
+  missingNodes: typeof NODES): Promise<'done' | 'skip'> {
+  const parent = dirname(FALLBACK);
+  const archive = join(parent, COMFY_ASSET);
+  switch (s.id) {
+    case 'comfy': {
+      if (!comfyAsset) throw new Error('ComfyUI download not found on GitHub, try again later');
+      // Archiv und entpackter Ordner liegen kurz nebeneinander.
+      if (spaceAt(parent).free < comfyAsset.size * 4) throw new Error(`not enough space in ${parent}`);
+      await download(comfyAsset.url, archive, undefined, progress(s.id));
+      return 'done';
+    }
+    case 'unpack': {
+      if (ctx.comfyFailed) return 'skip';
+      if (await run(TAR, ['-xf', archive, '-C', parent]) !== 0) throw new Error(`unpacking failed, unpack ${archive} with 7-Zip into ${parent}`);
+      rmSync(archive, { force: true });
+      if (!isPortableComfy(FALLBACK)) throw new Error(`no portable ComfyUI in ${FALLBACK} after unpacking`);
+      useComfy(FALLBACK);
+      ctx.dir = FALLBACK;
+      return 'done';
+    }
+    case 'update': {
+      if (!ctx.dir) return 'skip';
+      if (await run('cmd', ['/c', 'update_comfyui_stable.bat', 'nopause'], { cwd: join(ctx.dir, 'update') }) !== 0) throw new Error('update failed, see the console');
+      return 'done';
+    }
+    case 'nodes': {
+      if (!ctx.dir) return 'skip';
+      if (!gitPresent()) throw new Error('git missing: https://git-scm.com/');
+      const nodesDir = join(ctx.dir, 'ComfyUI', 'custom_nodes');
+      const failed: string[] = [];
+      for (const n of missingNodes) {
+        const target = join(nodesDir, n.name);
+        if (await run('git', ['clone', '--depth', '1', n.url, target]) !== 0) {
+          // Halber Klon gälte beim nächsten Lauf als installiert
+          rmSync(target, { recursive: true, force: true });
+          failed.push(n.name);
+          continue;
+        }
+        const req = join(target, 'requirements.txt');
+        if (existsSync(req) && await run(join(ctx.dir, 'python_embeded', 'python.exe'), ['-s', '-m', 'pip', 'install', '-r', req]) !== 0) failed.push(`${n.name} (pip)`);
+      }
+      if (failed.length) throw new Error(`could not install ${failed.join(', ')}`);
+      return 'done';
+    }
+    case 'ffmpeg': return installFfmpeg(ffAsset, s.id);
+    case 'deps': return installDeps();
+    default: {
+      const f = s.file && o.models.flatMap((m) => m.files).find((x) => `f:${x.key}` === s.id);
+      if (!f || !f.url || !ctx.dir) return 'skip';
+      if (ctx.skippedRepos.has(repoPage(f.url))) throw new GatedError(f.url);
+      const dest = join(modelsDirOf(ctx.dir), f.folder, f.name);
+      // Eine angefangene .part braucht nur noch den Rest
+      const have = existsSync(`${dest}.part`) ? statSync(`${dest}.part`).size : 0;
+      if (f.size && f.size - have > spaceAt(dirname(dest)).free) throw new Error('not enough space for this file');
+      await download(f.url, dest, o.token, progress(s.id));
+      return 'done';
+    }
+  }
+}
+
+// ffmpeg: Schnitt, Videodateien als Quelle, MP4 aus Sequenzen; portabel nach app/runtime/ffmpeg
+async function installFfmpeg(asset: ReturnType<typeof pickFfmpegAsset>, id: string): Promise<'done'> {
+  if (!asset) throw new Error('ffmpeg download not found on GitHub, try again later');
   const runtime = dirname(FFMPEG_DIR);
   const zip = join(runtime, asset.name);
   // Der Build unter diesem Namen wird täglich neu gebaut: eine halbe Datei von gestern nicht fortsetzen
   rmSync(`${zip}.part`, { force: true });
-  await download(asset.url, zip, undefined, progress(asset.name));
+  await download(asset.url, zip, undefined, progress(id));
   const tmp = join(runtime, 'ffmpeg-tmp');
   rmSync(tmp, { recursive: true, force: true });
-  mkdirSync(tmp, { recursive: true });
-  if (spawnSync(TAR, ['-xf', zip, '-C', tmp], { stdio: 'inherit' }).status !== 0) {
+  ensureDir(tmp);
+  if (await run(TAR, ['-xf', zip, '-C', tmp]) !== 0) {
     rmSync(zip, { force: true });
     throw new Error('unpacking failed');
   }
@@ -145,115 +305,36 @@ async function ensureFfmpeg(): Promise<void> {
   renameSync(join(tmp, asset.name.replace(/\.zip$/, '')), FFMPEG_DIR);
   rmSync(tmp, { recursive: true, force: true });
   rmSync(zip, { force: true });
-  console.log(`\nffmpeg ${asset.version} in ${FFMPEG_DIR} (GPL, license in LICENSE.txt there)`);
+  return 'done';
 }
 
-// --- 4. Abhängigkeiten von Brennglas; corepack holt pnpm selbst, nichts wird global installiert ---
-function ensureDeps(): void {
+// Abhängigkeiten von Brennglas; corepack holt pnpm selbst, nichts wird global installiert
+async function installDeps(): Promise<'done'> {
   const marker = join(APP, 'node_modules', '.modules.yaml');
-  if (existsSync(marker) && statSync(marker).mtimeMs >= statSync(join(APP, 'pnpm-lock.yaml')).mtimeMs) return;
-  console.log('\nInstalling Brennglas ...');
-  const r = spawnSync('corepack pnpm install --frozen-lockfile', { cwd: APP, stdio: 'inherit', shell: true,
-    env: { ...process.env, COREPACK_ENABLE_DOWNLOAD_PROMPT: '0' } });
-  if (r.status !== 0) throw new Error('Installing Brennglas failed, see the messages above.');
-}
-
-// --- 5. Modelle ---
-function status(modelsDir: string, m: CatalogModel): 'installed' | 'partial' | 'missing' {
-  const have = m.files.filter((f) => isPresent(modelsDir, f)).length;
-  return have === m.files.length ? 'installed' : have ? 'partial' : 'missing';
-}
-
-async function askToken(f: CatalogFile): Promise<string | undefined> {
-  const page = (f.url ?? '').split('/').slice(0, 5).join('/');
-  console.log(`\n${f.name} comes from a gated Hugging Face repo.`);
-  console.log(`1. Log in at huggingface.co, open ${page} and accept the license.`);
-  console.log('2. Create a token with read access at https://huggingface.co/settings/tokens');
-  openBrowser(page);
-  const token = await ask('Paste the token here (Enter to skip this model): ');
-  if (token) writeEnv(ENV, EXAMPLE, 'HF_TOKEN', token);
-  return token || undefined;
-}
-
-async function models(comfy: string): Promise<void> {
-  const modelsDir = join(comfy, 'ComfyUI', 'models');
-  let token = readEnv(ENV, 'HF_TOKEN');
-  const all = catalog(APP);
-
-  // Größen nur für fehlende Dateien, parallel; gesperrte ohne Token bleiben unbekannt.
-  const missing = [...new Map(all.flatMap((m) => m.files).filter((f) => f.url && !isPresent(modelsDir, f)).map((f) => [f.key, f])).values()];
-  const sizes = new Map(await Promise.all(missing.map(async (f) => [f.key, await remoteSize(f.url as string, token)] as const)));
-  const need = (m: CatalogModel) => filesToLoad(modelsDir, [m]).reduce((s, f) => s + (sizes.get(f.key) ?? 0), 0);
-
-  console.log('\nModels');
-  all.forEach((m, i) => {
-    const st = status(modelsDir, m);
-    const open = filesToLoad(modelsDir, [m]).filter((f) => sizes.get(f.key) == null);
-    const extra = open.some((f) => f.gated) ? ' + gated files (login)' : open.length ? ' + files of unknown size' : '';
-    const size = st === 'installed' ? '' : `${gb(need(m)).padStart(9)} to download${extra}`;
-    const name = en(m.spec.name) + (m.spec.recommended ? ' (recommended)' : '');
-    console.log(`${st === 'installed' ? '[x]' : '[ ]'} ${String(i + 1).padStart(2)}  ${name.padEnd(34)} ${st.padEnd(10)}`
-      + `commercial: ${m.spec.license.commercial.padEnd(8)}${size}`);
-  });
-
-  const answer = (await ask('\nModels to install (numbers like 2,5, "rec" for the recommended ones or "all", Enter to skip): ')).trim().toLowerCase();
-  if (!answer) return;
-  const picked = answer === 'all' ? all : answer === 'rec' ? all.filter((m) => m.spec.recommended)
-    : answer.split(/[ ,]+/).map((n) => all[Number(n) - 1]).filter((m): m is CatalogModel => !!m);
-  const chosen: CatalogModel[] = [];
-  for (const m of picked.filter((x) => status(modelsDir, x) !== 'installed')) {
-    const summary = typeof m.spec.license.summary === 'string' ? m.spec.license.summary : m.spec.license.summary.en;
-    console.log(`\n${en(m.spec.name)}: ${m.spec.license.name}\n  ${m.spec.license.url}\n  ${summary}`);
-    if (await yes('Accept this license? (y/n) ')) chosen.push(m);
-  }
-  const todo = filesToLoad(modelsDir, chosen);
-  if (!todo.length) return void console.log('\nNothing to download.');
-
-  const known = todo.reduce((s, f) => s + (sizes.get(f.key) ?? 0), 0);
-  if (known > freeBytes(modelsDir)) return void console.log(`\nNot enough space: ${gb(known)} needed, ${gb(freeBytes(modelsDir))} free on the ComfyUI drive.`);
-  console.log(`\n${todo.length} files, ${gb(known)}${todo.some((f) => sizes.get(f.key) == null) ? ' plus gated files' : ''}. Interrupted downloads continue on the next run.`);
-
-  const skipped = new Set<string>();
-  for (const f of todo) {
-    if (!f.url) { console.log(`No download link for ${f.key}, skipped.`); continue; }
-    const repo = f.url.split('/').slice(0, 5).join('/');
-    if (skipped.has(repo)) continue;
-    for (;;) {
-      try {
-        await download(f.url, join(modelsDir, f.folder, f.name), token, progress(f.name));
-        process.stdout.write(`\r  ${f.name}  done${' '.repeat(30)}\n`);
-        break;
-      } catch (e) {
-        if (!(e instanceof GatedError)) { console.log(`\n  ${f.name} failed: ${(e as Error).message}. Run install.bat again to continue.`); break; }
-        token = await askToken(f);
-        if (!token) { skipped.add(repo); console.log('  Skipped.'); break; }
-      }
-    }
-  }
+  if (existsSync(marker) && statSync(marker).mtimeMs >= statSync(join(APP, 'pnpm-lock.yaml')).mtimeMs) return 'done';
+  if (await run('corepack pnpm install --frozen-lockfile', [], { cwd: APP, shell: true }) !== 0) throw new Error('pnpm install failed, see the console');
+  return 'done';
 }
 
 // Fertiger Block mit den echten Pfaden; process.execPath ist das Node, das gerade läuft (auch das portable).
-function claudeDesktopConfig(): void {
-  const block = { mcpServers: { brennglas: { command: process.execPath, args: [join(APP, 'mcp', 'src', 'index.ts')] } } };
-  console.log('\nTo use Brennglas in the Claude Desktop app: Settings, Developer, Edit Config, paste this block');
-  console.log('(if other servers are already listed, add only the "brennglas" entry), then quit Claude Desktop');
-  console.log('completely (also from the tray icon) and start it again:\n');
-  console.log(JSON.stringify(block, null, 2));
+function claudeConfig(): string {
+  return JSON.stringify({ mcpServers: { brennglas: { command: process.execPath, args: [join(APP, 'mcp', 'src', 'index.ts')] } } }, null, 2);
+}
+
+function openBrowser(url: string): void {
+  spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore' }).unref();
 }
 
 try {
-  console.log('Brennglas installer. Run it again any time: it only adds what is missing.\n');
-  const comfy = await ensureComfy();
-  await ensureNodes(comfy);
-  // Optional: ohne Netz oder bei gesperrter Datei geht es ohne ffmpeg weiter, statt den ganzen Lauf abzubrechen
-  await ensureFfmpeg().catch((e: Error) => console.log(`\nffmpeg could not be installed (${e.message}). Run install.bat again later.`));
-  ensureDeps();
-  await models(comfy);
-  claudeDesktopConfig();
-  console.log('\nDone. Start Brennglas with start.bat.');
+  console.log(`Brennglas installer ${appVersion}. Run it again any time: it only adds what is missing.`);
+  // Größen fehlen nur bei Einträgen ohne size in der Liste; gesperrte bleiben ohne Anmeldung unbekannt.
+  await Promise.all(all.flatMap((m) => m.files).filter((f) => f.size == null && f.url && !f.gated)
+    .map(async (f) => { f.size = await remoteSize(f.url as string); }));
+  server = await startServer({ page: () => readFileSync(PAGE, 'utf8'), get: { state }, post: { plan, comfy: setComfy, install } });
+  console.log(`\nThe installer opens in your browser. If it does not, open this address:\n  ${server.url}\n`);
+  console.log('Keep this window open while installing. Closing it stops the installer; downloads continue on the next run.');
+  openBrowser(server.url);
 } catch (e) {
   console.log(`\n${(e as Error).message}`);
   process.exitCode = 1;
-} finally {
-  rl.close();
 }

@@ -1,5 +1,5 @@
-import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { copyFileSync, existsSync, readFileSync, realpathSync, statfsSync, writeFileSync } from 'node:fs';
+import { dirname, join, parse, resolve } from 'node:path';
 
 /** Mit dieser ComfyUI-Version sind die Workflows getestet; ältere bekommen ein Update angeboten. */
 export const COMFY_MIN = '0.45.0';
@@ -69,6 +69,15 @@ export function pickFfmpegAsset(release: unknown): { name: string; url: string; 
     best = { name: a.name as string, url: a.browser_download_url, size: typeof a.size === 'number' ? a.size : 0, version: m[1] };
   }
   return best;
+}
+
+/** Platz dort, wo geschrieben wird; der Ordner darf noch fehlen, realpath folgt einer Verknüpfung (models als Junction). */
+export function spaceAt(p: string): { free: number; drive: string } {
+  let d = resolve(p);
+  while (!existsSync(d) && dirname(d) !== d) d = dirname(d);
+  const real = realpathSync.native(d);
+  const s = statfsSync(real);
+  return { free: s.bavail * s.bsize, drive: parse(real).root };
 }
 
 /** Ein portables ComfyUI erkennt man am eingebetteten Python neben dem ComfyUI-Ordner. */

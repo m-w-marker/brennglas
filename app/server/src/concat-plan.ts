@@ -1,4 +1,4 @@
-import { gradeNumbers, parseClipGrade, type Grade } from '@brennglas/shared';
+import { gradeNumbers, MP4_CRF, parseClipGrade, type Grade } from '@brennglas/shared';
 
 /** Eckdaten eines Shots laut ffprobe. */
 export interface ClipInfo {
@@ -140,7 +140,8 @@ export function planConcat(clips: ClipInfo[], joins: number | (number | Join)[],
     const aPre = `${cut ? `atrim=start=${e.start ?? 0}:end=${e.end ?? c.duration},asetpts=PTS-STARTPTS,` : ''}${speed !== 1 ? `atempo=${speed},` : ''}`;
     // erst die Korrektur des Shots, dann der Film-Look über alle; parseClipGrade lässt Vignette und Korn weg (deren Labels gehören dem Film-Look)
     const own = e.grade ? parseClipGrade(e.grade) : null;
-    parts.push(`[${i}:v]${vPre}scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps},format=yuv420p${own ? gradeFilter(own, w, h, fps, i) : ''}${extras.grade && i < graded ? gradeFilter(extras.grade, w, h, fps, i) : ''},settb=AVTB[v${i}]`);
+    // out_range=tv: ein Clip oder eine JPG-Endkarte im vollen Farbbereich machte sonst den ganzen Film dazu (yuvj420p)
+    parts.push(`[${i}:v]${vPre}scale=${w}:${h}:force_original_aspect_ratio=decrease:out_range=tv,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps},format=yuv420p${own ? gradeFilter(own, w, h, fps, i) : ''}${extras.grade && i < graded ? gradeFilter(extras.grade, w, h, fps, i) : ''},settb=AVTB[v${i}]`);
     parts.push(c.hasAudio && !e.reverse
       // apad: LTX-Ton ist ~30 ms kürzer als das Bild; ohne Auffüllen läuft der Ton bei jeder Blende weiter vor
       ? `[${i}:a]${aPre}aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=duration=${len},apad=whole_dur=${len}[a${i}]`
@@ -217,7 +218,7 @@ export function encodeArgs(format: CutFormat, preview = false): string[] {
     return ['-c:v', 'libvpx-vp9', '-crf', '31', '-b:v', '0', '-row-mt', '1', '-deadline', 'good', '-cpu-used', '4', '-pix_fmt', 'yuv420p',
       '-c:a', 'libopus', '-b:a', '160k'];
   }
-  return ['-c:v', 'libx264', '-crf', '17', '-preset', 'medium', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart'];
+  return ['-c:v', 'libx264', '-crf', String(MP4_CRF), '-preset', 'medium', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart'];
 }
 
 const round = (x: number) => Math.round(x * 1000) / 1000;

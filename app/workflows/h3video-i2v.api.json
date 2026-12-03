@@ -1,0 +1,532 @@
+{
+  "6": {
+    "inputs": {
+      "unet_name": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+      "weight_dtype": "default"
+    },
+    "class_type": "UNETLoader",
+    "_meta": {
+      "title": "Load Diffusion Model",
+      "cnr_id": "comfy-core",
+      "ver": "0.33.0"
+    }
+  },
+  "9": {
+    "inputs": {
+      "scheduler": "simple",
+      "steps": [
+        "123",
+        0
+      ],
+      "denoise": 1,
+      "model": [
+        "122",
+        0
+      ]
+    },
+    "class_type": "BasicScheduler",
+    "_meta": {
+      "title": "BasicScheduler"
+    }
+  },
+  "10": {
+    "inputs": {
+      "samples": [
+        "14",
+        0
+      ],
+      "vae": [
+        "11",
+        0
+      ]
+    },
+    "class_type": "VAEDecode",
+    "_meta": {
+      "title": "VAE Decode",
+      "cnr_id": "comfy-core",
+      "ver": "0.33.0"
+    }
+  },
+  "11": {
+    "inputs": {
+      "vae_name": "minimax_h3_video_vae_int8_convrot.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "Load VAE",
+      "cnr_id": "comfy-core",
+      "ver": "0.33.0"
+    }
+  },
+  "13": {
+    "inputs": {
+      "clip_name": "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+      "type": "minimax",
+      "device": "default"
+    },
+    "class_type": "CLIPLoader",
+    "_meta": {
+      "title": "Load CLIP",
+      "cnr_id": "comfy-core",
+      "ver": "0.33.0"
+    }
+  },
+  "14": {
+    "inputs": {
+      "noise": [
+        "15",
+        0
+      ],
+      "guider": [
+        "16",
+        0
+      ],
+      "sampler": [
+        "17",
+        0
+      ],
+      "sigmas": [
+        "9",
+        0
+      ],
+      "latent_image": [
+        "104",
+        1
+      ]
+    },
+    "class_type": "SamplerCustomAdvanced",
+    "_meta": {
+      "title": "SamplerCustomAdvanced"
+    }
+  },
+  "15": {
+    "inputs": {
+      "noise_seed": 757358688076805
+    },
+    "class_type": "RandomNoise",
+    "_meta": {
+      "title": "IN_SEED",
+      "cnr_id": "comfy-core",
+      "ver": "0.33.0"
+    }
+  },
+  "16": {
+    "inputs": {
+      "model": [
+        "122",
+        0
+      ],
+      "conditioning": [
+        "104",
+        0
+      ]
+    },
+    "class_type": "BasicGuider",
+    "_meta": {
+      "title": "BasicGuider"
+    }
+  },
+  "17": {
+    "inputs": {
+      "sampler_name": "res_multistep"
+    },
+    "class_type": "KSamplerSelect",
+    "_meta": {
+      "title": "KSamplerSelect",
+      "cnr_id": "comfy-core",
+      "ver": "0.33.0"
+    }
+  },
+  "23": {
+    "inputs": {
+      "samples": [
+        "14",
+        0
+      ],
+      "vae": [
+        "24",
+        0
+      ]
+    },
+    "class_type": "VAEDecodeAudio",
+    "_meta": {
+      "title": "VAE Decode Audio",
+      "cnr_id": "comfy-core",
+      "ver": "0.33.0"
+    }
+  },
+  "24": {
+    "inputs": {
+      "vae_name": "minimax_h3_audio_vae_fp32.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "Load VAE",
+      "cnr_id": "comfy-core",
+      "ver": "0.33.0"
+    }
+  },
+  "91": {
+    "inputs": {
+      "fps": 24,
+      "bit_depth": 8,
+      "color_space": "sRGB",
+      "chroma_subsampling": "auto",
+      "codec": "none",
+      "images": [
+        "10",
+        0
+      ],
+      "audio": [
+        "23",
+        0
+      ]
+    },
+    "class_type": "CreateVideo",
+    "_meta": {
+      "title": "CreateVideo"
+    }
+  },
+  "92": {
+    "inputs": {
+      "filename_prefix": "brennglas_h3video_i2v",
+      "format": "mp4",
+      "format.codec": "h264",
+      "format.codec.encoding": "re-encode",
+      "format.codec.encoding.crf": 14,
+      "video": [
+        "91",
+        0
+      ]
+    },
+    "class_type": "SaveVideo",
+    "_meta": {
+      "title": "OUT_VIDEO"
+    }
+  },
+  "104": {
+    "inputs": {
+      "prompt": [
+        "156",
+        0
+      ],
+      "width": [
+        "141",
+        0
+      ],
+      "height": [
+        "141",
+        1
+      ],
+      "length": [
+        "107",
+        1
+      ],
+      "clip": [
+        "13",
+        0
+      ],
+      "vae": [
+        "11",
+        0
+      ],
+      "first_frame": [
+        "114",
+        0
+      ]
+    },
+    "class_type": "MiniMaxH3ImageToVideo",
+    "_meta": {
+      "title": "IN_GEN"
+    }
+  },
+  "107": {
+    "inputs": {
+      "expression": "max(5, round(a * 24)) + (5 - (max(5, round(a * 24)) % 17)) % 17",
+      "values.a": [
+        "111",
+        0
+      ]
+    },
+    "class_type": "ComfyMathExpression",
+    "_meta": {
+      "title": "Math Expression",
+      "cnr_id": "comfy-core",
+      "ver": "0.33.0"
+    }
+  },
+  "111": {
+    "inputs": {
+      "value": 5
+    },
+    "class_type": "PrimitiveInt",
+    "_meta": {
+      "title": "IN_DURATION"
+    }
+  },
+  "114": {
+    "inputs": {
+      "image": "beispiel.png"
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "IN_IMAGE"
+    }
+  },
+  "121": {
+    "inputs": {
+      "lora_name": "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors",
+      "strength_model": [
+        "130",
+        0
+      ],
+      "model": [
+        "6",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "Turbo 8"
+    }
+  },
+  "122": {
+    "inputs": {
+      "switch": [
+        "131",
+        0
+      ],
+      "on_false": [
+        "121",
+        0
+      ],
+      "on_true": [
+        "127",
+        0
+      ]
+    },
+    "class_type": "ComfySwitchNode",
+    "_meta": {
+      "title": "Modell"
+    }
+  },
+  "123": {
+    "inputs": {
+      "switch": [
+        "131",
+        0
+      ],
+      "on_false": [
+        "124",
+        0
+      ],
+      "on_true": [
+        "125",
+        0
+      ]
+    },
+    "class_type": "ComfySwitchNode",
+    "_meta": {
+      "title": "Schritte"
+    }
+  },
+  "124": {
+    "inputs": {
+      "value": 8
+    },
+    "class_type": "PrimitiveInt",
+    "_meta": {
+      "title": "Schritte Turbo 8"
+    }
+  },
+  "125": {
+    "inputs": {
+      "value": 4
+    },
+    "class_type": "PrimitiveInt",
+    "_meta": {
+      "title": "Schritte Turbo 4"
+    }
+  },
+  "127": {
+    "inputs": {
+      "lora_name": "minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors",
+      "strength_model": [
+        "130",
+        0
+      ],
+      "model": [
+        "6",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "Turbo 4"
+    }
+  },
+  "130": {
+    "inputs": {
+      "value": 1
+    },
+    "class_type": "PrimitiveFloat",
+    "_meta": {
+      "title": "IN_LORA_STRENGTH"
+    }
+  },
+  "131": {
+    "inputs": {
+      "value": false
+    },
+    "class_type": "PrimitiveBoolean",
+    "_meta": {
+      "title": "IN_FAST"
+    }
+  },
+  "140": {
+    "inputs": {
+      "upscale_method": "lanczos",
+      "megapixels": 1,
+      "resolution_steps": 32,
+      "image": [
+        "114",
+        0
+      ]
+    },
+    "class_type": "ImageScaleToTotalPixels",
+    "_meta": {
+      "title": "IN_SIZE"
+    }
+  },
+  "141": {
+    "inputs": {
+      "image": [
+        "140",
+        0
+      ]
+    },
+    "class_type": "GetImageSize",
+    "_meta": {
+      "title": "GetImageSize"
+    }
+  },
+  "150": {
+    "inputs": {
+      "value": "A calm scene."
+    },
+    "class_type": "PrimitiveStringMultiline",
+    "_meta": {
+      "title": "IN_PROMPT"
+    }
+  },
+  "151": {
+    "inputs": {
+      "value": ""
+    },
+    "class_type": "PrimitiveString",
+    "_meta": {
+      "title": "IN_SOUND"
+    }
+  },
+  "152": {
+    "inputs": {
+      "value": ""
+    },
+    "class_type": "PrimitiveString",
+    "_meta": {
+      "title": "IN_MUSIC"
+    }
+  },
+  "153": {
+    "inputs": {
+      "string": [
+        "151",
+        0
+      ],
+      "regex_pattern": "^\\s*$",
+      "replace": "N/A"
+    },
+    "class_type": "RegexReplace",
+    "_meta": {
+      "title": "Ton leer = N/A"
+    }
+  },
+  "154": {
+    "inputs": {
+      "string": [
+        "152",
+        0
+      ],
+      "regex_pattern": "^\\s*$",
+      "replace": "N/A"
+    },
+    "class_type": "RegexReplace",
+    "_meta": {
+      "title": "Musik leer = N/A"
+    }
+  },
+  "156": {
+    "inputs": {
+      "values.a": [
+        "150",
+        0
+      ],
+      "values.b": [
+        "153",
+        0
+      ],
+      "values.c": [
+        "154",
+        0
+      ],
+      "f_string": "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] {a}\n\noverall_soundscape: {b}\n\nnon_diegetic_music: {c}"
+    },
+    "class_type": "StringFormat",
+    "_meta": {
+      "title": "Prompt-Rahmen"
+    }
+  },
+  "180": {
+    "inputs": {
+      "expression": "round(a / 2)",
+      "values.a": [
+        "107",
+        1
+      ]
+    },
+    "class_type": "ComfyMathExpression",
+    "_meta": {
+      "title": "Mitte"
+    }
+  },
+  "181": {
+    "inputs": {
+      "image": [
+        "10",
+        0
+      ],
+      "batch_index": [
+        "180",
+        1
+      ],
+      "length": 1
+    },
+    "class_type": "ImageFromBatch",
+    "_meta": {
+      "title": "ImageFromBatch"
+    }
+  },
+  "182": {
+    "inputs": {
+      "images": [
+        "181",
+        0
+      ],
+      "filename_prefix": "brennglas_h3video_i2v"
+    },
+    "class_type": "SaveImage",
+    "_meta": {
+      "title": "OUT_IMAGE"
+    }
+  }
+}

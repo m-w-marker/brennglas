@@ -1,10 +1,10 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import { CLIP_GRADE_KEYS, GRADE_KEYS, GRADE_LOOKS, gradeMin, MAX_EXTRA_VIEWS } from '@brennglas/shared';
+import { CLIP_GRADE_KEYS, GRADE_KEYS, GRADE_LOOKS, gradeMin, MAX_EXTRA_VIEWS, uploadedSheet } from '@brennglas/shared';
 import type { FieldSpec, Grade, GradeLook, Figure, FigureKind, FigureSheetRequest, Generation, ImageSource, ParamValue, WorkflowInfo } from '@brennglas/shared';
 import { z } from 'zod';
-import { BASE, backend, en, removeReport, galleryVideoFile, resolveEnum, toSource, toVideo, upscaleKind } from './backend.ts';
+import { BASE, backend, en, licenceBlock, removeReport, galleryVideoFile, resolveEnum, toSource, toVideo, upscaleKind } from './backend.ts';
 
 // Regie-Anleitung: Claude bekommt sie in jedem Projekt, sobald der Server verbunden ist
 const INSTRUCTIONS = `Brennglas renders images and videos locally on the user's GPU; every result shows up live in the user's gallery.
@@ -69,7 +69,7 @@ Edit strength (denoise, 0.8 to 1): 1 is the free edit, below that the edit start
 perspective. Around 0.9 turns a 3D render into a photo without rebuilding it; below 0.85 hardly anything changes.
 Call list_models first to see models, fields and option names. Prefer English prompts. Tell the user the gallery ids and links.`;
 
-const server = new McpServer({ name: 'brennglas', version: '0.17.1' }, { instructions: INSTRUCTIONS });
+const server = new McpServer({ name: 'brennglas', version: '0.18.0' }, { instructions: INSTRUCTIONS });
 
 const text = (t: string): CallToolResult => ({ content: [{ type: 'text', text: t }] });
 const fail = (e: unknown): CallToolResult => ({ content: [{ type: 'text', text: (e as Error).message }], isError: true });
@@ -84,7 +84,7 @@ function describeField(key: string, s: FieldSpec): Record<string, unknown> {
   if (s.presets) out.presets = s.presets.map((p) => `${en(p.label)}=${p.value}`);
   if (s.options) out.options = s.options.map((o) => (o.length > 40 || !o ? en(s.optionLabels?.[o]) ?? o : o));
   if (s.hint) out.hint = en(s.hint);
-  if (s.type === 'video') out.hint = 'gallery id of a video or absolute path of a local mp4, webm or mov file';
+  if (s.type === 'video') out.hint = ['gallery id of a video or absolute path of a local mp4, webm or mov file.', en(s.hint)].filter(Boolean).join(' ');
   if (s.optional) out.optional = true;
   if (s.advanced) out.advanced = true;
   // LoRA: Trigger je Datei aus Katalog/Metadaten – zeigt Claude, welchen Look eine LoRA macht
@@ -150,17 +150,21 @@ server.registerTool('list_models', {
   description: 'Lists the local image and video models with their modes, the workflow name per mode, and every input field (type, default, range, options). '
     + 'Call this first. Enum options can be passed by their shown name (e.g. camera "Arc left"). Models with "missing" files cannot run. '
     + 'speed is the measured time per mode as a factor (1 = FLUX text to image at 2 MP, about 10 s on an RTX 3090), enhanced = with prompt enhancer; '
-    + 'use it to plan waiting times. speedAt holds the same factors for other megapixel stages (key = megapixels, e.g. "4"); '
-    + 'speed and enhanced are for 2 MP. ramGB is the recommended system RAM for 12–16 GB graphics cards.',
-  annotations: { readOnlyHint: true, openWorldHint: false },
+    + 'use it to plan waiting times. speed and enhanced hold for speedStage (without it: 2 MP for image models, any setting otherwise); '
+    + 'speedAt holds the same factors for other stages: megapixels ("4"), megapixels with the number of input images when more than one '
+    + '("2·3img": figures count as portrait + sheet plus the blank canvas), video size and length ("1080p·5s"). '
+    + 'A stage missing there was not measured. ramGB is the recommended system RAM for 12–16 GB graphics cards; '
+    + 'ramEstimated true = not measured, call it an estimate.',
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 }, async () => {
   try {
     const { models, byName } = await catalogue();
     const out = models.map((m) => ({
       id: m.id, name: typeof m.name === 'string' ? m.name : m.name.en, license: `${m.license.name} (commercial: ${m.license.commercial})`,
+      ...(m.license.request ? { licenceConfirmed: m.licenseAck, licenceNote: `Runs only after the user confirmed the licence once in Brennglas in the browser (choosing the model there opens the dialog). Summary without warranty: ${en(m.license.summary) ?? ''} Approval form: ${m.license.request}` } : {}),
       ...(m.bench ? { speed: m.bench.speed, ...(m.bench.speedEnhanced ? { enhanced: m.bench.speedEnhanced } : {}),
-        ...(m.bench.speedAt ? { speedAt: m.bench.speedAt } : {}),
-        ...(m.bench.basis ? { speedBasis: typeof m.bench.basis === 'string' ? m.bench.basis : m.bench.basis.en } : {}), ramGB: m.bench.ramGB } : {}),
+        ...(m.bench.speedAt ? { speedAt: m.bench.speedAt } : {}), ...(m.bench.stage ? { speedStage: m.bench.stage } : {}),
+        ...(m.bench.basis ? { speedBasis: typeof m.bench.basis === 'string' ? m.bench.basis : m.bench.basis.en } : {}), ramGB: m.bench.ramGB, ramEstimated: !m.bench.ramMeasured } : {}),
       ...(m.missing?.length ? { missing: m.missing.map((f) => (m.downloads[f] ? `${f} (download: ${m.downloads[f]})` : f)) } : {}),
       modes: Object.fromEntries(Object.entries(m.modes).filter(([, w]) => w && byName.get(w)?.kind !== 'video').map(([mode, w]) => {
         const wf = byName.get(w as string) as WorkflowInfo;
@@ -188,19 +192,23 @@ server.registerTool('generate_media', {
     workflow: z.string().describe('Workflow name, e.g. "zimage-t2i", "ltx25-i2v", "wan22cam-i2v"'),
     prompt: z.string().optional().describe('Prompt text; English works best'),
     params: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional().describe('Field values by key, see list_models'),
-    images: z.array(z.string()).optional().describe('Gallery ids, "upload:…" refs from extract_last_frame, or absolute paths of local image files'),
+    images: z.array(z.string()).optional().describe('Gallery ids, "upload:…" refs from extract_last_frame, or absolute paths of local image files; '
+      + 'a gallery video gives its frame 0, "<video id>@<n>" its frame n (counted like the start frame of video to video); '
+      + 'a local video file (mp4, webm, mov, mkv) gives its frame 0, "<path>@<n>" its frame n, e.g. "<absolute folder>/shot.mp4@24"'),
     figures: z.array(z.string()).max(3).optional().describe('Figure names or ids (see list_figures): new scene with these characters/products '
       + 'on an empty canvas; needs an edit workflow, prompt = the scene only, images become further references'),
     aspect: z.union([z.string(), z.number()]).optional().describe('Scene format with figures, e.g. "16:9" (default), "9:16", "4:5"'),
     wait_seconds: z.number().min(0).max(600).default(90).describe('Seconds to wait for the result before returning the id; 0 = start only, then use wait_for_job'),
   },
-  annotations: { destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
 }, async ({ workflow, prompt, params, images, figures, aspect, wait_seconds }) => {
   try {
-    const { byName } = await catalogue();
+    const { models, byName } = await catalogue();
     const wf = byName.get(workflow);
     if (!wf) throw new Error(`Unknown workflow ${workflow}; see list_models`);
     if (wf.kind === 'text') throw new Error(`${workflow} writes text; use enhance_prompt`);
+    const locked = licenceBlock(models, workflow);
+    if (locked) throw new Error(locked);
     const p: Record<string, ParamValue> = {};
     for (const [k, v] of Object.entries(params ?? {})) {
       const spec = wf.inputs[k];
@@ -244,7 +252,7 @@ server.registerTool('upscale_media', {
     frames: z.enum(['jpg', 'png16', 'png8']).default('jpg').describe('Video only: format of the single frames; png16 for grading, about 4x larger'),
     wait_seconds: z.number().min(0).max(600).default(180).describe('Seconds to wait for the result; 0 = start only, then use wait_for_job or get_item'),
   },
-  annotations: { destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
 }, async ({ source, long_edge, method, factor, strength, dst, video, frames, wait_seconds }) => {
   try {
     const models = await backend.models();
@@ -287,7 +295,7 @@ server.registerTool('list_figures', {
   description: 'Lists the saved figures (recurring people and products) with name, kind and the gallery id of their reference sheet. '
     + 'Pass a name in generate_media.figures to put the figure into a new scene. Returns one JSON line per figure, newest first, or a hint '
     + 'when there are none; to add one use create_figure, to remove one delete_figure.',
-  annotations: { readOnlyHint: true, openWorldHint: false },
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 }, async () => {
   try {
     const all = await backend.figures();
@@ -306,14 +314,14 @@ const sheetFields = {
   outfit: z.string().max(200).optional().describe('Person: clothing in every view · creature and product: details the photo does not show. Fill it whenever the portrait misses parts (legs, shoes, the back), otherwise the model invents them'),
   extra_views: z.array(z.string()).max(MAX_EXTRA_VIEWS).optional()
     .describe(`Up to ${MAX_EXTRA_VIEWS} more photos of the same figure in the same outfit (side view, close-up), used as references while rendering`),
-  views: z.array(z.string()).length(4).optional()
-    .describe('One photo per panel instead of rendering, placed unchanged. person: full body front, full body back, medium shot 45°, head close-up · '
+  views: z.array(z.string().nullable()).length(4).optional()
+    .describe('One photo per panel, placed pixel-exact; null leaves a panel empty and the workflow renders it to match the photos. person: full body front, full body back, medium shot 45°, head close-up · '
       + 'creature: front, side, back, head close-up · product: front, 45°, back, detail'),
   sheet: z.string().optional().describe('A finished sheet (own collage) taken as it is instead of rendering'),
   workflow: z.string().optional().describe('Edit workflow that renders the sheet; default qwen21-edit for people and creatures (non-commercial), flux3-edit for products, the other one if that is not installed'),
   template: z.boolean().optional().describe('Render on the grey mannequin template (fixed grid) or freely on white. Default: with template for qwen21-edit, without for flux3-edit (FLUX copies the template shapes)'),
 };
-type SheetArgs = { outfit?: string; extra_views?: string[]; views?: string[]; sheet?: string; workflow?: string; template?: boolean };
+type SheetArgs = { outfit?: string; extra_views?: string[]; views?: (string | null)[]; sheet?: string; workflow?: string; template?: boolean };
 
 /** Blatt-Auftrag; extra = Referenzen, wenn extra_views fehlt (update_figure behält die alten). */
 async function sheetRequest(kind: FigureKind, portrait: ImageSource, a: SheetArgs, extra?: ImageSource[]): Promise<FigureSheetRequest> {
@@ -325,7 +333,7 @@ async function sheetRequest(kind: FigureKind, portrait: ImageSource, a: SheetArg
     kind, portrait, workflow: a.workflow ?? prefer.find((w) => installed.has(w)) ?? prefer[0] as string,
     ...(a.outfit ? { outfit: a.outfit } : {}), ...(a.template === undefined ? {} : { template: a.template }),
     ...(refs?.length ? { extra: refs } : {}),
-    ...(a.views ? { views: await Promise.all(a.views.map(toSource)) } : {}),
+    ...(a.views ? { views: await Promise.all(a.views.map((v) => (v === null ? null : toSource(v)))) } : {}),
     ...(a.sheet ? { sheet: await toSource(a.sheet) } : {}),
   };
 }
@@ -334,8 +342,8 @@ server.registerTool('create_figure', {
   title: 'Create a character or product',
   description: 'Saves a recurring character, creature or product for consistent shots: renders a reference sheet (four views, on the '
     + 'mannequin template or freely on white, see template; in the style of the portrait) and returns its preview. The face should be clearly visible; with flux3-edit a close-up works '
-    + 'best. Takes about 30 to 90 s. To use real photos instead of rendering, pass views (one photo per panel) or sheet (a finished '
-    + 'sheet); they are placed unchanged. Afterwards refer to the figure by its name in generate_media.figures. To change it later use '
+    + 'best. Takes about 30 to 90 s. To use real photos instead of rendering, pass views (one photo per panel, null panels get rendered '
+    + 'to match) or sheet (a finished sheet); photos are placed pixel-exact. Afterwards refer to the figure by its name in generate_media.figures. To change it later use '
     + 'update_figure. Fails if the name is taken; if the sheet fails, the figure is removed again so the name stays free.',
   inputSchema: {
     name: nameField,
@@ -344,7 +352,7 @@ server.registerTool('create_figure', {
     ...sheetFields,
     wait_seconds: z.number().min(0).max(600).default(180).describe('Seconds to wait for the sheet; if it is not done yet, call wait_for_job with the returned id'),
   },
-  annotations: { destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
 }, async ({ name, kind, portrait, wait_seconds, ...a }) => {
   try {
     const f = await backend.createFigure({ name, ...await sheetRequest(kind, await toSource(portrait), a) });
@@ -366,7 +374,7 @@ server.registerTool('delete_figure', {
     + 'user asks. Its reference sheet stays in the gallery (delete it afterwards with delete_item if wanted); scenes already rendered '
     + 'with the figure are not touched. Returns a confirmation; fails on an unknown name with the list of known figures.',
   inputSchema: { figure: z.string().describe('Name or id of the figure, see list_figures') },
-  annotations: { destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
 }, async ({ figure }) => {
   try {
     const [f] = await resolveFigures([figure]);
@@ -381,7 +389,7 @@ server.registerTool('delete_figure', {
 server.registerTool('update_figure', {
   title: 'Change a character or product',
   description: 'Changes a saved figure: rename it, change its kind or give it a new reference sheet. Any sheet field (portrait, outfit, '
-    + 'extra_views, views, sheet, workflow, template) renders a new sheet; the portrait and extra views left out are taken from the old '
+    + 'extra_views, views, sheet, workflow, template, redo_panel) renders a new sheet; redo_panel renders just one panel again; the portrait and extra views left out are taken from the old '
     + 'sheet; kind alone keeps the old sheet, add a sheet field to render one for the new kind. The figure switches to the new sheet only once it is done, the old sheet stays in the gallery and scenes already rendered '
     + 'are not touched. If the sheet is still rendering after wait_seconds, call wait_for_job with the returned id and then update_figure '
     + 'with sheet_id. Returns the figure (with the new sheet\'s preview); fails on an unknown figure or a taken name, and a failed '
@@ -393,22 +401,28 @@ server.registerTool('update_figure', {
     portrait: z.string().optional().describe('New portrait or packshot (gallery id, "upload:…" ref or absolute path); default: the old one'),
     ...sheetFields,
     sheet_id: z.string().optional().describe('Gallery id of a finished sheet to switch to, e.g. one that was still rendering in an earlier call'),
+    redo_panel: z.number().int().min(1).max(4).optional()
+      .describe('Render only this panel (1 to 4, order as in views) of the current sheet again; the other panels stay pixel-exact. Combine with outfit, workflow or template if needed, not with views or sheet. Not for a figure whose current sheet was uploaded as a finished sheet'),
     wait_seconds: z.number().min(0).max(600).default(180).describe('Seconds to wait for a new sheet'),
   },
-  annotations: { destructiveHint: false, openWorldHint: false },
-}, async ({ figure, name, kind, portrait, sheet_id, wait_seconds, ...a }) => {
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+}, async ({ figure, name, kind, portrait, sheet_id, redo_panel, wait_seconds, ...a }) => {
   try {
     const [f] = await resolveFigures([figure]);
     if (!f) throw new Error(`Unknown figure "${figure}"`);
-    const render = portrait !== undefined || Object.values(a).some((v) => v !== undefined);
+    const render = portrait !== undefined || redo_panel !== undefined || Object.values(a).some((v) => v !== undefined);
     if (render && sheet_id) throw new Error('Pass either sheet_id or the fields of a new sheet, not both');
+    // Der Server rechnet bei redo nur das Feld neu und übergeht views/sheet still (figures.ts makeSheet)
+    if (redo_panel !== undefined && (a.views || a.sheet)) throw new Error('redo_panel renders one panel of the current sheet; leave out views and sheet');
+    if (redo_panel !== undefined && uploadedSheet(f.sheet)) throw new Error('redo_panel needs a rendered sheet or one made from photos per panel; this figure has an uploaded sheet with its own layout');
     if (!render && !sheet_id && name === undefined && kind === undefined) throw new Error('Nothing to change: pass name, kind, sheet fields or sheet_id');
     let sheet: Generation | undefined;
     if (render) {
       // Szenen holen das Porträt als Referenz 1 des Blatts, weitere Ansichten folgen dahinter
       const old = (index: number): ImageSource => ({ kind: 'input', id: f.sheetId, index });
       const extra = portrait === undefined ? Array.from({ length: Math.max(0, (f.sheet?.refCount ?? 1) - 1) }, (_, i) => old(i + 2)) : undefined;
-      const { sheetId } = await backend.renderSheet(await sheetRequest(kind ?? f.kind, portrait === undefined ? old(1) : await toSource(portrait), a, extra));
+      const req = await sheetRequest(kind ?? f.kind, portrait === undefined ? old(1) : await toSource(portrait), a, extra);
+      const { sheetId } = await backend.renderSheet(redo_panel === undefined ? req : { ...req, redo: { sheetId: f.sheetId, panel: redo_panel } });
       sheet = await waitFor(sheetId, wait_seconds);
       if (sheet.status !== 'done') {
         const r = await report(sheet);
@@ -442,7 +456,7 @@ server.registerTool('wait_for_job', {
     id: z.string().describe('Gallery id returned by generate_media, upscale_media, create_figure, update_figure or list_gallery'),
     timeout_seconds: z.number().min(1).max(600).default(180).describe('Longest wait; videos often need 60 to 300 s'),
   },
-  annotations: { readOnlyHint: true, openWorldHint: false },
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 }, async ({ id, timeout_seconds }) => {
   try {
     return await report(await waitFor(id, timeout_seconds));
@@ -458,7 +472,7 @@ server.registerTool('get_item', {
     + 'a 512 px preview (queued or running jobs have none yet). Use it to look up an id from list_gallery or to check a job\'s progress; '
     + 'to wait for the end use wait_for_job. Fails on an unknown id.',
   inputSchema: { id: z.string().describe('Gallery id') },
-  annotations: { readOnlyHint: true, openWorldHint: false },
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 }, async ({ id }) => {
   try {
     return await report(await backend.generation(id));
@@ -474,7 +488,7 @@ server.registerTool('cancel_job', {
     + 'Use it when a job was started with wrong settings or takes too long. Returns the item with its new status. Fails on an unknown id '
     + 'and on a job that already ended (done, error or cancelled); to remove a finished item use delete_item.',
   inputSchema: { id: z.string().describe('Gallery id of the queued or running job') },
-  annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 }, async ({ id }) => {
   try {
     await backend.cancel(id);
@@ -496,7 +510,7 @@ server.registerTool('delete_item', {
     id: z.string().optional().describe('Gallery id of one item to delete'),
     ids: z.array(z.string()).min(1).max(100).optional().describe('Several gallery ids to delete in one call (up to 100)'),
   },
-  annotations: { destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
 }, async ({ id, ids }) => {
   const all = [...(id ? [id] : []), ...(ids ?? [])];
   if (!all.length) return fail(new Error('Give id or ids.'));
@@ -518,7 +532,7 @@ server.registerTool('enhance_prompt', {
     large: z.boolean().default(false).describe('true = larger, slower model with better wording'),
     image: z.string().optional().describe('Gallery id or absolute path of the image the prompt refers to (edit, image to video)'),
   },
-  annotations: { readOnlyHint: true, openWorldHint: false },
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 }, async ({ idea, target, large, image }) => {
   try {
     const { models, byName } = await catalogue();
@@ -550,7 +564,7 @@ server.registerTool('inspect_image', {
     w: z.number().min(0.02).max(1).default(1).describe('Width of the region as a fraction, e.g. 0.25 = a quarter'),
     h: z.number().min(0.02).max(1).default(1).describe('Height of the region as a fraction'),
   },
-  annotations: { readOnlyHint: true, openWorldHint: false },
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 }, async ({ id, x, y, w, h }) => {
   try {
     return { content: [{ type: 'image', data: await backend.crop(id, { x, y, w, h }), mimeType: 'image/webp' }] };
@@ -566,7 +580,7 @@ server.registerTool('extract_last_frame', {
     + 'Use the id of a finished shot from generate_media, wait_for_job or list_gallery. Fails if the id is not a finished video. '
     + 'For a cut to a separate scene start from a new image instead.',
   inputSchema: { id: z.string().describe('Gallery id of a finished video') },
-  annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 }, async ({ id }) => {
   try {
     const r = await backend.lastFrame(id);
@@ -614,7 +628,7 @@ server.registerTool('concat_videos', {
       .optional().describe('Grading over all shots, 0 = unchanged: brightness, contrast, saturation, warmth (-1 cool … 1 warm) each -1 to 1, '
         + 'vignette and grain 0 to 1. Subtle values (0.1 to 0.4) look best; grain makes the file 2 to 3 times larger'),
   },
-  annotations: { destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
 }, async ({ ids, fade, transition, fade_in, fade_out, format, music, music_volume, shot_volume, logo, logo_position, logo_scale, endcard, endcard_seconds, edits, look, grade }) => {
   try {
     const join = { duration: fade, type: transition };
@@ -642,7 +656,7 @@ server.registerTool('list_gallery', {
     search: z.string().optional().describe('Only items whose prompt or expanded prompt contains this text'),
     cursor: z.number().int().optional().describe('Cursor from the last line of the previous page, for the next older items'),
   },
-  annotations: { readOnlyHint: true, openWorldHint: false },
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 }, async ({ limit, search, cursor }) => {
   try {
     const page = await backend.gallery(limit, search, cursor);

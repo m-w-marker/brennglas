@@ -41,6 +41,48 @@ export interface FieldSpec {
   showIf?: string;
   /** Wird beim Wechsel dieses Felds (einer LoRA-Auswahl) mit deren Trigger vorbelegt. */
   fillFrom?: string;
+  /** Nur am Prompt: Vorlagen zum Vorbefüllen (→ plan_prompt_vorlagen). */
+  templates?: PromptTemplate[];
+  /** Nur an Video-Feldern: was das Video abdecken muss (Feldnamen der Map), geprüft vor dem Rechnen. */
+  cover?: VideoCover;
+  /** Zahl ist ein Frame dieses Video-Felds (ab 0, Bildrate der Quelle); die Oberfläche holt ihn ins Bildfeld `frameTo`. */
+  frameOf?: string;
+  frameTo?: string;
+  /** Verborgen: Bildrate dieses Video-Felds, setzt das Backend vor dem Rechnen. */
+  fpsOf?: string;
+  /** Verborgen: Megapixel des Größen-Nodes, setzt das Backend (→ fit-size.ts). */
+  fit?: SizeFit;
+}
+
+/** from: Bildfeld oder Format-Auswahl; area: höchstens so viele Pixel nach dem Runden; short: solange Bool-Feld `if` an ist, höchstens `max` an der kurzen Kante. */
+export interface SizeFit {
+  from: string;
+  area: number;
+  short?: { if: string; max: number };
+}
+
+/** startFrame: Feld mit dem Start-Frame, length: Feld in Sekunden, margin: Zugabe des Modells (H3 rundet die Länge auf); audioIf: Bool-Feld, das eine Tonspur verlangt. */
+export interface VideoCover {
+  startFrame?: string;
+  length?: string;
+  margin?: number;
+  audioIf?: string;
+}
+
+/** Deckt das Video Start + Länge + Zugabe? need/have ab dem Start, latest = spätester passender Start-Frame (−1: Video zu kurz). */
+export function coverFit(o: { frame: number; fps: number; duration: number; length: number; margin: number }): { ok: boolean; need: number; have: number; latest: number } {
+  const start = o.frame / o.fps;
+  const need = o.length + o.margin;
+  return { ok: start + need <= o.duration + 0.01, need, have: o.duration - start, latest: Math.floor((o.duration + 0.01 - need) * o.fps) };
+}
+
+/** Text englisch, Stellen zum Ersetzen in [eckigen Klammern]; Name und Hinweis je Sprache. */
+export interface PromptTemplate {
+  label: { de: string; en: string };
+  hint: { de: string; en: string };
+  text: string;
+  /** Nur H3: füllt das Feld „Ton“ mit, ohne Geräusche bleibt H3 stumm. */
+  sound?: string;
 }
 
 export interface InputSpec extends FieldSpec {
@@ -86,7 +128,7 @@ export interface WorkflowMap {
   tiles?: { above: number };
 }
 
-export type Mode = 't2i' | 'edit' | 'upscale' | 'video' | 't2v' | 'i2v' | 'flf2v' | 'l2v' | 'prompt' | 'cutout' | 'interp';
+export type Mode = 't2i' | 'edit' | 'upscale' | 'video' | 't2v' | 'i2v' | 'flf2v' | 'l2v' | 'v2v' | 'prompt' | 'cutout' | 'interp';
 
 export interface ModelLicense {
   name: string;
@@ -94,6 +136,8 @@ export interface ModelLicense {
   /** yes = frei, limited = mit Bedingungen, no = nicht kommerziell. */
   commercial: 'yes' | 'limited' | 'no';
   summary: Text;
+  /** Antragsformular für Gebiete, die die Lizenz ausschließt (H3); solche Modelle installiert nur ein eigener Schritt. */
+  request?: string;
 }
 
 /** Inhalt einer app/models/<id>.model.json. */
@@ -120,21 +164,42 @@ export interface ModelSpec {
 /** Eigene Laufzeiten, Schlüssel aus statKey: Median in ms und Zahl der Läufe. */
 export type DurationStats = Record<string, { ms: number; n: number }>;
 
-/** Schlüssel der Laufzeit-Statistik: Workflow, Megapixel-Stufe (nur Bilder), +pe mit Prompt-Erweiterung. */
-export const statKey = (workflow: string, mp: number | undefined, enhanced: boolean): string =>
-  `${workflow}${mp === undefined ? '' : `@${mp}`}${enhanced ? '+pe' : ''}`;
+/** Schlüssel der Laufzeit-Statistik: Workflow, Stufe aus benchStage, +pe mit Prompt-Erweiterung. */
+export const statKey = (workflow: string, stage: string | undefined, enhanced: boolean): string =>
+  `${workflow}${stage === undefined ? '' : `@${stage}`}${enhanced ? '+pe' : ''}`;
+
+/** Stufe eines Laufs: Bild „2“ bzw. mit mehreren Eingangsbildern „2·3img“, Video „720p·5s“; sonst keine. → plan_modellhilfe Phase 2 */
+export function benchStage(params: Record<string, ParamValue | undefined>, images = 0): string | undefined {
+  const { megapixels: mp, size, duration } = params;
+  if (typeof mp === 'number') return `${mp}${images > 1 ? `·${images}img` : ''}`;
+  // H3 trägt in size einen Flächenfaktor ≤ 1, die Video-Upscaler haben keine Länge: beide ohne Stufe
+  if (typeof size === 'number' && Number.isInteger(size) && size >= 128 && typeof duration === 'number') return `${size}p·${duration}s`;
+  return undefined;
+}
+
+/** Umkehrung von benchStage für die Beschriftung. */
+export function parseStage(stage: string): { mp?: number; images?: number; size?: number; duration?: number } | null {
+  const img = /^([\d.]+)(?:·(\d+)img)?$/.exec(stage);
+  if (img) return { mp: Number(img[1]), ...(img[2] ? { images: Number(img[2]) } : {}) };
+  const vid = /^(\d+)p·([\d.]+)s$/.exec(stage);
+  return vid ? { size: Number(vid[1]), duration: Number(vid[2]) } : null;
+}
 
 /** Gemessen auf RTX 3090 (plan_modellhilfe.md Phase 1): Tempo je Modus als Faktor, FLUX Text to Image 2 MP = 1. */
 export interface ModelBench {
   speed: Partial<Record<Mode, number>>;
   /** Mit Prompt-Erweiterung, wo der Modus sie hat. */
   speedEnhanced?: Partial<Record<Mode, number>>;
-  /** Andere Megapixel-Stufen (Schlüssel „1“, „4“ …); speed/speedEnhanced oben gelten für 2 MP. */
+  /** Andere Stufen, Schlüssel wie benchStage („1“, „4“, „2·3img“, „1080p·5s“ …). */
   speedAt?: Record<string, { speed: Partial<Record<Mode, number>>; speedEnhanced?: Partial<Record<Mode, number>> }>;
+  /** Stufe von speed/speedEnhanced; fehlt sie, gilt 2 MP, ohne speedAt jede Stufe. */
+  stage?: string;
   /** Woran der Faktor gemessen ist, wenn nicht 2 MP (Video: Auflösung, Länge). */
   basis?: Text;
   /** Empfohlener Arbeitsspeicher für 12–16-GB-Karten. */
   ramGB: number;
+  /** Aus gemessener RAM-Belegung abgeleitet (plan_installer.md Phase 4); fehlt = Schätzung ohne Messung. */
+  ramMeasured?: boolean;
 }
 
 /** Eintrag der Warteschlange: laufend zuerst, dann wartend in Ausführungsreihenfolge. */
@@ -164,6 +229,8 @@ export interface ModelInfo extends ModelSpec {
   missing: string[] | null;
   /** Download-Link je Datei (ordner/datei) aus models/downloads.json. */
   downloads: Record<string, string>;
+  /** Lizenz im Backend bestätigt; Modelle mit license.request laufen nur damit, auch über Claude. */
+  licenseAck: boolean;
 }
 
 export interface WorkflowInfo {
@@ -228,11 +295,13 @@ export interface GenerateRequest {
   aspect?: number;
 }
 
-/** upload: POST /api/upload · output: Ergebnis eines Jobs (Kette) · input: Eingabebild n eines Jobs, 0 = Hauptbild ·
- *  blank: leere graue Fläche im Seitenverhältnis Breite/Höhe, als Bild 1 einer neuen Szene aus Referenzen. */
+/** upload: POST /api/upload · output: Ergebnis eines Jobs (Kette), bei einem Video Frame `frame` (Standard 0, gezählt wie Start bei Video zu Video) ·
+ *  input: Eingabebild n eines Jobs, 0 = Hauptbild · blank: leere graue Fläche im Seitenverhältnis Breite/Höhe, als Bild 1 einer neuen Szene aus Referenzen ·
+ *  video: Frame `frame` (Standard 0) eines Videos; source wie beim Video-Feld (Upload-ID aus /api/upload, auch Galerie-ID). */
 export type ImageSource =
   | { kind: 'upload'; id: string }
-  | { kind: 'output'; id: string }
+  | { kind: 'output'; id: string; frame?: number }
+  | { kind: 'video'; source: string; frame?: number }
   | { kind: 'input'; id: string; index: number }
   | { kind: 'blank'; aspect: number };
 
@@ -245,6 +314,14 @@ export interface SheetPanel {
   w: number;
   h: number;
 }
+
+/** Galerie-Etikett der Blätter ohne Modell-Lauf (kein Modell, keine Lizenz); Prompt „Eigenes Blatt“ = selbst hochgeladen. */
+export const SHEET_IMPORT = 'sheet';
+export const SHEET_UPLOADED = 'Eigenes Blatt';
+
+/** Selbst hochgeladenes Blatt: kann anders aufgebaut sein als das Raster, darum kein Feld neu rechnen. */
+export const uploadedSheet = (g: { workflow: string; prompt: string } | null | undefined): boolean =>
+  g?.workflow === SHEET_IMPORT && g.prompt === SHEET_UPLOADED;
 
 /** Blatt-Raster: 2 MP in 16:9 im 32er-Raster, damit die Edit-Workflows die Vorlage nicht skalieren. → plan_figurenblatt */
 export const SHEET_SIZE = { width: 1920, height: 1088 } as const;
@@ -289,8 +366,10 @@ export interface FigureSheetRequest {
   template?: boolean;
   /** Weitere Fotos derselben Figur als Referenzen, höchstens MAX_EXTRA_VIEWS. */
   extra?: ImageSource[];
-  /** Ein Foto je Feld, alle vier in der Reihenfolge von SHEET_PANELS: wird nur zusammengesetzt, kein Modell-Lauf. */
-  views?: ImageSource[];
+  /** Ein Foto je Feld in der Reihenfolge von SHEET_PANELS, null = leer: das Modell ergänzt leere Felder, die Fotos bleiben pixelgenau. */
+  views?: (ImageSource | null)[];
+  /** Ein Feld (ab 1) eines fertigen Blatts neu rechnen, die übrigen bleiben pixelgenau; Porträt und weitere Ansichten wie dort, wenn sie fehlen. */
+  redo?: { sheetId: string; panel: number };
   /** Fertiges Blatt (eigene Collage), wird unverändert übernommen. */
   sheet?: ImageSource;
 }
@@ -545,6 +624,9 @@ export function zoomStep(s: number, dir: 1 | -1): number {
   if (dir > 0) return ZOOM_LEVELS.find((z) => z > s * 1.001) ?? ZOOM_LEVELS[ZOOM_LEVELS.length - 1] ?? s;
   return [...ZOOM_LEVELS].reverse().find((z) => z < s / 1.001) ?? ZOOM_LEVELS[0] ?? s;
 }
+
+/** Eine Qualität für jede fertige MP4: Modelle (SaveVideo in den Workflows), Upscaler/RIFE, Schnitt. → Harness mp4-qualitaet */
+export const MP4_CRF = 14;
 
 /** Grading im Schnitt, je Regler 0 = unverändert: Helligkeit, Kontrast, Sättigung, Wärme −1 … 1, Vignette und Korn 0 … 1. */
 export interface Grade { brightness: number; contrast: number; saturation: number; warmth: number; vignette: number; grain: number }

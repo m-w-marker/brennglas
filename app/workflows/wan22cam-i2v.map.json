@@ -88,7 +88,31 @@
       "placeholder": {
         "de": "Was in der Szene passiert – die Kamera kommt aus der Auswahl oben; englisch wirkt am besten",
         "en": "What happens in the scene – the camera comes from the choice above"
-      }
+      },
+      "templates": [
+        {
+          "label": {
+            "de": "Leben in der Szene",
+            "en": "Life in the scene"
+          },
+          "hint": {
+            "de": "Nur Bewegung von Menschen, Dingen, Licht und Wetter. Die Kamera kommt aus der Auswahl, nie aus dem Prompt.",
+            "en": "Only motion of people, things, light and weather. The camera comes from the selection, never from the prompt."
+          },
+          "text": "[People, e.g. The barista and the man at the bar] [action, e.g. talk quietly and smile at each other], [environment, e.g. the candle flames flicker and the bottles on the shelves glow softly], [light or weather, e.g. the warm light shimmers on the glasses]."
+        },
+        {
+          "label": {
+            "de": "Person mit Handlung",
+            "en": "Person doing something"
+          },
+          "hint": {
+            "de": "Eine Handlung in der richtigen Reihenfolge; keine Kamera nennen.",
+            "en": "One action in order; do not mention the camera."
+          },
+          "text": "[The person, e.g. The woman in the green sweater] [actions in order, e.g. turns her head towards the window, smiles and lifts her cup], [secondary motion, e.g. her hair moves slightly and steam rises from the cup]."
+        }
+      ]
     },
     "speed": {
       "node": "IN_SPEED",

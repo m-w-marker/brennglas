@@ -102,6 +102,14 @@ export function planBlocks(total: number, done: (i: number) => boolean, size: nu
   return blocks;
 }
 
+/** ffmpeg-Ausgabe für eine Bildfolge; out_range=tv, weil JPG-Bilder sonst ein Video im vollen Farbbereich ergeben (yuvj420p). */
+export function sequenceVideoArgs(format: string, crf: number): string[] {
+  const vf = ['-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2,scale=out_range=tv'];
+  return format === 'prores'
+    ? [...vf, '-c:v', 'prores_ks', '-profile:v', '3', '-pix_fmt', 'yuv422p10le']
+    : [...vf, '-c:v', 'libx264', '-preset', 'slow', '-crf', String(crf), '-pix_fmt', 'yuv420p', '-movflags', '+faststart'];
+}
+
 /** Muster für ffmpeg, wenn alle Namen gleich aufgebaut und lückenlos nummeriert sind: shot_%04d ab 1. */
 export function sequencePattern(bases: string[]): { pattern: string; prefix: string; start: number } | null {
   const parts = bases.map((b) => /^(.*?)(\d+)$/.exec(b));

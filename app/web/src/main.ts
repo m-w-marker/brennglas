@@ -54,7 +54,7 @@ freeBtn.addEventListener('click', () => {
 /** Etikett je Workflow in der Galerie: Modell-Kürzel, bei Edit mit Zusatz. */
 function badges(models: ModelInfo[]): Map<string, string> {
   // Schnitte aus mehreren Shots (POST /api/concat) haben keinen Workflow
-  const map = new Map<string, string>([['concat', t('gal.concat')], ['imageedit', t('gal.imageedit')]]);
+  const map = new Map<string, string>([['concat', t('gal.concat')], ['imageedit', t('gal.imageedit')], ['sheet', t('gal.sheet')]]);
   for (const m of models) {
     for (const [mode, wf] of Object.entries(m.modes)) if (wf) map.set(wf, mode === 'edit' ? `${m.short} · ${t('mode.edit')}` : m.short);
   }
@@ -155,9 +155,10 @@ try {
   // Video = Filmmodi, Video-Upscale und Schnitt; alles andere zeigt der Filter als Bild
   const isWf = (w: string | undefined): w is string => !!w;
   const groups = {
-    video: [...new Set([...models.flatMap((m) => [m.modes.t2v, m.modes.i2v, m.modes.flf2v, m.modes.l2v]).filter(isWf), ...videoWfs, 'concat'])],
+    video: [...new Set([...models.flatMap((m) => [m.modes.t2v, m.modes.i2v, m.modes.flf2v, m.modes.l2v, m.modes.v2v]).filter(isWf), ...videoWfs, 'concat'])],
     models: [...models.map((m) => ({ id: m.id, label: m.short, workflows: Object.values(m.modes).filter(isWf) })),
-      { id: 'concat', label: t('gal.concat'), workflows: ['concat'] }, { id: 'imageedit', label: t('gal.imageedit'), workflows: ['imageedit'] }],
+      { id: 'concat', label: t('gal.concat'), workflows: ['concat'] }, { id: 'imageedit', label: t('gal.imageedit'), workflows: ['imageedit'] },
+      { id: 'sheet', label: t('gal.sheet'), workflows: ['sheet'] }],
   };
   gal = gallery((g) => {
     if (view === 'cut') return void (g.video && cut.toggle(g));
@@ -212,8 +213,9 @@ try {
     .catch(() => setComfy(false));
   syncHealth();
   await Promise.all([gal.load(), figs.load()]);
-  // Nach dem Neuladen gleich dem laufenden Job folgen, sonst fehlt der Abbrechen-Knopf
-  const open = (await api.generations(null, {}, 20).catch(() => null))?.items.find((g) => g.status === 'queued' || g.status === 'running');
+  // Nach dem Neuladen gleich dem laufenden Job folgen, sonst fehlt der Abbrechen-Knopf; ein wartender ist neuer und stünde vorn
+  const recent = (await api.generations(null, {}, 20).catch(() => null))?.items ?? [];
+  const open = recent.find((g) => g.status === 'running') ?? recent.find((g) => g.status === 'queued');
   if (open && !result.current()) result.show(open);
 } catch (e) {
   root.replaceChildren(h('p', { class: 'fatal' }, t('fatal.backend', { msg: (e as Error).message })));

@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, extname, join } from 'node:path';
 import { encodeArgs, frameRate, planConcat, type ClipInfo, type ConcatExtras, type CutFormat, type Join, type ShotEdit } from './concat-plan.ts';
 import type { Grade } from '@brennglas/shared';
 import { toolPath } from './tools.ts';
+import { frameCount, frameSeconds, loaderSeek } from './video-input.ts';
 
 function run(tool: 'ffmpeg' | 'ffprobe', args: string[]): Promise<string> {
   const cmd = toolPath(tool);
@@ -19,10 +20,11 @@ function run(tool: 'ffmpeg' | 'ffprobe', args: string[]): Promise<string> {
   });
 }
 
-export async function probe(file: string): Promise<ClipInfo> {
+/** channels: Kanäle der ersten Tonspur, 0 = keine. */
+export async function probe(file: string): Promise<ClipInfo & { channels: number }> {
   const raw = await run('ffprobe', ['-v', 'error', '-show_entries',
-    'stream=codec_type,width,height,r_frame_rate,avg_frame_rate,duration:stream_disposition=attached_pic:format=duration', '-of', 'json', file]);
-  type Stream = { codec_type?: string; width?: number; height?: number; r_frame_rate?: string; avg_frame_rate?: string; duration?: string; disposition?: { attached_pic?: number } };
+    'stream=codec_type,width,height,r_frame_rate,avg_frame_rate,duration,channels:stream_disposition=attached_pic:format=duration', '-of', 'json', file]);
+  type Stream = { codec_type?: string; width?: number; height?: number; r_frame_rate?: string; avg_frame_rate?: string; duration?: string; channels?: number; disposition?: { attached_pic?: number } };
   const j = JSON.parse(raw) as { streams?: Stream[]; format?: { duration?: string } };
   // Cover-Bild in mp4/m4a zählt als Video-Stream, ist aber keins
   const v = j.streams?.find((s) => s.codec_type === 'video' && !s.disposition?.attached_pic);
@@ -30,8 +32,37 @@ export async function probe(file: string): Promise<ClipInfo> {
   const own = Number(v?.duration);
   const duration = own > 0 ? own : Number(j.format?.duration);
   if (!v?.width || !v.height || !Number.isFinite(duration)) throw new Error(`No readable video: ${file}`);
-  return { duration, width: v.width, height: v.height, fps: frameRate(v.avg_frame_rate, v.r_frame_rate), hasAudio: !!j.streams?.some((s) => s.codec_type === 'audio') };
+  const audio = j.streams?.find((s) => s.codec_type === 'audio');
+  return { duration, width: v.width, height: v.height, fps: frameRate(v.avg_frame_rate, v.r_frame_rate), hasAudio: !!audio, channels: audio ? Number(audio.channels) || 2 : 0 };
 }
+
+const MUXER: Record<string, string> = { '.mp4': 'mp4', '.mov': 'mov', '.webm': 'webm' };
+
+/** Stereo-Kopie (Bild kopiert) unter inputs/, einmal je Quelle: VHS liest nur Mono/Stereo, 5.1 käme mit „Originalton“ zerhackt an. */
+export async function stereoSource(dataDir: string, rel: string): Promise<string> {
+  const ext = extname(rel).toLowerCase();
+  const out = `inputs/${basename(rel, extname(rel))}.stereo${ext}`;
+  if (existsSync(join(dataDir, out))) return out;
+  // Zwei Jobs mit derselben Quelle schrieben sonst dieselbe .part (Windows: EBUSY, ein Job scheitert)
+  const key = join(dataDir, out);
+  const running = stereoRuns.get(key);
+  if (running) return running;
+  const job = (async () => {
+    mkdirSync(join(dataDir, 'inputs'), { recursive: true });
+    const part = join(dataDir, `${out}.part`);
+    try {
+      await run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-i', join(dataDir, rel), '-map', '0:V:0', '-map', '0:a:0', '-c:v', 'copy',
+        '-ac', '2', '-c:a', ext === '.webm' ? 'libopus' : 'aac', '-b:a', '256k', '-f', MUXER[ext] ?? 'mp4', part]);
+      renameSync(part, join(dataDir, out));
+    } finally {
+      rmSync(part, { force: true });
+    }
+    return out;
+  })().finally(() => stereoRuns.delete(key));
+  stereoRuns.set(key, job);
+  return job;
+}
+const stereoRuns = new Map<string, Promise<string>>();
 
 export interface ConcatOptions {
   fade: number;
@@ -62,7 +93,7 @@ async function probeImage(file: string): Promise<{ width: number; height: number
 
 /** Shots zu einem MP4 (H.264 + AAC) oder WebM (VP9 + Opus); fade in Sekunden, 0 = harter Schnitt; optional Endkarte, Musik, Logo. */
 export async function concatClips(files: string[], o: ConcatOptions, out: string): Promise<{ duration: number; width: number; height: number }> {
-  const clips = await Promise.all(files.map(probe));
+  const clips: ClipInfo[] = await Promise.all(files.map(probe));
   const inputs = files.flatMap((f) => ['-i', f]);
   const fps = clips[0]?.fps ?? 24;
   if (o.endcard) {
@@ -96,6 +127,30 @@ async function probeHasAudio(file: string): Promise<boolean> {
 }
 
 /** Ein Frame als PNG; at = Sekunden ab Anfang, null = der letzte. */
+/** Erster Frame so, wie ihn der Video-Loader im Graphen bei 24 fps liefert: das Bildfeld zeigt dann genau den ersten Steuer-Frame. */
+export async function loaderFrame(file: string, at: number): Promise<Buffer> {
+  const dir = mkdtempSync(join(tmpdir(), 'brennglas-frame-'));
+  const png = join(dir, 'f.png');
+  const { pre, post } = loaderSeek(at);
+  try {
+    await run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-an', ...pre, '-i', file, ...post, '-vf', 'fps=fps=24', '-frames:v', '1', png]);
+    // Letzte Frames bei 50–120 fps verwirft der fps-Filter (der Loader hätte dort auch keinen): dann der Quell-Frame selbst
+    if (!existsSync(png)) await run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-an', ...pre, '-i', file, ...post, '-frames:v', '1', png]);
+    if (!existsSync(png)) throw new RangeError(`No frame at ${at.toFixed(3)} s – past the end of the video`);
+    return readFileSync(png);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Frame N in der Bildrate der Quelle, genau wie Video zu Video bei Start = N (Bildfeld und /api/video-frame); RangeError hinter dem Ende. */
+export async function sourceFrame(file: string, frame: number, info?: { duration: number; fps: number }): Promise<Buffer> {
+  const { duration, fps } = info ?? await probe(file);
+  const frames = frameCount({ duration, fps });
+  if (frame >= frames) throw new RangeError(`Frame ${frame} is past the end (the video has ${frames} frames, counted from 0)`);
+  return loaderFrame(file, frameSeconds(frame, fps));
+}
+
 export async function frameAt(file: string, at: number | null): Promise<Buffer> {
   const dir = mkdtempSync(join(tmpdir(), 'brennglas-frame-'));
   const png = join(dir, 'f.png');

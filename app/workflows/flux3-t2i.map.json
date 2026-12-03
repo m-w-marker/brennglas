@@ -16,7 +16,64 @@
       "placeholder": {
         "de": "Was soll zu sehen sein?",
         "en": "What should the image show?"
-      }
+      },
+      "templates": [
+        {
+          "label": {
+            "de": "Produktfoto",
+            "en": "Product photo"
+          },
+          "hint": {
+            "de": "Ein Produkt mittig auf ruhigem Grund im Studiolicht.",
+            "en": "One product centred on a calm background in studio light."
+          },
+          "text": "Product photo of [the product, e.g. a matte black ceramic coffee mug] standing on [surface, e.g. a light oak table] in the centre of the frame, in front of [background, e.g. a seamless warm beige backdrop]. Soft diffused studio light from the left with a gentle shadow, subtle reflections that show the material, true-to-life colours, crisp detail, shallow depth of field, clean commercial look."
+        },
+        {
+          "label": {
+            "de": "Porträt",
+            "en": "Portrait"
+          },
+          "hint": {
+            "de": "Kopf und Schultern, weiches Seitenlicht, unscharfer Hintergrund. Format 3:4 passt gut.",
+            "en": "Head and shoulders, soft side light, blurred background. 3:4 suits it."
+          },
+          "text": "Portrait photo of [the person, e.g. a woman in her thirties with short curly hair and freckles] with [expression, e.g. a calm, friendly smile], wearing [clothing, e.g. a dark green wool sweater]. Head and shoulders at eye level in front of [background, e.g. a softly blurred café interior]. Soft window light from the side, natural skin texture, 85 mm lens, shallow depth of field."
+        },
+        {
+          "label": {
+            "de": "Innenraum",
+            "en": "Interior"
+          },
+          "hint": {
+            "de": "Raumfoto wie aus einem Architekturmagazin: Möbel, Materialien und Licht benennen. Format 16:9 passt gut.",
+            "en": "Room photo like an architecture magazine: name furniture, materials and light. 16:9 suits it."
+          },
+          "text": "Interior photo of [the room, e.g. a bright Scandinavian living room] with [furniture and materials, e.g. a linen sofa, an oak floor, a wool rug and a large plant]. [Light and time of day, e.g. Warm late afternoon sun falling through tall windows], soft shadows, realistic materials and fine detail. Wide-angle architectural photography from eye level, straight vertical lines."
+        },
+        {
+          "label": {
+            "de": "Architektur außen",
+            "en": "Architecture exterior"
+          },
+          "hint": {
+            "de": "Gebäude von außen: Fassade, Umgebung und Licht benennen. Format 16:9 passt gut.",
+            "en": "A building from outside: name the facade, surroundings and light. 16:9 suits it."
+          },
+          "text": "Exterior photo of [the building, e.g. a modern two-storey house with white render, a flat roof and large black-framed windows] in [surroundings, e.g. a green garden with tall grass and a few birch trees]. [Light and time of day, e.g. Soft golden evening light, warm interior lights switched on and glowing in every window], realistic materials and fine detail. Architectural photography from eye level, wide-angle lens, straight vertical lines."
+        },
+        {
+          "label": {
+            "de": "Landschaft",
+            "en": "Landscape"
+          },
+          "hint": {
+            "de": "Natur ohne Gebäude: Ort, Vordergrund, Licht und Wetter angeben. Format 16:9 passt gut.",
+            "en": "Nature without buildings: give the place, foreground, light and weather. 16:9 suits it."
+          },
+          "text": "Landscape photo of [the place, e.g. a mountain lake surrounded by pine forests and rocky peaks]. [Foreground, e.g. Smooth grey stones and reeds at the water's edge]. [Light and weather, e.g. Early morning light, thin mist over the water, a few soft clouds], natural colours, fine detail, wide-angle landscape photography, deep depth of field."
+        }
+      ]
     },
     "aspect": {
       "node": "IN_RES",

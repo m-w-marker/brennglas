@@ -29,7 +29,31 @@
       "placeholder": {
         "de": "Szene, Bewegung, Kamera (z. B. langsame Kamerafahrt nach links) – englisch wirkt am besten",
         "en": "Scene, motion, camera (e.g. slow dolly to the left)"
-      }
+      },
+      "templates": [
+        {
+          "label": {
+            "de": "Bewegung von Start zu Ende",
+            "en": "Motion from first to last frame"
+          },
+          "hint": {
+            "de": "Startbild und Endbild zeigen dieselbe Szene; beschreiben, was dazwischen passiert.",
+            "en": "First and last frame show the same scene; describe what happens in between."
+          },
+          "text": "[The person or object, e.g. The man in the navy coat] [movement from the first to the last frame, e.g. walks from the armchairs to the bar and stops in front of the counter] in one continuous, natural movement. [Setting, e.g. The bar lounge stays calm, the barista keeps working]. [Light, e.g. Warm evening light]. Sound: [sounds, e.g. footsteps and soft music]."
+        },
+        {
+          "label": {
+            "de": "Zeitraffer Tag zu Nacht",
+            "en": "Day-to-night time-lapse"
+          },
+          "hint": {
+            "de": "Startbild bei Tag, Endbild bei Nacht, etwa aus der Vorlage „Tag zu Nacht“ beim Bearbeiten. Kamera auf „Stativ, ruhig“.",
+            "en": "First frame by day, last frame by night, e.g. from the \"Day to night\" edit template. Set the camera to \"Locked-off tripod\"."
+          },
+          "text": "Time-lapse of [place, e.g. the small street café]: the daylight fades slowly and evenly into night, [lights, e.g. the windows and street lamps switch on one by one], clouds drift quickly across the sky and the shadows grow longer until the night sky turns deep blue. The camera stays completely still. Sound: [sounds, e.g. a calm ambient tone and distant city noise]."
+        }
+      ]
     },
     "camera": {
       "node": "IN_CAMERA",

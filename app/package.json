@@ -1,6 +1,6 @@
 {
   "name": "brennglas",
-  "version": "0.58.1",
+  "version": "0.65.1",
   "license": "AGPL-3.0-only",
   "private": true,
   "type": "module",
@@ -11,7 +11,7 @@
   "scripts": {
     "dev": "pnpm -r --parallel dev",
     "build": "pnpm -r build",
-    "typecheck": "pnpm -r typecheck",
+    "typecheck": "pnpm -r --no-bail --reporter=append-only typecheck",
     "comfy:test": "pnpm --filter @brennglas/server comfy:test"
   },
   "devDependencies": {

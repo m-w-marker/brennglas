@@ -1,0 +1,195 @@
+{
+  "name": "h3video-t2v",
+  "label": {
+    "de": "Text to Video",
+    "en": "Text to Video"
+  },
+  "submit": {
+    "de": "Video erzeugen",
+    "en": "Generate video"
+  },
+  "inputs": {
+    "prompt": {
+      "node": "IN_PROMPT",
+      "field": "value",
+      "type": "string",
+      "label": {
+        "de": "Was passiert",
+        "en": "What happens"
+      },
+      "placeholder": {
+        "de": "Stil, Handlung und Kamera der Reihe nach, z. B. „Live-action, cinematic, the woman turns and smiles …“ – englisch wirkt am besten",
+        "en": "Style, action and camera in order, e.g. \"Live-action, cinematic, the woman turns and smiles …\""
+      },
+      "templates": [
+        {
+          "label": {
+            "de": "Wetter schlägt um",
+            "en": "Weather turns"
+          },
+          "hint": {
+            "de": "Eine Landschaft, über die ein Wetterwechsel zieht. Ton nennt die Geräusche des Wetters, sonst bleibt es leise.",
+            "en": "A landscape with a change of weather moving in. The sound field names the weather sounds, otherwise it stays quiet."
+          },
+          "text": "Live-action, cinematic, a wide shot frames [the landscape, e.g. a golden wheat field with a lone oak tree on a gentle hill] under [weather at the start, e.g. a bright, hazy summer sky]. [How the weather changes, e.g. Dark storm clouds roll in from the left, the light turns grey, gusts of wind bend the wheat in waves, and the first heavy raindrops start to fall]. The camera pushes in with small amplitude at slow speed toward [focus, e.g. the oak tree].",
+          "sound": "[Weather sounds, e.g. A rising wind rushes through the wheat, distant thunder rumbles, and heavy raindrops start to patter on the leaves]."
+        },
+        {
+          "label": {
+            "de": "Stil: Animationsfilm",
+            "en": "Style: animated film"
+          },
+          "hint": {
+            "de": "Kurze Szene in einem gezeichneten oder animierten Stil. Der Stil steht vorn, danach Figur, Ort und Handlung.",
+            "en": "A short scene in a drawn or animated style. The style comes first, then character, place and action."
+          },
+          "text": "[Style, e.g. 2D-animated, hand-drawn with soft watercolor backgrounds], a medium shot frames [the character, e.g. a small red fox wearing a green scarf] [place, e.g. on a mossy log in an autumn forest]. [Action, e.g. The fox sniffs the air, its ears twitch, then it hops off the log and trots towards a pile of orange leaves]. The camera trucks right with small amplitude at slow speed, following the movement.",
+          "sound": "[Sounds, e.g. Leaves rustle under light paws, a soft breeze moves through the trees and a bird chirps in the distance]."
+        }
+      ]
+    },
+    "sound": {
+      "node": "IN_SOUND",
+      "field": "value",
+      "type": "string",
+      "optional": true,
+      "label": {
+        "de": "Ton",
+        "en": "Sound"
+      },
+      "placeholder": {
+        "de": "Geräusche im Bild, z. B. Schritte, Wind, leise Stimmen – leer = Stille",
+        "en": "Sounds in the scene, e.g. footsteps, wind, quiet voices – empty = silence"
+      }
+    },
+    "music": {
+      "node": "IN_MUSIC",
+      "field": "value",
+      "type": "string",
+      "optional": true,
+      "label": {
+        "de": "Musik",
+        "en": "Music"
+      },
+      "placeholder": {
+        "de": "Hintergrundmusik, z. B. ruhiges Klavier – leer = keine",
+        "en": "Background music, e.g. calm piano – empty = none"
+      },
+      "hint": {
+        "de": "Leer = keine Hintergrundmusik. Musik über mehrere Shots besser im Schnitt als durchgehende Spur hinzufügen.",
+        "en": "Empty = no background music. For music across several shots, add one continuous track in the editor instead."
+      },
+      "advanced": true
+    },
+    "aspect": {
+      "node": "IN_ASPECT",
+      "field": "aspect_ratio",
+      "type": "enum",
+      "default": "16:9 (Widescreen)",
+      "label": {
+        "de": "Format",
+        "en": "Aspect ratio"
+      },
+      "options": [
+        "16:9 (Widescreen)",
+        "9:16 (Portrait Widescreen)",
+        "1:1 (Square)",
+        "4:3 (Standard)",
+        "3:4 (Portrait Standard)"
+      ]
+    },
+    "duration": {
+      "node": "IN_DURATION",
+      "field": "value",
+      "type": "int",
+      "default": 5,
+      "min": 4,
+      "max": 8,
+      "label": {
+        "de": "Länge",
+        "en": "Length"
+      },
+      "presets": [
+        {
+          "label": "4 s",
+          "value": 4
+        },
+        {
+          "label": "5 s",
+          "value": 5
+        },
+        {
+          "label": "8 s",
+          "value": 8
+        }
+      ]
+    },
+    "fast": {
+      "node": "IN_FAST",
+      "field": "value",
+      "type": "bool",
+      "default": false,
+      "label": {
+        "de": "Schnell (4 statt 8 Schritte)",
+        "en": "Fast (4 instead of 8 steps)"
+      },
+      "hint": {
+        "de": "Etwa doppelt so schnell, dafür mehr Kontrast; höchstens 768 px an der kurzen Kante (Turbo 4 ist auf 768p trainiert).",
+        "en": "About twice as fast, with more contrast; at most 768 px on the short side (turbo 4 is trained at 768p)."
+      }
+    },
+    "loraStrength": {
+      "node": "IN_LORA_STRENGTH",
+      "field": "value",
+      "type": "float",
+      "default": 1,
+      "min": 0.5,
+      "max": 1,
+      "step": 0.05,
+      "advanced": true,
+      "label": {
+        "de": "Turbo-Stärke",
+        "en": "Turbo strength"
+      },
+      "hint": {
+        "de": "Unter 1 dämpft den Kontrast, kostet etwas Schärfe.",
+        "en": "Below 1 softens the contrast at some cost of sharpness."
+      }
+    },
+    "seed": {
+      "node": "IN_SEED",
+      "field": "noise_seed",
+      "type": "int",
+      "random": true,
+      "min": 0,
+      "max": 4294967295,
+      "label": "Seed",
+      "advanced": true
+    },
+    "size": {
+      "node": "IN_ASPECT",
+      "field": "megapixels",
+      "type": "float",
+      "default": 1,
+      "min": 0.1,
+      "max": 1,
+      "hidden": true,
+      "fit": {
+        "from": "aspect",
+        "area": 1032192,
+        "short": {
+          "if": "fast",
+          "max": 768
+        }
+      }
+    }
+  },
+  "outputs": {
+    "image": {
+      "node": "OUT_IMAGE"
+    },
+    "video": {
+      "node": "OUT_VIDEO"
+    }
+  }
+}

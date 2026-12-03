@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { extname, isAbsolute, join, parse, resolve } from 'node:path';
 import sharp from 'sharp';
-import type { ParamValue } from '@brennglas/shared';
+import { MP4_CRF, type ParamValue } from '@brennglas/shared';
 import type { ComfyClient } from './comfy/client.ts';
 import { applyParams, coerce, type Workflow } from './comfy/workflow.ts';
 import { finishDone, finishError, getRow, insertGeneration, listUnfinished, setStatus, toApi, type DB } from './db.ts';
@@ -12,7 +12,7 @@ import { saveOutput } from './images.ts';
 import { BadRequest } from './jobs.ts';
 import { probe } from './clips.ts';
 import { toolPath } from './tools.ts';
-import { blockOutputs, blockSize, freeName, interpNames, isVideoFile, listFrames, ownedOutputs, planBlocks, sameBase, sequencePattern, videoStem } from './video-plan.ts';
+import { blockOutputs, blockSize, freeName, interpNames, isVideoFile, listFrames, ownedOutputs, planBlocks, sameBase, sequencePattern, sequenceVideoArgs, videoStem } from './video-plan.ts';
 
 const POLL_MS = 2000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -57,7 +57,11 @@ export class VideoJobs {
   private readonly wfs: Map<string, Workflow>;
   private readonly dataDir: string;
 
-  constructor(db: DB, comfy: ComfyClient, wfs: Workflow[], dataDir: string) {
+  /** Meldet geänderte Warteschlange (Zähler oben). */
+  private readonly onQueue: () => void;
+
+  constructor(db: DB, comfy: ComfyClient, wfs: Workflow[], dataDir: string, onQueue: () => void) {
+    this.onQueue = onQueue;
     this.db = db;
     this.comfy = comfy;
     this.wfs = new Map(wfs.map((w) => [w.map.name, w]));
@@ -71,6 +75,11 @@ export class VideoJobs {
     } catch {
       // ein verwaistes ffmpeg hält noch Dateien offen (EBUSY) – der Start darf daran nicht scheitern
     }
+  }
+
+  /** Für den Zähler: wartende plus laufender Job, dazu dessen Prompt, falls er gerade in ComfyUI steht. */
+  queued(): { jobs: number; pids: string[] } {
+    return { jobs: this.waiting.length + (this.running ? 1 : 0), pids: this.running?.pid ? [this.running.pid] : [] };
   }
 
   owns(workflow: string): boolean {
@@ -147,6 +156,7 @@ export class VideoJobs {
     insertGeneration(this.db, { id, workflow: wf.map.name, prompt: `${src} → ${dst}`, params: values });
     this.waiting.push(id);
     broadcast({ type: 'status', id, status: 'queued' });
+    this.onQueue();
     void this.next();
     return id;
   }
@@ -158,6 +168,7 @@ export class VideoJobs {
       this.waiting.splice(i, 1);
       finishError(this.db, id, 'Cancelled', 'cancelled');
       broadcast({ type: 'status', id, status: 'cancelled' });
+      this.onQueue();
       return true;
     }
     if (this.running?.id !== id) return false;
@@ -189,6 +200,7 @@ export class VideoJobs {
     } finally {
       rmSync(tmp, { recursive: true, force: true });
       this.running = null;
+      this.onQueue();
       void this.next();
     }
   }
@@ -256,6 +268,7 @@ export class VideoJobs {
       for (const [k, v] of Object.entries(p)) if (k in wf.map.inputs && !wf.map.inputs[k]?.hidden) graphParams[k] = v;
       const { graph } = applyParams(wf, graphParams);
       job.pid = await this.comfy.queuePrompt(graph);
+      this.onQueue(); // ComfyUIs Status-Meldung kann vor der pid kommen, der Block zählte sonst doppelt
       await this.waitFor(job);
       job.pid = null;
       for (const { k, idx } of blockOutputs(all, b.frames[0] as number, m)) {
@@ -324,14 +337,11 @@ async function encode(dst: string, bases: string[], ext: string, format: string,
   const seq = sequencePattern(bases);
   if (!seq) throw new Error('Frames not consecutively numbered – video skipped');
   const name = seq.prefix.replace(/[_\-. ]+$/, '') || 'video';
-  const codec = format === 'prores'
-    ? ['-c:v', 'prores_ks', '-profile:v', '3', '-pix_fmt', 'yuv422p10le']
-    : ['-c:v', 'libx264', '-preset', 'slow', '-crf', '14', '-pix_fmt', 'yuv420p', '-movflags', '+faststart'];
   const sound = audio ? ['-i', audio, '-map', '0:v', '-map', '1:a:0', '-c:a', format === 'prores' ? 'pcm_s16le' : 'aac', '-b:a', '256k', '-shortest'] : [];
   const file = join(dst, freeName((f) => existsSync(join(dst, f)), name, format === 'prores' ? 'mov' : 'mp4'));
   // -frames:v: ältere, längere Folgen mit gleichem Namen im Ziel liest image2 sonst weiter mit ein
   await ffmpeg(['-framerate', String(fps), '-start_number', String(seq.start), '-i', join(dst, `${seq.pattern}.${ext}`),
-    ...sound, '-frames:v', String(bases.length), '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2', ...codec, file]);
+    ...sound, '-frames:v', String(bases.length), ...sequenceVideoArgs(format, MP4_CRF), file]);
   return file;
 }
 
