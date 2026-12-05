@@ -5,7 +5,7 @@ import { existsSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs'
 import { totalmem } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { catalog, download, ensureDir, extraFiles, filesToLoad, GatedError, isPresent, licenseGroups, pickModels, ramNeed, remoteSize, selectModels, type CatalogModel } from './files.ts';
+import { catalog, download, ensureDir, extraFiles, filesToLoad, GatedError, gatedRepos, isPresent, licenseGroups, pickModels, ramNeed, rateMeter, remoteSize, repoPage, selectModels, type CatalogModel } from './files.ts';
 import { COMFY_ASSET, COMFY_MIN, COMFY_RELEASE, comfyVersion, FFMPEG_RELEASE, isPortableComfy, pickComfyAsset, pickFfmpegAsset, readEnv, spaceAt, versionAtLeast, writeEnv } from './setup.ts';
 import { BadRequest, startServer, type InstallerServer } from './web.ts';
 import { FFMPEG_DIR, toolPath } from '../tools.ts';
@@ -40,7 +40,6 @@ function useComfy(dir: string): void {
 const modelsDirOf = (comfy: string) => join(comfy, 'ComfyUI', 'models');
 const ffmpegPresent = () => toolPath('ffmpeg') !== 'ffmpeg' || spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0;
 const gitPresent = () => spawnSync('git', ['--version'], { stdio: 'ignore' }).status === 0;
-const repoPage = (url: string) => url.split('/').slice(0, 5).join('/');
 
 /** Lange Schritte asynchron, damit der Fortschritt in der Zwischenzeit zur Seite fließt; die Ausgabe landet in der Konsole. */
 function run(cmd: string, args: string[], opts: { cwd?: string; shell?: boolean } = {}): Promise<number> {
@@ -107,7 +106,6 @@ async function state() {
       id: m.spec.id, name: m.spec.name, hint: m.spec.hint ?? null, recommended: m.spec.recommended === true,
       modes: Object.keys(m.spec.modes), license: m.spec.license, needsNodes: m.needsNodes, status: status(have, m),
       ram: ramNeed(m, totalmem()),
-      gatedPage: (() => { const g = m.files.find((f) => f.gated && f.url); return g?.url ? repoPage(g.url) : null; })(),
     })),
   };
 }
@@ -129,6 +127,7 @@ function plan(body: unknown) {
     total: todo.reduce((s, f) => s + (f.size ?? 0), 0),
     unknown: todo.some((f) => f.size == null),
     gated: chosen.filter((m) => m.files.some((f) => f.gated && !have.has(f.key))).map((m) => m.spec.id),
+    gatedRepos: gatedRepos(chosen, have),
     groups: licenseGroups(chosen),
   };
 }
@@ -179,10 +178,11 @@ interface Step { id: string; key: string; en: string; v?: string; size?: number 
 
 function progress(id: string) {
   let last = 0;
+  const meter = rateMeter();
   return (done: number, total: number | null) => {
     if (Date.now() - last < 300) return;
     last = Date.now();
-    server.send({ type: 'progress', id, done, total });
+    server.send({ type: 'progress', id, done, total, rate: meter(done, last) });
   };
 }
 

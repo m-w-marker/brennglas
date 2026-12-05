@@ -244,7 +244,7 @@ const T = {
     accOpen: 'Ich akzeptiere die offenen Lizenzen', accOne: 'Ich akzeptiere die {name}', for: 'für {list}', licText: 'Lizenztext ↗',
     s6: 'Hugging-Face-Anmeldung', s6n: 'einmalig für gesperrte Modelle',
     hf1: '{list} kommt aus einem gesperrten Repo bei Hugging Face.', hfN: '{list} kommen aus gesperrten Repos bei Hugging Face.',
-    hfS1: 'Bei huggingface.co anmelden und auf der Modellseite die Bedingungen akzeptieren: {links}', hfS2: 'Einen Token mit Lesezugriff anlegen: {link}',
+    hfS1: 'Bei huggingface.co anmelden und auf jeder dieser Seiten die Bedingungen akzeptieren: {links}', hfS2: 'Einen Token mit Lesezugriff anlegen: {link}',
     hfS3: 'Hier einfügen. Er wird in <span class="mono">app\\.env</span> gespeichert und nur an huggingface.co geschickt.', hfSkip: 'oder leer lassen und diese Dateien überspringen',
     hfSaved: 'Ein Token ist schon gespeichert. Leer lassen, um ihn weiter zu nutzen.',
     onlyPkg: 'Nur Brennglas-Pakete', n1: '1 Modell', nN: '{n} Modelle', ess: 'Grundausstattung', gated: '+ Anmeldung nötig', free: '{gb} frei auf Laufwerk {d}', noSpace: 'Zu wenig Platz',
@@ -289,7 +289,7 @@ const T = {
     accOpen: 'I accept the open licenses', accOne: 'I accept the {name}', for: 'for {list}', licText: 'License text ↗',
     s6: 'Hugging Face login', s6n: 'needed once for gated models',
     hf1: '{list} comes from a gated Hugging Face repo.', hfN: '{list} come from gated Hugging Face repos.',
-    hfS1: 'Log in at huggingface.co and accept the terms on the model page: {links}', hfS2: 'Create a token with read access: {link}',
+    hfS1: 'Log in at huggingface.co and accept the terms on each of these pages: {links}', hfS2: 'Create a token with read access: {link}',
     hfS3: 'Paste it here. It is saved in <span class="mono">app\\.env</span> and only sent to huggingface.co.', hfSkip: 'or leave empty and skip these files',
     hfSaved: 'A token is already saved. Leave this empty to keep using it.',
     onlyPkg: 'Only Brennglas packages', n1: '1 model', nN: '{n} models', ess: 'essentials', gated: '+ login needed', free: '{gb} free on drive {d}', noSpace: 'Not enough space',
@@ -476,7 +476,7 @@ function renderHf() {
   if (!g.length) return;
   const list = g.map(nm).join(L === 'de' ? ' und ' : ' and ');
   $('hf').innerHTML = `<div class="muted" style="margin-bottom:6px">${t(g.length > 1 ? 'hfN' : 'hf1', { list })}</div>
-    <ol><li>${t('hfS1', { links: g.filter((m) => m.gatedPage).map((m) => link(m.gatedPage, `${nm(m)} ↗`)).join(', ') })}</li>
+    <ol><li>${t('hfS1', { links: (P?.gatedRepos ?? []).map((u) => link(u, `${esc(u.replace('https://huggingface.co/', ''))} ↗`)).join(', ') })}</li>
     <li>${t('hfS2', { link: link('https://huggingface.co/settings/tokens', 'huggingface.co/settings/tokens ↗') })}</li>
     <li>${t('hfS3')}</li></ol>
     <div class="row"><input type="password" id="tok" placeholder="hf_…" value="${esc(S.token)}"><span class="faint" style="font-size:12px">${t(ST.tokenSet ? 'hfSaved' : 'hfSkip')}</span></div>`;
@@ -544,16 +544,16 @@ $('install').onclick = async () => {
 };
 
 // --- Fortschritt: der Server schickt plan, step, progress, done; eine später geöffnete Seite bekommt alles außer progress nachgereicht ---
-const R = { steps: [], state: {}, pct: {}, err: {}, done: null, fatal: '', lost: false };
+const R = { steps: [], state: {}, pct: {}, rate: {}, err: {}, done: null, fatal: '', lost: false };
 function showProgress() {
   $('setup').classList.add('hidden'); $('bar').classList.add('hidden'); $('progress').classList.remove('hidden');
   const es = new EventSource(`/events?k=${encodeURIComponent(KEY)}`);
   es.onmessage = (m) => {
     const ev = JSON.parse(m.data);
     R.lost = false;
-    if (ev.type === 'plan') { R.steps = ev.steps; R.state = {}; R.pct = {}; R.err = {}; R.done = null; R.fatal = ''; }
+    if (ev.type === 'plan') { R.steps = ev.steps; R.state = {}; R.pct = {}; R.rate = {}; R.err = {}; R.done = null; R.fatal = ''; }
     else if (ev.type === 'step') { R.state[ev.id] = ev.state; if (ev.state === 'done') R.pct[ev.id] = 100; if (ev.error) R.err[ev.id] = ev.error; }
-    else if (ev.type === 'progress') { if (ev.total) R.pct[ev.id] = (ev.done / ev.total) * 100; return void paintStep(ev.id); }
+    else if (ev.type === 'progress') { if (ev.total) R.pct[ev.id] = (ev.done / ev.total) * 100; R.rate[ev.id] = ev.rate; return void paintStep(ev.id); }
     else if (ev.type === 'done') { R.done = ev; es.close(); }
     else if (ev.type === 'fatal') { R.fatal = ev.error; es.close(); }
     renderProgress();
@@ -562,13 +562,15 @@ function showProgress() {
   es.onerror = () => { if (!R.done && !R.fatal && !R.lost) { R.lost = true; renderProgress(); } };
   renderProgress();
 }
+const speed = (b) => (b >= 10 * 1024 ** 2 ? `${Math.round(b / 1024 ** 2)} MB/s` : `${(b / 1024 ** 2).toFixed(1)} MB/s`);
+function runText(id) { const r = R.rate[id]; return `${Math.round(R.pct[id] ?? 0)} %${r != null ? ` · ${speed(r)}` : ''}`; }
 function stepLabel(s) { return t(s.key, { v: s.v ?? '', file: s.file ?? '' }); }
 function paintStep(id) {
   const el = document.querySelector(`[data-step="${CSS.escape(id)}"]`);
   if (!el) return;
   const p = R.pct[id] ?? 0;
   el.querySelector('.fill').style.width = `${p}%`;
-  if (R.state[id] === 'run') el.querySelector('.pct').textContent = `${Math.round(p)} %`;
+  if (R.state[id] === 'run') el.querySelector('.pct').textContent = runText(id);
   paintOverall();
 }
 function paintOverall() {
@@ -580,7 +582,7 @@ function paintOverall() {
 }
 function renderProgress() {
   const icon = { run: '↓', done: '✓', skip: '–', error: '✕' };
-  const pctText = (s) => ({ done: t('prDone'), skip: t('prSkip'), error: t('prErr') })[R.state[s.id]] ?? (R.state[s.id] === 'run' ? `${Math.round(R.pct[s.id] ?? 0)} %` : '');
+  const pctText = (s) => ({ done: t('prDone'), skip: t('prSkip'), error: t('prErr') })[R.state[s.id]] ?? (R.state[s.id] === 'run' ? runText(s.id) : '');
   const errText = (e) => (e === 'gated' ? t('errGated') : esc(e));
   let head = R.lost && !R.done && !R.fatal ? `<section><div class="warn">${t('lost')}</div></section>` : '';
   if (R.fatal) head = `<section><div class="box" style="border-color:#5a2020"><p class="done-head"><span class="bad">✕</span>${t('fatal', { e: esc(R.fatal) })}</p><button onclick="location.reload()">${t('back')}</button></div></section>`;

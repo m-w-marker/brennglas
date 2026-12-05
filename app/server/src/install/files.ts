@@ -128,6 +128,16 @@ export function filesToLoad(modelsDir: string, chosen: CatalogModel[]): CatalogF
   return [...out.values()];
 }
 
+/** Repo-Seite zu einer Datei-URL: https://huggingface.co/<org>/<repo>. */
+export const repoPage = (url: string): string => url.split('/').slice(0, 5).join('/');
+
+/** Jedes gesperrte Repo, aus dem die Auswahl noch lädt, einmal; ein Modell kann mehrere brauchen (LTX Layout: Basis + LoRA). */
+export function gatedRepos(chosen: CatalogModel[], present: Set<string>): string[] {
+  const out = new Set<string>();
+  for (const m of chosen) for (const f of m.files) if (f.gated && f.url && !present.has(f.key)) out.add(repoPage(f.url));
+  return [...out];
+}
+
 export class GatedError extends Error {}
 
 /** Das HF-Token nur an Hugging Face (und die eigene Maschine), nie an andere Hosts wie GitHub-Releases aus downloads.json. */
@@ -160,6 +170,20 @@ export async function remoteSize(url: string, token?: string): Promise<number | 
 /** mkdir auf ein Laufwerk wirft unter Windows EPERM, auch mit recursive; liegt Brennglas direkt im Laufwerk, kommt ComfyUI dorthin. */
 export function ensureDir(dir: string): void {
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+}
+
+/** Download-Tempo in Byte/s, geglättet; der erste Wert ist nur die Basis, damit eine fortgesetzte .part nicht als Tempo zählt. */
+export function rateMeter(alpha = 0.3): (done: number, now: number) => number | null {
+  let prev: { done: number; now: number } | null = null;
+  let rate: number | null = null;
+  return (done, now) => {
+    if (prev && now > prev.now && done >= prev.done) {
+      const r = ((done - prev.done) / (now - prev.now)) * 1000;
+      rate = rate === null ? r : rate + alpha * (r - rate);
+    }
+    prev = { done, now };
+    return rate;
+  };
 }
 
 /** Lädt nach dest; eine vorhandene dest.part wird fortgesetzt. Erst die vollständige Datei bekommt ihren Namen. */
