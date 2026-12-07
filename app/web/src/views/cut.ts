@@ -835,7 +835,7 @@ export function cutView(onMarks: () => void): Cut {
   });
 
   function body(preview: boolean) {
-    if (st.shots.length < 2) throw new Error(t('cut.needTwo'));
+    if (!st.shots.length) throw new Error(t('cut.needOne'));
     const gone = st.shots.flatMap((s, i) => (missing.has(s.id) ? [i + 1] : []));
     if (gone.length) throw new Error(t('cut.goneShots', { n: gone.join(', ') }));
     const join = (j: Trans) => (j.kind === 'cut' ? { duration: 0 } : { duration: j.duration, type: j.kind });

@@ -101,7 +101,7 @@ export function shotLength(c: ClipInfo, e: ShotEdit = {}): number {
  *  joins: eine Blende für alle Übergänge oder eine je Übergang (Zahl = Überblenden), 0 = harter Schnitt. */
 export function planConcat(clips: ClipInfo[], joins: number | (number | Join)[], extras: ConcatExtras = {}, edits: ShotEdit[] = []): ConcatPlan {
   const first = clips[0];
-  if (!first || clips.length < 2) throw new PlanError('At least two shots');
+  if (!first) throw new PlanError('At least one shot');
   const steps: Join[] = (typeof joins === 'number' ? clips.slice(1).map(() => joins) : joins)
     .map((j) => (typeof j === 'number' ? { duration: j } : j));
   if (steps.length !== clips.length - 1) throw new PlanError(`${clips.length - 1} transitions needed for ${clips.length} shots`);

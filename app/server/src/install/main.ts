@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { catalog, download, ensureDir, extraFiles, filesToLoad, GatedError, gatedRepos, isPresent, licenseGroups, pickModels, ramNeed, rateMeter, remoteSize, repoPage, selectModels, type CatalogModel } from './files.ts';
 import { COMFY_ASSET, COMFY_MIN, COMFY_RELEASE, comfyVersion, FFMPEG_RELEASE, isPortableComfy, pickComfyAsset, pickFfmpegAsset, readEnv, spaceAt, versionAtLeast, writeEnv } from './setup.ts';
 import { BadRequest, startServer, type InstallerServer } from './web.ts';
-import { FFMPEG_DIR, toolPath } from '../tools.ts';
+import { FFMPEG_DIR, missingEncoders, toolPath } from '../tools.ts';
 
 const APP = fileURLToPath(new URL('../../../', import.meta.url));
 const ENV = join(APP, '.env');
@@ -38,7 +38,8 @@ function useComfy(dir: string): void {
   process.env.COMFY_DIR = dir;
 }
 const modelsDirOf = (comfy: string) => join(comfy, 'ComfyUI', 'models');
-const ffmpegPresent = () => toolPath('ffmpeg') !== 'ffmpeg' || spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0;
+// Nicht nur „startet“: ein ffmpeg im PATH ohne VP9 ließ das WebM aus dem Schnitt scheitern
+const ffmpegPresent = () => !missingEncoders(spawnSync(toolPath('ffmpeg'), ['-hide_banner', '-encoders'], { encoding: 'utf8' }).stdout ?? '').length;
 const gitPresent = () => spawnSync('git', ['--version'], { stdio: 'ignore' }).status === 0;
 
 /** Lange Schritte asynchron, damit der Fortschritt in der Zwischenzeit zur Seite fließt; die Ausgabe landet in der Konsole. */

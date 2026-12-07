@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { basename, extname, join } from 'node:path';
 import { encodeArgs, frameRate, planConcat, type ClipInfo, type ConcatExtras, type CutFormat, type Join, type ShotEdit } from './concat-plan.ts';
 import type { Grade } from '@brennglas/shared';
-import { toolPath } from './tools.ts';
+import { missingEncoders, toolPath } from './tools.ts';
 import { frameCount, frameSeconds, loaderSeek } from './video-input.ts';
 
 function run(tool: 'ffmpeg' | 'ffprobe', args: string[]): Promise<string> {
@@ -116,8 +116,16 @@ export async function concatClips(files: string[], o: ConcatOptions, out: string
   }
   const joins: Join[] = [...(o.joins ?? files.slice(1).map(() => ({ duration: o.fade }))), ...(o.endcard ? [o.endJoin ?? { duration: o.fade }] : [])];
   const plan = planConcat(clips, joins, extras, o.edits);
-  await run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...inputs,
-    '-filter_complex', plan.filter, '-map', '[v]', '-map', '[a]', ...encodeArgs(o.format ?? 'mp4', o.preview), out]);
+  const enc = encodeArgs(o.format ?? 'mp4', o.preview);
+  try {
+    await run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...inputs, '-filter_complex', plan.filter, '-map', '[v]', '-map', '[a]', ...enc, out]);
+  } catch (e) {
+    // fehlt VP9, meldet ffmpeg nur „Unrecognized option 'deadline'“
+    const need = enc.filter((a, i) => /^-c:[va]$/.test(enc[i - 1] ?? '') && a.startsWith('lib'));
+    const fehlt = missingEncoders(await run('ffmpeg', ['-hide_banner', '-encoders']).catch(() => ''), need);
+    if (fehlt.length) throw new Error(`ffmpeg (${toolPath('ffmpeg')}) has no ${fehlt.join(' and ')}: run install.bat again, it sets up a complete one`);
+    throw e;
+  }
   return plan;
 }
 

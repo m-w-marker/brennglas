@@ -489,7 +489,7 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
       return typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : d;
     };
     const fade = num('fade', 0, 0, 3);
-    if (ids.length < 2 || ids.length > 30) return reply.code(400).send({ error: '2 to 30 video IDs needed' });
+    if (ids.length < 1 || ids.length > 30) return reply.code(400).send({ error: '1 to 30 video IDs needed' });
     // Schnittplatz: Übergang je Shot-Paar (Zahl = Überblenden), Kürzen/Tempo je Shot
     const joinOf = (x: unknown): Join | null => {
       const j = typeof x === 'number' ? { duration: x } : (x as { duration?: unknown; type?: unknown } | null);
@@ -573,7 +573,7 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
       const saved = await saveOutput(dataDir, id, await frameAt(join(dataDir, videoPath), plan.duration / 2));
       const extra = [options.grade && 'Grading', music && 'Musik', logo && 'Logo', endcard && 'Endkarte'].filter(Boolean).join(', ');
       insertGeneration(db, {
-        id, workflow: 'concat', prompt: `Schnitt aus ${ids.length} Shots${extra ? ` mit ${extra}` : ''}`,
+        id, workflow: 'concat', prompt: `Schnitt aus ${ids.length} Shot${ids.length === 1 ? '' : 's'}${extra ? ` mit ${extra}` : ''}`,
         params: {
           shots: ids.join(','), fade, format, ...(joins ? { joins: JSON.stringify(joins) } : {}), ...(edits ? { edits: JSON.stringify(edits) } : {}),
           ...(endJoin ? { endJoin: JSON.stringify(endJoin) } : {}),
