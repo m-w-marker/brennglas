@@ -1,0 +1,137 @@
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { join } from 'node:path';
+import type { ProjectInfo, ProjectKind } from '@brennglas/shared';
+import { PROJECT_KINDS, PROJECT_VERSION } from '@brennglas/shared';
+
+/** Projekte für Schnitt und Bildbearbeitung (→ plan_projekte): je Projekt <id>.json, daneben <id>.webp als Vorschaubild. */
+export interface ProjectFile { version: number; id: string; kind: ProjectKind; name: string; updated: number; state: unknown }
+
+const ID = /^[0-9a-f-]{36}$/;
+export const projectId = (id: string) => ID.test(id);
+
+export function projectsDir(dataDir: string): string {
+  const dir = join(dataDir, 'projects');
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+/** Fremddaten prüfen; eine kaputte Datei wird gemeldet, nicht still verworfen. */
+export function parseProject(raw: unknown): ProjectFile | null {
+  const o = (raw && typeof raw === 'object' ? raw : null) as Record<string, unknown> | null;
+  if (!o || typeof o.id !== 'string' || !ID.test(o.id) || !PROJECT_KINDS.includes(o.kind as ProjectKind) || typeof o.name !== 'string') return null;
+  return {
+    version: typeof o.version === 'number' ? o.version : 1, id: o.id, kind: o.kind as ProjectKind, name: o.name.slice(0, 120),
+    updated: typeof o.updated === 'number' ? o.updated : 0, state: o.state ?? null,
+  };
+}
+
+export function readProject(dataDir: string, id: string): ProjectFile | null {
+  if (!ID.test(id)) return null;
+  const file = join(projectsDir(dataDir), `${id}.json`);
+  if (!existsSync(file)) return null;
+  return parseProject(JSON.parse(readFileSync(file, 'utf8')));
+}
+
+/** Erst in eine Zwischendatei, dann umbenennen: ein Absturz mitten im Schreiben lässt den letzten Stand ganz. */
+export function writeProject(dataDir: string, p: ProjectFile, thumb?: Buffer): void {
+  const dir = projectsDir(dataDir);
+  const file = join(dir, `${p.id}.json`);
+  const part = `${file}.part`;
+  writeFileSync(part, JSON.stringify({ ...p, version: PROJECT_VERSION }));
+  renameSync(part, file);
+  if (thumb) {
+    writeFileSync(`${join(dir, p.id)}.webp.part`, thumb);
+    renameSync(`${join(dir, p.id)}.webp.part`, `${join(dir, p.id)}.webp`);
+  }
+}
+
+export function deleteProject(dataDir: string, id: string): boolean {
+  if (!ID.test(id)) return false;
+  const dir = projectsDir(dataDir);
+  const had = existsSync(join(dir, `${id}.json`));
+  rmSync(join(dir, `${id}.json`), { force: true });
+  rmSync(join(dir, `${id}.webp`), { force: true });
+  rmSync(join(dir, id), { recursive: true, force: true });
+  return had;
+}
+
+/** Ebenen-Pixel der Bildbearbeitung im eigenen Ordner des Projekts: nur dieses Projekt nutzt sie, darum darf es aufräumen. */
+const FILE = /^[0-9a-f]{64}$/;
+export function projectFile(dataDir: string, id: string, name: string): string | null {
+  return ID.test(id) && FILE.test(name) ? join(projectsDir(dataDir), id, `${name}.png`) : null;
+}
+export function saveProjectFile(dataDir: string, id: string, png: Buffer): string {
+  const name = createHash('sha256').update(png).digest('hex');
+  const file = projectFile(dataDir, id, name);
+  if (!file) throw new Error('Bad project id');
+  mkdirSync(join(projectsDir(dataDir), id), { recursive: true });
+  if (!existsSync(file)) {
+    writeFileSync(`${file}.part`, png);
+    renameSync(`${file}.part`, file);
+  }
+  return name;
+}
+/** Nach dem Speichern: Dateien von from (Speichern unter) herüberholen, dann alles löschen, was der Stand nicht mehr nennt.
+ *  Liefert die genannten, aber fehlenden Dateien: die Oberfläche lädt diese Ebenen beim nächsten Speichern neu hoch. */
+export function tidyProjectFiles(dataDir: string, id: string, from?: string): string[] {
+  const dir = join(projectsDir(dataDir), id);
+  const text = readFileSync(join(projectsDir(dataDir), `${id}.json`), 'utf8');
+  if (from && ID.test(from) && from !== id && existsSync(join(projectsDir(dataDir), from))) {
+    mkdirSync(dir, { recursive: true });
+    for (const f of readdirSync(join(projectsDir(dataDir), from))) {
+      if (f.endsWith('.png') && text.includes(f.slice(0, -4)) && !existsSync(join(dir, f))) copyFileSync(join(projectsDir(dataDir), from, f), join(dir, f));
+    }
+  }
+  if (existsSync(dir)) {
+    for (const f of readdirSync(dir)) {
+      // halb geschriebene Uploads gehören auch weg, Fertiges nur, wenn der Stand es nicht mehr nennt
+      if (f.endsWith('.part') || (f.endsWith('.png') && !text.includes(f.slice(0, -4)))) rmSync(join(dir, f), { force: true });
+    }
+  }
+  const named = [...text.matchAll(/"kind":"project","id":"([0-9a-f]{64})"/g)].map((m) => m[1] as string);
+  return [...new Set(named)].filter((n) => !existsSync(join(dir, `${n}.png`)));
+}
+
+/** Alle Projekte, neueste zuerst; broken = Datei nicht lesbar (bleibt liegen, die Liste zeigt sie). */
+export function listProjects(dataDir: string, kind?: ProjectKind): ProjectInfo[] {
+  const dir = projectsDir(dataDir);
+  const out: ProjectInfo[] = [];
+  for (const f of readdirSync(dir)) {
+    if (!f.endsWith('.json')) continue;
+    const id = f.slice(0, -5);
+    try {
+      const p = parseProject(JSON.parse(readFileSync(join(dir, f), 'utf8')));
+      if (!p) throw new Error('bad');
+      if (!kind || p.kind === kind) out.push({ id: p.id, kind: p.kind, name: p.name, updated: p.updated, thumb: existsSync(join(dir, `${id}.webp`)) });
+    } catch {
+      if (ID.test(id)) out.push({ id, kind: kind ?? 'cut', name: f, updated: 0, thumb: false, broken: true });
+    }
+  }
+  return out.sort((a, b) => b.updated - a.updated);
+}
+
+/** Namen der Projekte, deren Inhalt token enthält (Galerie-ID oder Name einer hochgeladenen Datei). */
+export function projectsUsing(dataDir: string, token: string): string[] {
+  if (!token) return [];
+  const dir = projectsDir(dataDir);
+  const names: string[] = [];
+  for (const f of readdirSync(dir)) {
+    if (!f.endsWith('.json')) continue;
+    let text = '';
+    try {
+      text = readFileSync(join(dir, f), 'utf8');
+    } catch {
+      // nicht lesbar: vorsichtshalber als Nutzer zählen, lieber eine Datei zu viel behalten
+      names.push(f);
+      continue;
+    }
+    if (!text.includes(token)) continue;
+    try {
+      names.push((JSON.parse(text) as { name?: string }).name ?? f);
+    } catch {
+      names.push(f);
+    }
+  }
+  return names;
+}

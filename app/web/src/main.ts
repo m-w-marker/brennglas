@@ -1,6 +1,6 @@
 import './styles.css';
 import type { Generation, ModelInfo } from '@brennglas/shared';
-import { api, subscribe } from './api.ts';
+import { api, projectFileUrl, subscribe } from './api.ts';
 import { h } from './dom.ts';
 import { lang, setLang, t } from './i18n.ts';
 import { openClaudeHelp } from './views/claude-help.ts';
@@ -9,6 +9,7 @@ import { figures, type Figures } from './views/figures.ts';
 import { gallery, type Gallery } from './views/gallery.ts';
 import { imageEditView } from './views/image-edit.ts';
 import { inputPanel, type InputPanel, type Tool } from './views/input-panel.ts';
+import { projectBar } from './views/projects.ts';
 import { queuePanel } from './views/queue-panel.ts';
 import { resultView } from './views/result-view.ts';
 
@@ -111,6 +112,42 @@ try {
   // Freistellen in der Bildbearbeitung: installierte Modelle, BiRefNet zuerst (order)
   const cutouts = models.filter((m) => m.modes.cutout && !m.missing?.length).map((m) => ({ name: m.short, workflow: m.modes.cutout as string }));
   const edit = imageEditView((g) => input?.continueFrom(g, 'edit'), cutouts);
+  // Projekte (→ plan_projekte): je Arbeitsplatz eine Leiste oben, automatisch gesichert
+  const today = () => new Date().toLocaleDateString(lang, { day: '2-digit', month: '2-digit' });
+  const cutBar = projectBar({
+    kind: 'cut', delay: 800, visible: () => view === 'cut', keys: t('keys.cut'),
+    snapshot: async () => ({ state: cut.project.isEmpty() ? null : cut.project.state(), thumbFrom: cut.project.thumbFrom() }),
+    load: async (_id, state) => cut.project.load(state),
+    reset: () => cut.project.reset(),
+    isEmpty: () => cut.project.isEmpty(),
+    defaultName: () => t('proj.cutName', { d: today() }),
+  });
+  cut.project.watch(() => cutBar.changed());
+  const editBar = projectBar({
+    kind: 'image', delay: 4000, visible: () => view === 'image', keys: t('keys.image'),
+    snapshot: async (id) => {
+      const r = await edit.snapshot(async (b) => (await api.projectFile(id, b)).id);
+      return { state: r.state, ...(r.thumb ? { thumb: r.thumb } : {}) };
+    },
+    load: async (id, state) => (state === null ? edit.reset() : edit.loadProject(state, (name) => projectFileUrl(id, name))),
+    reset: () => edit.reset(),
+    isEmpty: () => edit.isEmpty(),
+    missing: (names) => edit.missingFiles(names),
+    defaultName: () => t('proj.imageName', { d: today() }),
+  });
+  edit.watch(() => editBar.changed());
+  cut.stage.prepend(cutBar.el);
+  edit.stage.prepend(editBar.el);
+  void cutBar.start();
+  void editBar.start();
+  // Noch Ungesichertes: der Browser fragt vor dem Schließen nach, gesichert wird sofort
+  window.addEventListener('beforeunload', (e) => {
+    for (const b of [cutBar, editBar]) {
+      if (!b.dirty()) continue;
+      void b.flush();
+      e.preventDefault();
+    }
+  });
   const tools: Record<'cut' | 'image', Tool> = {
     cut: {
       section: cut.settings, beside: cut.preview, submitLabel: t('cut.render'), busyLabel: t('cut.rendering'),
@@ -121,14 +158,15 @@ try {
       enter: () => { showView('image'); edit.enter(); }, leave: () => { edit.leave(); showView('generate'); }, submit: async () => { await edit.save(); },
     },
   };
+  // Ein fertiger Schnitt oder eine Bildbearbeitung aus der Galerie wird ein neues Projekt, das offene bleibt gesichert
   const toCut = (g: Generation, open = false) => {
     input?.openTool(tools.cut);
-    if (open) cut.open(g);
+    if (open) void cutBar.detach().then((ok) => ok && cut.open(g));
     else cut.add(g);
   };
   const toEdit = (g: Generation) => {
     input?.openTool(tools.image);
-    if (g.workflow === 'imageedit') edit.open(g);
+    if (g.workflow === 'imageedit') void editBar.detach().then((ok) => ok && edit.open(g));
     else edit.add(g);
   };
   const result = resultView({
@@ -151,7 +189,7 @@ try {
   badgeMap = badges(models);
   showGeneration = (g) => result.show(g);
   figs = figures(workflows, models, (g) => result.show(g), (id) => result.follow(id), (list) => input?.setFigures(list), (id) => input?.useFigure(id));
-  // Im Schnitt legt ein Klick auf ein Video es hinein oder nimmt es heraus
+  // Im Schnitt legt ein Klick auf ein Video oder Bild es hinein oder nimmt es heraus
   // Video = Filmmodi, Video-Upscale und Schnitt; alles andere zeigt der Filter als Bild
   const isWf = (w: string | undefined): w is string => !!w;
   const groups = {
@@ -161,7 +199,7 @@ try {
       { id: 'sheet', label: t('gal.sheet'), workflows: ['sheet'] }],
   };
   gal = gallery((g) => {
-    if (view === 'cut') return void (g.video && cut.toggle(g));
+    if (view === 'cut') return void (g.status === 'done' && cut.toggle(g));
     if (view === 'image') return edit.add(g);
     result.show(g);
   }, badgeMap, figs, (g) => toCut(g), groups);

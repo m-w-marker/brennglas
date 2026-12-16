@@ -1,7 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import { CLIP_GRADE_KEYS, GRADE_KEYS, GRADE_LOOKS, gradeMin, MAX_EXTRA_VIEWS, uploadedSheet } from '@brennglas/shared';
+import { CLIP_GRADE_KEYS, CUT_ASPECTS, FRAME_ZOOM_MAX, TEXT_ALIGNS, TEXT_FONTS, TEXT_STYLES, GRADE_KEYS, GRADE_LOOKS, gradeMin, MAX_EXTRA_VIEWS, STILL_MAX, STILL_MIN, STILL_MOTIONS, uploadedSheet } from '@brennglas/shared';
 import type { FieldSpec, Grade, GradeLook, Figure, FigureKind, FigureSheetRequest, Generation, ImageSource, ParamValue, WorkflowInfo } from '@brennglas/shared';
 import { z } from 'zod';
 import { BASE, backend, en, licenceBlock, removeReport, galleryVideoFile, resolveEnum, toSource, toVideo, upscaleKind } from './backend.ts';
@@ -23,8 +23,11 @@ Work like a director when asked for a film, spot or sequence:
    0.3 to 0.8 for soft transitions).
 5. Finish in concat_videos, not in the model: one continuous music track (music, the shots' own sounds are ducked under it), the logo
    as a sharp overlay (logo) and an end card image (endcard). Never let the video model render logos or lettering; it smears.
+   Titles, lower thirds (name and role) and subtitles go in texts; several songs or sound effects at set times go in audio.
    A dip to black (transition fadeblack) separates scenes, fade_in/fade_out open from and end on black. Trim, speed up or reverse
-   single shots with edits. Give the whole film one look with grade (or a ready look), not shot by shot in the prompts: the same
+   single shots with edits. A gallery image can be a shot too (edits still: seconds and a slow zoom or pan), a frozen frame of a
+   video holds a moment (still with at). For social media set aspect 9:16 or 1:1 and move each shot's framing (edits frame) onto
+   the subject. Give the whole film one look with grade (or a ready look), not shot by shot in the prompts: the same
    grade over all shots ties them together; logo and end card stay ungraded. A single shot that is brighter, warmer or more
    saturated than its neighbours gets its own correction in edits (grade per shot), the film grade lies on top. The user can open the result in Brennglas' editor
    (tab "Video editor" / "Schnitt" in the top bar), play it live, trim or split shots, change single transitions, the grading or one
@@ -592,14 +595,16 @@ server.registerTool('extract_last_frame', {
 
 server.registerTool('concat_videos', {
   title: 'Join shots into one clip',
-  description: 'Joins finished videos (gallery ids, in order) into one MP4 or WebM that appears in the gallery. Shots are matched to the first '
-    + 'shot\x27s size and frame rate; shots without sound get silence. '
+  description: 'Joins finished videos and images (gallery ids, in order) into one MP4 or WebM that appears in the gallery. Shots are matched '
+    + 'to the first video\x27s size and frame rate (or to aspect); shots without sound get silence, images are silent stills. '
     + 'Use it as the last step of a film, after every shot was checked; it does not change the shots, redo a weak one with generate_media first. '
     + 'Renders right away (seconds to a few minutes) and returns '
-    + 'the new gallery id with a preview; fails if an id is unknown or not a finished video, or a music/logo file cannot be read.',
+    + 'the new gallery id with a preview; fails if an id is unknown, an image has no edits still, or a music/logo file cannot be read.',
   inputSchema: {
-    ids: z.array(z.string()).min(2).max(30).describe('Gallery ids of finished videos, in playing order; the same id may appear several times, '
-      + 'e.g. two parts of one shot with different start/end in edits (a split)'),
+    ids: z.array(z.string()).min(2).max(30).describe('Gallery ids of finished videos or images, in playing order; the same id may appear several '
+      + 'times, e.g. two parts of one shot with different start/end in edits (a split) or a frozen frame between them'),
+    aspect: z.enum(CUT_ASPECTS).default('auto').describe('Format of the film: auto = the first video\x27s; 16:9, 9:16 (vertical), 1:1 keep the first '
+      + 'video\x27s short side, every shot fills the frame (centred unless edits frame says otherwise), the end card is fitted'),
     fade: z.number().min(0).max(3).default(0).describe('Seconds of each transition; 0 = hard cut'),
     transition: z.enum(['fade', 'fadeblack', 'fadewhite', 'wipeleft', 'slideleft']).default('fade')
       .describe('Kind of transition when fade > 0: fade = cross-dissolve, fadeblack/fadewhite = dip to black/white, wipeleft, slideleft'),
@@ -614,14 +619,50 @@ server.registerTool('concat_videos', {
     logo_scale: z.number().min(0.03).max(0.5).default(0.12).describe('Logo width as a share of the video width'),
     endcard: z.string().optional().describe('Gallery id or absolute path of an image appended as the last shot'),
     endcard_seconds: z.number().min(0.5).max(10).default(2).describe('How long the end card is shown'),
+    audio: z.array(z.object({
+      file: z.string().describe('Absolute path of an audio file (mp3, wav, m4a, aac, flac, ogg)'),
+      at: z.number().min(0).default(0).describe('Second of the film where it starts'),
+      start: z.number().min(0).default(0).describe('Second of the file to start from'),
+      end: z.number().min(0).optional().describe('Second of the file to stop at; default the end of the file (or of the film)'),
+      volume: z.number().min(0).max(2).default(1),
+      fade_in: z.number().min(0).max(10).default(0),
+      fade_out: z.number().min(0).max(10).default(0),
+    })).max(50).optional().describe('Audio track: songs or sound effects at set times; the shots\x27 own sounds are ducked to shot_volume under it. '
+      + 'Use instead of music when more than one file or a start later than 0 is needed'),
+    texts: z.array(z.object({
+      text: z.string().max(500).describe('The text; \\n starts a new line'),
+      style: z.enum(TEXT_STYLES).default('title').describe('title = big centred title (with bg a title card that covers the picture), lower = lower third '
+        + 'bottom left (name and role), sub = subtitle at the bottom'),
+      at: z.number().min(0).describe('Second of the film where it appears'),
+      len: z.number().min(0.2).max(600).optional().describe('How long it stays; default 3 to 4 s'),
+      font: z.enum(TEXT_FONTS).optional(),
+      size: z.number().min(0.02).max(0.3).optional().describe('Letter height as a share of the picture height'),
+      color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional().describe('Text colour as #rrggbb'),
+      bg: z.string().regex(/^#[0-9a-fA-F]{6}$/).nullable().optional().describe('title: colour of a full title card; lower/sub: colour of the bar behind; null = none'),
+      align: z.enum(TEXT_ALIGNS).optional(),
+      y: z.number().min(0).max(1).optional().describe('Vertical centre of the text, 0 = top, 1 = bottom'),
+      fade_in: z.number().min(0).max(5).optional(),
+      fade_out: z.number().min(0).max(5).optional(),
+    })).max(100).optional().describe('Text over the film, sharp and ungraded like the logo'),
     edits: z.array(z.object({
       start: z.number().min(0).optional().describe('Seconds into the source where the shot starts'),
       end: z.number().min(0).optional().describe('Seconds into the source where the shot ends'),
       speed: z.number().min(0.5).max(2).optional().describe('Playback speed, 1 = unchanged'),
       reverse: z.boolean().optional().describe('Play backwards; the shot loses its own sound'),
+      volume: z.number().min(0).max(2).optional().describe('Level of this shot\x27s own sound, 0 = muted, 1 = unchanged'),
+      still: z.object({
+        seconds: z.number().min(STILL_MIN).max(STILL_MAX).describe('How long the still is shown'),
+        motion: z.enum(STILL_MOTIONS).default('none').describe('Slow camera move over the still: zoom in/out, pan left/right'),
+        at: z.number().min(0).optional().describe('Freeze this second of the video id instead (the id is then a video); without it the id must be an image'),
+      }).optional().describe('Show the id as a still image; start, end, speed and reverse are ignored then'),
+      frame: z.object({
+        zoom: z.number().min(1).max(FRAME_ZOOM_MAX).default(1).describe('1 = the shot just fills the frame'),
+        x: z.number().min(0).max(1).default(0.5).describe('Horizontal position of the window, 0 = left edge, 1 = right edge'),
+        y: z.number().min(0).max(1).default(0.5).describe('Vertical position, 0 = top, 1 = bottom'),
+      }).optional().describe('Framing: the shot fills the frame and this window is kept (reframe for 9:16, punch in on a detail)'),
       grade: z.object(Object.fromEntries(CLIP_GRADE_KEYS.map((k) => [k, z.number().min(-1).max(1).optional()])) as Record<(typeof CLIP_GRADE_KEYS)[number], z.ZodOptional<z.ZodNumber>>)
         .optional().describe('Correction of this shot only, to match it to its neighbours (-1 to 1, 0 = unchanged); the film grade is applied on top'),
-    })).optional().describe('One entry per id, same order ({} = unchanged): trim, speed, direction and color correction of each shot'),
+    })).optional().describe('One entry per id, same order ({} = unchanged): trim, speed, direction, still, framing and color correction of each shot'),
     look: z.enum(Object.keys(GRADE_LOOKS) as [GradeLook, ...GradeLook[]]).optional()
       .describe('Ready grading: warm, cool, film (contrast, slight vignette and grain), muted (desaturated); grade values override it'),
     grade: z.object(Object.fromEntries(GRADE_KEYS.map((k) => [k, z.number().min(gradeMin(k)).max(1).optional()])) as Record<keyof Grade, z.ZodOptional<z.ZodNumber>>)
@@ -629,12 +670,14 @@ server.registerTool('concat_videos', {
         + 'vignette and grain 0 to 1. Subtle values (0.1 to 0.4) look best; grain makes the file 2 to 3 times larger'),
   },
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-}, async ({ ids, fade, transition, fade_in, fade_out, format, music, music_volume, shot_volume, logo, logo_position, logo_scale, endcard, endcard_seconds, edits, look, grade }) => {
+}, async ({ ids, aspect, fade, transition, fade_in, fade_out, format, music, music_volume, shot_volume, logo, logo_position, logo_scale, endcard, endcard_seconds, audio, texts, edits, look, grade }) => {
   try {
     const join = { duration: fade, type: transition };
     const g = look || grade ? { ...(look ? GRADE_LOOKS[look] : {}), ...Object.fromEntries(Object.entries(grade ?? {}).filter(([, v]) => v !== undefined)) } : null;
     return await report(await backend.concat({
-      ids, fade, format, fadeIn: fade_in, fadeOut: fade_out, ...(edits ? { edits } : {}), ...(g ? { grade: g } : {}),
+      ids, fade, format, ...(aspect !== 'auto' ? { aspect } : {}), fadeIn: fade_in,
+      ...(audio?.length ? { audio: audio.map((a) => ({ path: a.file, at: a.at, start: a.start, end: a.end ?? null, volume: a.volume, fadeIn: a.fade_in, fadeOut: a.fade_out })) } : {}),
+      ...(texts?.length ? { texts: texts.map(({ fade_in: fi, fade_out: fo, ...x }) => ({ ...x, ...(fi !== undefined ? { fadeIn: fi } : {}), ...(fo !== undefined ? { fadeOut: fo } : {}) })) } : {}), fadeOut: fade_out, ...(edits ? { edits } : {}), ...(g ? { grade: g } : {}),
       ...(fade > 0 && transition !== 'fade' ? { joins: ids.slice(1).map(() => join), endJoin: join } : {}),
       musicVolume: music_volume, shotVolume: shot_volume, logoPosition: logo_position, logoScale: logo_scale,
       endcardSeconds: endcard_seconds, ...(music ? { music } : {}), ...(logo ? { logo } : {}), ...(endcard ? { endcard } : {}),

@@ -19,7 +19,7 @@ export interface SavedInput {
   height: number;
 }
 
-const PREVIEW = { width: 2560, height: 2560, fit: 'inside', withoutEnlargement: true } as const;
+export const PREVIEW = { width: 2560, height: 2560, fit: 'inside', withoutEnlargement: true } as const;
 const MAX_INPUT_PIXELS = 100_000_000;
 /** Eigene Ergebnisse dürfen größer sein als sharps Vorgabe (268 MP): 16384 × 16384 liegt knapp darüber. */
 const OWN = { limitInputPixels: false } as const;

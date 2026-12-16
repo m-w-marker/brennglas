@@ -1,4 +1,4 @@
-import type { ClaudeConfig, DurationStats, EditProject, Figure, FigureRequest, FigureSheetRequest, GenerateRequest, Generation, GenerationFilter, Health, MemoryStats, ModelInfo, Page, QueueItem, SseEvent, Text, UploadResult, WorkflowInfo } from '@brennglas/shared';
+import type { ClaudeConfig, DurationStats, EditProject, Figure, FigureRequest, FigureSheetRequest, GenerateRequest, Generation, GenerationFilter, Health, MemoryStats, ModelInfo, Page, ProjectInfo, ProjectKind, QueueItem, SseEvent, Text, UploadResult, WorkflowInfo } from '@brennglas/shared';
 
 /** Der Typ kommt aus der Windows-Registry und ist uneinheitlich (.aac = audio/vnd.dlna.adts); die Endung entscheidet. */
 function audioType(file: File): string {
@@ -72,7 +72,23 @@ export const api = {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ favorite }),
     }).then((r) => json<{ favorite: boolean }>(r)),
-  remove: (id: string) => fetch(`/api/generations/${id}`, { method: 'DELETE' }).then((r) => json<{ ok: true }>(r)),
+  /** force: auch wenn ein Projekt den Eintrag nutzt (sonst 409 mit den Namen). */
+  remove: (id: string, force = false) => fetch(`/api/generations/${id}${force ? '?force=1' : ''}`, { method: 'DELETE' }).then(async (r) => {
+    if (r.status === 409) throw Object.assign(new Error(((await r.json()) as { error: string }).error), { inProject: true });
+    return json<{ ok: true }>(r);
+  }),
+  projects: (kind: ProjectKind) => fetch(`/api/projects?kind=${kind}`).then((r) => json<ProjectInfo[]>(r)),
+  project: (id: string) => fetch(`/api/projects/${id}`).then((r) => json<{ id: string; kind: ProjectKind; name: string; updated: number; state: unknown }>(r)),
+  saveProject: (id: string, body: { kind: ProjectKind; name: string; state: unknown; thumb?: string; thumbFrom?: string; from?: string }) =>
+    fetch(`/api/projects/${id}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+      .then((r) => json<{ id: string; name: string; updated: number; missing: string[] }>(r)),
+  renameProject: (id: string, name: string) =>
+    fetch(`/api/projects/${id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name }) }).then((r) => json<{ ok: true }>(r)),
+  importProject: (file: File) =>
+    fetch('/api/projects/import', { method: 'POST', headers: { 'content-type': 'application/zip' }, body: file }).then((r) => json<{ id: string; name: string; kind: ProjectKind }>(r)),
+  deleteProject: (id: string) => fetch(`/api/projects/${id}`, { method: 'DELETE' }).then((r) => json<{ ok: true }>(r)),
+  projectFile: (id: string, png: Blob) =>
+    fetch(`/api/projects/${id}/files`, { method: 'POST', headers: { 'content-type': 'image/png' }, body: png }).then((r) => json<{ id: string }>(r)),
   cancel: (id: string) => fetch(`/api/generations/${id}/cancel`, { method: 'POST' }).then((r) => json<{ ok: true }>(r)),
   openFolder: (id?: string) =>
     fetch('/api/open-folder', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id }) }).then((r) => json<{ ok: true }>(r)),
@@ -117,6 +133,11 @@ export const api = {
 export const imageUrl = (id: string, kind: 'full' | 'preview' | 'thumb' | 'input') => `/api/images/${id}/${kind}`;
 export const inputUrl = (inputId: string) => `/api/inputs/${inputId}`;
 export const videoUrl = (id: string) => `/api/images/${id}/video`;
+export const projectExportUrl = (id: string) => `/api/projects/${id}/export`;
+export const projectThumbUrl = (id: string, updated: number) => `/api/projects/${id}/thumb?v=${updated}`;
+export const projectFileUrl = (id: string, name: string) => `/api/projects/${id}/files/${name}`;
+/** Frame eines Videos als Bild (Standbild im Schnitt). */
+export const frameUrl = (id: string, at: number) => `/api/images/${id}/frame?at=${at}`;
 export const refUrl = (id: string, n: number) => `/api/images/${id}/ref/${n}`;
 /** Drag-Typ für Galerie-Bilder, Inhalt ist die Generation-ID. */
 export const GEN_DRAG = 'application/x-brennglas-generation';

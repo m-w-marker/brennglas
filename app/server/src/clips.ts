@@ -1,9 +1,10 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, extname, join } from 'node:path';
-import { encodeArgs, frameRate, planConcat, type ClipInfo, type ConcatExtras, type CutFormat, type Join, type ShotEdit } from './concat-plan.ts';
-import type { Grade } from '@brennglas/shared';
+import { encodeArgs, frameRate, planConcat, type AudioTrack, type ClipInfo, type ConcatExtras, type CutFormat, type Join, type ShotEdit } from './concat-plan.ts';
+import sharp from 'sharp';
+import { FRAME_ZOOM_MAX, textSvg, type CutAspect, type CutText, type Grade } from '@brennglas/shared';
 import { missingEncoders, toolPath } from './tools.ts';
 import { frameCount, frameSeconds, loaderSeek } from './video-input.ts';
 
@@ -73,13 +74,21 @@ export interface ConcatOptions {
   edits?: ShotEdit[];
   /** Standbild am Ende (z. B. Logo-Karte), wird wie ein stummer Shot angehängt. */
   endcard?: { file: string; seconds: number };
+  /** Ein durchgehender Track ab 0 (MCP, alte Schnitte); wird zum ersten Audioclip. */
   music?: { file: string; volume: number; shotVolume: number };
+  /** Audiospur: Datei, Start im Film, Ausschnitt der Datei (end null = bis zum Ende), Lautstärke, Blenden. */
+  audio?: { file: string; at: number; start: number; end: number | null; volume: number; fadeIn: number; fadeOut: number }[];
+  /** Ton der Shots unter der Audiospur. */
+  shotVolume?: number;
+  texts?: CutText[];
   logo?: { file: string; scale: number; position: 'tl' | 'tr' | 'bl' | 'br' };
   fadeIn?: number;
   fadeOut?: number;
   /** Über alle Shots, nicht über Endkarte und Logo. */
   grade?: Grade;
   format?: CutFormat;
+  /** Seitenverhältnis; fehlt es, das des ersten Videos. */
+  aspect?: CutAspect;
   /** Klein und schnell, zum Ansehen vor dem Rendern. */
   preview?: boolean;
 }
@@ -91,31 +100,91 @@ async function probeImage(file: string): Promise<{ width: number; height: number
   return { width: s.width, height: s.height };
 }
 
-/** Shots zu einem MP4 (H.264 + AAC) oder WebM (VP9 + Opus); fade in Sekunden, 0 = harter Schnitt; optional Endkarte, Musik, Logo. */
+/** Bild mit langer Seite über cap verkleinert nach out, sonst unverändert file. */
+async function capImage(file: string, cap: number, out: string): Promise<string> {
+  const m = await sharp(file, { limitInputPixels: false }).metadata();
+  if (!m.width || !m.height || Math.max(m.width, m.height) <= cap) return file;
+  await sharp(file, { limitInputPixels: false }).resize({ width: cap, height: cap, fit: 'inside' }).png().toFile(out);
+  return out;
+}
+
+/** Shots zu einem MP4 (H.264 + AAC) oder WebM (VP9 + Opus); fade in Sekunden, 0 = harter Schnitt; optional Endkarte, Musik, Logo.
+ *  Ein Shot mit edits[i].still ist ein Bild (files[i]) oder mit at ein eingefrorener Frame des Videos files[i]. */
 export async function concatClips(files: string[], o: ConcatOptions, out: string): Promise<{ duration: number; width: number; height: number }> {
-  const clips: ClipInfo[] = await Promise.all(files.map(probe));
-  const inputs = files.flatMap((f) => ['-i', f]);
-  const fps = clips[0]?.fps ?? 24;
-  if (o.endcard) {
-    clips.push({ ...(await probeImage(o.endcard.file)), duration: o.endcard.seconds, fps, hasAudio: false });
-    inputs.push('-loop', '1', '-framerate', String(fps), '-t', String(o.endcard.seconds), '-i', o.endcard.file);
+  const tmp = mkdtempSync(join(tmpdir(), 'brennglas-cut-'));
+  try {
+    return await concatIn(tmp, files, o, out);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+async function concatIn(tmp: string, files: string[], o: ConcatOptions, out: string): Promise<{ duration: number; width: number; height: number }> {
+  const stills = await Promise.all(files.map(async (f, i) => {
+    const still = o.edits?.[i]?.still;
+    if (o.edits?.[i]?.gap) {
+      const png = join(tmp, `gap${i}.png`);
+      await sharp({ create: { width: 16, height: 16, channels: 3, background: '#000' } }).png().toFile(png);
+      return png;
+    }
+    if (!still || still.at === undefined) return still ? f : null;
+    const png = join(tmp, `still${i}.png`);
+    writeFileSync(png, await frameAt(f, still.at));
+    return png;
+  }));
+  const videos = await Promise.all(files.map((f, i) => (stills[i] === null ? probe(f) : null)));
+  // Bildrate des Films = erstes Video, wie bisher; nur Standbilder → 24
+  const fps = videos.find((v) => v)?.fps ?? 24;
+  // Riesige Standbilder (16k-Upscale) lehnt ffmpeg ab, -loop dekodiert sie je Frame: auf das 4-Fache des Films (Zoom 4×) verkleinern
+  const film = videos.find((v) => v);
+  const cap = FRAME_ZOOM_MAX * (film ? Math.max(film.width, film.height) : 1920);
+  for (const [i, img] of stills.entries()) if (img) stills[i] = await capImage(img, cap, join(tmp, `cap${i}.png`));
+  const endcard = o.endcard ? await capImage(o.endcard.file, cap, join(tmp, 'capend.png')) : null;
+  const clips: ClipInfo[] = await Promise.all(files.map(async (_, i) => {
+    const img = stills[i];
+    return img ? { ...(await probeImage(img)), duration: o.edits?.[i]?.still?.seconds ?? 1, fps, hasAudio: false } : videos[i] as ClipInfo;
+  }));
+  const inputs = files.flatMap((f, i) => {
+    const img = stills[i];
+    return img ? ['-loop', '1', '-framerate', String(fps), '-t', String(clips[i]?.duration), '-i', img] : ['-i', f];
+  });
+  if (o.endcard && endcard) {
+    clips.push({ ...(await probeImage(endcard)), duration: o.endcard.seconds, fps, hasAudio: false });
+    inputs.push('-loop', '1', '-framerate', String(fps), '-t', String(o.endcard.seconds), '-i', endcard);
   }
   const extras: ConcatExtras = {
     ...(o.fadeIn ? { fadeIn: o.fadeIn } : {}), ...(o.fadeOut ? { fadeOut: o.fadeOut } : {}), ...(o.preview ? { maxHeight: 480 } : {}),
-    ...(o.grade ? { grade: o.grade, endcard: !!o.endcard } : {}),
+    ...(o.grade ? { grade: o.grade } : {}), ...(o.endcard ? { endcard: true } : {}), ...(o.aspect ? { aspect: o.aspect } : {}),
   };
-  if (o.music) {
-    if (!(await probeHasAudio(o.music.file))) throw new Error(`No audio track in ${o.music.file}`);
-    extras.music = { input: clips.length, volume: o.music.volume, shotVolume: o.music.shotVolume };
-    inputs.push('-i', o.music.file);
+  // Eingaben nach den Shots: Audioclips, Logo, Texte; next = Index der nächsten
+  let next = clips.length;
+  const tracks = [...(o.music ? [{ file: o.music.file, at: 0, start: 0, end: null, volume: o.music.volume, fadeIn: 0.3, fadeOut: 1.5 }] : []), ...(o.audio ?? [])];
+  const audio: AudioTrack[] = [];
+  for (const a of tracks) {
+    const len = await audioLength(a.file);
+    if (len === null) throw new Error(`No audio track in ${a.file}`);
+    audio.push({ input: next++, at: a.at, start: a.start, len: Math.max(0, Math.min(a.end ?? len, len) - a.start), volume: a.volume, fadeIn: a.fadeIn, fadeOut: a.fadeOut });
+    inputs.push('-i', a.file);
+  }
+  if (audio.length) {
+    extras.audio = audio;
+    extras.shotVolume = o.music?.shotVolume ?? o.shotVolume ?? 1;
   }
   if (o.logo) {
     await probeImage(o.logo.file);
-    extras.logo = { input: clips.length + (o.music ? 1 : 0), scale: o.logo.scale, position: o.logo.position };
+    extras.logo = { input: next++, scale: o.logo.scale, position: o.logo.position };
     inputs.push('-i', o.logo.file);
   }
+  const texts = (o.texts ?? []).filter((x) => x.text.trim());
+  extras.texts = texts.map((x) => ({ input: next++, at: x.at, len: x.len, fadeIn: x.fadeIn, fadeOut: x.fadeOut }));
   const joins: Join[] = [...(o.joins ?? files.slice(1).map(() => ({ duration: o.fade }))), ...(o.endcard ? [o.endJoin ?? { duration: o.fade }] : [])];
   const plan = planConcat(clips, joins, extras, o.edits);
+  // Texte erst jetzt: ihre Bilder brauchen die Filmgröße aus dem Plan
+  for (const [k, x] of texts.entries()) {
+    const png = join(tmp, `text${k}.png`);
+    await sharp(Buffer.from(textSvg(x, plan.width, plan.height))).png().toFile(png);
+    inputs.push('-loop', '1', '-framerate', String(fps), '-t', String(Math.round((x.at + x.len) * 1000) / 1000 + 0.1), '-i', png);
+  }
   const enc = encodeArgs(o.format ?? 'mp4', o.preview);
   try {
     await run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...inputs, '-filter_complex', plan.filter, '-map', '[v]', '-map', '[a]', ...enc, out]);
@@ -129,9 +198,14 @@ export async function concatClips(files: string[], o: ConcatOptions, out: string
   return plan;
 }
 
-async function probeHasAudio(file: string): Promise<boolean> {
-  const raw = await run('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type', '-of', 'json', file]);
-  return !!(JSON.parse(raw) as { streams?: { codec_type?: string }[] }).streams?.some((x) => x.codec_type === 'audio');
+/** Länge einer Tondatei in Sekunden, null ohne Tonspur. */
+async function audioLength(file: string): Promise<number | null> {
+  const raw = await run('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type,duration:format=duration', '-of', 'json', file]);
+  const j = JSON.parse(raw) as { streams?: { codec_type?: string; duration?: string }[]; format?: { duration?: string } };
+  const a = j.streams?.find((x) => x.codec_type === 'audio');
+  if (!a) return null;
+  const d = Number(a.duration);
+  return d > 0 ? d : Number(j.format?.duration) || 0;
 }
 
 /** Ein Frame als PNG; at = Sekunden ab Anfang, null = der letzte. */
@@ -166,6 +240,8 @@ export async function frameAt(file: string, at: number | null): Promise<Buffer> 
     // -update 1 überschreibt je Frame: übrig bleibt der letzte der letzten Sekunde
     const seek = at === null ? ['-sseof', '-1'] : ['-ss', String(at)];
     await run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...seek, '-i', file, ...(at === null ? ['-update', '1'] : ['-frames:v', '1']), png]);
+    // hinter dem letzten Bild (Container länger als die Videospur) schreibt ffmpeg still nichts: dann das letzte Bild
+    if (!existsSync(png)) await run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-sseof', '-1', '-i', file, '-update', '1', png]);
     return readFileSync(png);
   } finally {
     rmSync(dir, { recursive: true, force: true });

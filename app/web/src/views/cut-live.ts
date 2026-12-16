@@ -1,11 +1,13 @@
-import { cutPlayAt, type Grade } from '@brennglas/shared';
+import { cutPlayAt, frameTransform, soundGain, stillView, textSvg, type CutFrame, type CutText, type Grade, type StillMotion } from '@brennglas/shared';
 import { h } from '../dom.ts';
 import { clipColor, gradeLive } from './grade-live.ts';
 
 /** Live-Wiedergabe über alle Shots → plan_bedienung Phase 4: eigene Uhr, drei Video-Elemente im Wechsel, Übergänge per CSS. */
 export type LiveKind = 'cut' | 'fade' | 'fadeblack' | 'fadewhite' | 'wipeleft' | 'slideleft';
-/** start/end: Ausschnitt der Quelle in Sekunden (end aufgelöst). */
-export interface LiveShot { url: string; start: number; end: number; speed: number; reverse: boolean; color: Grade | null }
+/** start/end: Ausschnitt der Quelle in Sekunden (end aufgelöst); still: url ist ein Bild, Bewegung nach stillView. */
+export interface LiveShot { url: string; start: number; end: number; speed: number; reverse: boolean; color: Grade | null; still: StillMotion | null; frame: CutFrame | null; volume: number; gap?: boolean; fadeIn?: number; fadeOut?: number; soundStart?: number; soundEnd?: number }
+/** Audioclip live: url null = Datei ohne Live-Wiedergabe (fremder Pfad); len schon aufs Filmende gekürzt. */
+export interface LiveAudio { url: string | null; at: number; start: number; len: number; volume: number; fadeIn: number; fadeOut: number }
 export interface LiveFilm {
   shots: LiveShot[];
   /** Lage aller Clips samt Endkarte, aus cutTimeline. */
@@ -16,12 +18,15 @@ export interface LiveFilm {
   total: number;
   endcard: string | null;
   logo: { url: string; position: 'tl' | 'tr' | 'bl' | 'br'; scale: number } | null;
-  music: { url: string; volume: number } | null;
-  /** Lautstärke des Shot-Tons (unter der Musik abgesenkt). */
+  audio: LiveAudio[];
+  /** Lautstärke des Shot-Tons unter der Audiospur. */
   shotVolume: number;
+  texts: CutText[];
   fadeIn: number;
   fadeOut: number;
   grade: Grade;
+  /** Festes Seitenverhältnis (Breite/Höhe), sonst das des ersten Videos. */
+  aspect: number | null;
 }
 export interface Live {
   el: HTMLElement;
@@ -33,6 +38,8 @@ export interface Live {
   seek(t: number, solo?: number): void;
   /** Nach jeder Änderung am Schnitt: Bild an der Stelle neu zusammensetzen. */
   refresh(): void;
+  /** Größe der Quelle von Clip i und der Bildfläche in Pixeln, solange er gezeigt wird (Ausschnitt ziehen). */
+  sizes(i: number): { sw: number; sh: number; w: number; h: number } | null;
 }
 
 /** Shot-Ton bleibt bis hierher synchron, darüber wird nachgezogen; Musik ab 100 ms (Nutzer: kleiner Versatz ist in Ordnung). */
@@ -47,7 +54,12 @@ export function cutLive(film: () => LiveFilm, onTick: () => void, reverseText: s
     const v = h('video', { preload: 'auto', playsinline: true });
     return { v, key: '', i: -1, colorKey: '', color: clipColor(v, box) };
   });
-  pics.append(...pool.map((p) => p.v));
+  // zwei Bilder reichen: höchstens zwei Standbilder liegen in einer Blende übereinander
+  const imgs = [0, 1].map(() => {
+    const el = h('img', { alt: '' });
+    return { el, key: '', i: -1, colorKey: '', color: clipColor(el, box) };
+  });
+  pics.append(...pool.map((p) => p.v), ...imgs.map((p) => p.el));
   frame.append(pics);
   const grade = gradeLive(pics);
   const dip = h('div', { class: 'cut-dip' });
@@ -55,30 +67,34 @@ export function cutLive(film: () => LiveFilm, onTick: () => void, reverseText: s
   const logo = h('img', { class: 'cut-logo', alt: '' });
   const black = h('div', { class: 'cut-black' });
   const flag = h('div', { class: 'cut-flag hidden' }, reverseText);
-  frame.append(dip, card, logo, black, flag);
+  const textLayer = h('div', { class: 'cut-texts' });
+  frame.append(dip, card, textLayer, logo, black, flag);
   box.append(frame);
-  const music = h('audio', { preload: 'auto' });
+  /** Ein audio-Element je Audioclip (Schlüssel = Lage in der Liste und Datei). */
+  const tracks = new Map<string, HTMLAudioElement>();
+  const textEls: { el: HTMLImageElement; key: string }[] = [];
 
   let t = 0;
   let running = false;
   let last = 0;
-  let musicChecked = 0;
+  const lastAudio = new Map<string, number>();
   let gradeKey = '';
   let aspect = 16 / 9;
   let solo: number | null = null;
   let raf = 0;
 
   function fit() {
-    const w = Math.min(box.clientWidth, box.clientHeight * aspect);
+    const a = film().aspect ?? aspect;
+    const w = Math.min(box.clientWidth, box.clientHeight * a);
     if (!w) return;
     frame.style.width = `${w}px`;
-    frame.style.height = `${w / aspect}px`;
+    frame.style.height = `${w / a}px`;
   }
   new ResizeObserver(fit).observe(box);
   for (const p of pool) {
-    // Format des Films = erster Shot, wie im Server (scale + pad auf dessen Größe)
+    // Format des Films = erstes Video, wie im Server (scale + pad auf dessen Größe)
     p.v.addEventListener('loadedmetadata', () => {
-      if (p.i === 0 && p.v.videoWidth && p.v.videoHeight) {
+      if (p.i === firstVideo(film()) && p.v.videoWidth && p.v.videoHeight) {
         aspect = p.v.videoWidth / p.v.videoHeight;
         fit();
       }
@@ -86,12 +102,44 @@ export function cutLive(film: () => LiveFilm, onTick: () => void, reverseText: s
     // ein nachgeladenes Bild zeigen, auch wenn die Uhr steht
     p.v.addEventListener('seeked', () => { if (!running) compose(film()); });
   }
+  for (const p of imgs) {
+    p.el.addEventListener('load', () => {
+      // nur Standbilder im Schnitt: dann gibt das erste das Format
+      if (firstVideo(film()) < 0 && p.i === film().shots.findIndex((s) => !s.gap) && p.el.naturalWidth && p.el.naturalHeight) {
+        aspect = p.el.naturalWidth / p.el.naturalHeight;
+        fit();
+      }
+    });
+  }
+  const firstVideo = (f: LiveFilm) => f.shots.findIndex((s) => !s.still);
 
   /** Elemente den Clips zuteilen, die jetzt laufen oder gleich drankommen; Stellen nachziehen. */
   function assign(f: LiveFilm) {
     const { slots } = cutPlayAt(f.starts, f.lens, t);
-    const want = slots.filter((s) => s.i < f.shots.length).map((s) => ({ ...s, shot: f.shots[s.i] as LiveShot }))
+    const all = slots.filter((s) => s.i < f.shots.length).map((s) => ({ ...s, shot: f.shots[s.i] as LiveShot }))
       .map((s) => ({ ...s, key: `${s.i}|${s.shot.url}` }));
+    const want = all.filter((s) => !s.shot.still);
+    const pictures = all.filter((s) => s.shot.still);
+    for (const p of imgs) {
+      if (p.key && !pictures.some((w) => w.key === p.key)) {
+        p.key = '';
+        p.i = -1;
+      }
+    }
+    for (const w of pictures) {
+      const p = imgs.find((x) => x.key === w.key) ?? imgs.find((x) => !x.key);
+      if (!p) continue;
+      if (p.key !== w.key) {
+        p.key = w.key;
+        p.i = w.i;
+        if (p.el.getAttribute('src') !== w.shot.url) p.el.src = w.shot.url;
+      }
+      const ck = JSON.stringify(w.shot.color);
+      if (ck !== p.colorKey) {
+        p.colorKey = ck;
+        p.color.set(w.shot.color);
+      }
+    }
     for (const p of pool) {
       if (p.key && !want.some((w) => w.key === p.key)) {
         p.key = '';
@@ -142,18 +190,32 @@ export function cutLive(film: () => LiveFilm, onTick: () => void, reverseText: s
   function compose(f: LiveFilm) {
     const { slots, blend } = cutPlayAt(f.starts, f.lens, t);
     const n = f.shots.length;
-    const elOf = (i: number): HTMLElement | null => (i >= n ? (f.endcard ? card : null) : pool.find((p) => p.i === i)?.v ?? null);
-    for (const e of [...pool.map((p) => p.v), card]) {
+    const elOf = (i: number): HTMLElement | null => (i >= n ? (f.endcard ? card : null)
+      : f.shots[i]?.still ? imgs.find((p) => p.i === i)?.el ?? null : pool.find((p) => p.i === i)?.v ?? null);
+    for (const e of [...pool.map((p) => p.v), ...imgs.map((p) => p.el), card]) {
       e.style.opacity = '0';
       e.style.transform = '';
       e.style.clipPath = '';
       e.style.zIndex = '';
+      e.style.objectFit = '';
+      e.style.objectPosition = '';
     }
     dip.style.opacity = '0';
     const show = (i: number, z: number, extra: Partial<CSSStyleDeclaration> = {}) => {
       const e = elOf(i);
       if (!e) return;
-      Object.assign(e.style, { opacity: '1', zIndex: String(z), ...extra });
+      // Standbild: Zoom/Schwenk innen, ein Schieben-Übergang außen herum
+      const m = f.shots[i]?.still;
+      const v = m ? stillView(m, (t - (f.starts[i] ?? 0)) / (f.lens[i] || 1)) : null;
+      const kb = v && m !== 'none' ? `translateX(${(v.z - 1) * (0.5 - v.x) * 100}%) scale(${v.z})` : '';
+      // Reihenfolge wie im Server: erst der Ausschnitt, dann Zoom/Schwenk, außen der Übergang
+      const fr = f.shots[i]?.frame;
+      // Ausschnitt: Element in Flächengröße, Clip eingepasst, dann wie im Server skaliert und verschoben (auch kleiner als die Fläche)
+      const sw = e instanceof HTMLVideoElement ? e.videoWidth : e instanceof HTMLImageElement ? e.naturalWidth : 0;
+      const sh = e instanceof HTMLVideoElement ? e.videoHeight : e instanceof HTMLImageElement ? e.naturalHeight : 0;
+      const ft = fr && sw && sh && frame.clientWidth ? frameTransform(sw, sh, frame.clientWidth, frame.clientHeight, fr) : '';
+      if (fr) e.style.objectFit = 'contain';
+      Object.assign(e.style, { opacity: '1', zIndex: String(z), ...extra, transform: [extra.transform ?? '', kb, ft].join(' ').trim() });
     };
     const vol = new Map<number, number>();
     const alone = !running && solo !== null && slots.some((s) => s.i === solo && s.live) ? solo : null;
@@ -204,29 +266,79 @@ export function cutLive(film: () => LiveFilm, onTick: () => void, reverseText: s
     for (const p of pool) {
       const s = f.shots[p.i];
       const share = vol.get(p.i) ?? 0;
-      p.v.muted = !s || s.reverse || share === 0;
-      p.v.volume = Math.min(1, Math.max(0, share * (f.music ? f.shotVolume : 1) * (1 - fade)));
+      p.v.muted = !s || s.reverse || share === 0 || s.volume === 0;
+      // grenze: der Browser kann nicht über 100 %, lauter gestellte Shots klingen erst im Ergebnis lauter
+      // hörbarer Teil und Blenden des Shot-Tons aus derselben Rechnung wie im Server
+      const ramp = s ? soundGain(t - (f.starts[p.i] ?? 0), f.lens[p.i] ?? 0, s) : 1;
+      p.v.volume = Math.min(1, Math.max(0, share * (s?.volume ?? 1) * ramp * (f.audio.length ? f.shotVolume : 1) * (1 - fade)));
     }
     const gk = JSON.stringify(f.grade);
     if (gk !== gradeKey) {
       gradeKey = gk;
       grade.set(f.grade);
     }
-    music.volume = f.music ? Math.min(1, Math.max(0, f.music.volume * Math.min(1, t / 0.3, (f.total - t) / 1.5) * (1 - fade))) : 0;
+    // Texte als SVG in der Form des Films; Größen hängen nur an der Höhe, darum reicht eine feste Höhe
+    const H = 1000;
+    const W = Math.round((frame.clientWidth / (frame.clientHeight || 1)) * H) || Math.round(aspect * H);
+    while (textEls.length < f.texts.length) {
+      const el = h('img', { class: 'cut-text', alt: '' });
+      textLayer.append(el);
+      textEls.push({ el, key: '' });
+    }
+    textEls.forEach((x, k) => {
+      const c = f.texts[k];
+      const on = c && c.text.trim() && t >= c.at && t < c.at + c.len;
+      x.el.style.opacity = '0';
+      if (!c || !on) return;
+      const key = `${W}|${JSON.stringify(c)}`;
+      if (x.key !== key) {
+        x.key = key;
+        x.el.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(textSvg(c, W, H))}`;
+      }
+      const into = t - c.at;
+      x.el.style.opacity = String(Math.min(1, c.fadeIn ? into / c.fadeIn : 1, c.fadeOut ? (c.len - into) / c.fadeOut : 1));
+    });
   }
 
+  /** Lautstärke eines Audioclips zur Zeit t mit seinen Blenden, wie afade im Server. */
+  const gain = (a: LiveAudio, fade: number) => {
+    const into = t - a.at;
+    return Math.min(1, Math.max(0, a.volume * Math.min(1, a.fadeIn ? into / a.fadeIn : 1, a.fadeOut ? (a.len - into) / a.fadeOut : 1) * (1 - fade)));
+  };
   function syncMusic(f: LiveFilm, force: boolean) {
-    if (!f.music) {
-      if (!music.paused) music.pause();
-      return;
+    const fade = Math.max(f.fadeIn && t < f.fadeIn ? 1 - t / f.fadeIn : 0, f.fadeOut && t > f.total - f.fadeOut ? (t - (f.total - f.fadeOut)) / f.fadeOut : 0);
+    const keep = new Set<string>();
+    f.audio.forEach((a, k) => {
+      if (!a.url) return;
+      const key = `${k}|${a.url}`;
+      keep.add(key);
+      let el = tracks.get(key);
+      if (!el) {
+        el = h('audio', { preload: 'auto' });
+        el.src = a.url;
+        tracks.set(key, el);
+      }
+      const inside = t >= a.at && t < a.at + a.len;
+      const at = a.start + (t - a.at);
+      if (!running || !inside) {
+        if (!el.paused) el.pause();
+        // kurz vor dem Einsatz schon an die Stelle, damit er pünktlich anfängt
+        if (!inside && t < a.at && Math.abs(el.currentTime - a.start) > 0.05) el.currentTime = a.start;
+        return;
+      }
+      el.volume = Math.min(1, gain(a, Math.min(1, fade)));
+      if (el.paused) void el.play().catch(() => {});
+      const checked = lastAudio.get(key) ?? 0;
+      if ((force || performance.now() - checked > 500) && Math.abs(el.currentTime - at) > MUSIC_DRIFT) el.currentTime = at;
+      if (!force) lastAudio.set(key, performance.now());
+    });
+    for (const [key, el] of tracks) {
+      if (keep.has(key)) continue;
+      el.pause();
+      el.removeAttribute('src');
+      tracks.delete(key);
+      lastAudio.delete(key);
     }
-    if (music.getAttribute('src') !== f.music.url) music.src = f.music.url;
-    const play = running && t < f.total && (!Number.isFinite(music.duration) || t < music.duration);
-    if (!play) {
-      if (!music.paused) music.pause();
-    } else if (music.paused) void music.play().catch(() => {});
-    if ((force || performance.now() - musicChecked > 500) && Math.abs(music.currentTime - t) > MUSIC_DRIFT) music.currentTime = t;
-    if (!force) musicChecked = performance.now();
   }
 
   function render(force = false) {
@@ -234,7 +346,7 @@ export function cutLive(film: () => LiveFilm, onTick: () => void, reverseText: s
     const stalled = assign(f);
     compose(f);
     syncMusic(f, force);
-    if (stalled && !music.paused) music.pause();
+    if (stalled) for (const el of tracks.values()) if (!el.paused) el.pause();
     return stalled;
   }
 
@@ -286,7 +398,15 @@ export function cutLive(film: () => LiveFilm, onTick: () => void, reverseText: s
     },
     refresh() {
       t = Math.min(t, film().total);
+      fit();
       render(true);
+    },
+    sizes(i) {
+      const v = pool.find((p) => p.i === i)?.v;
+      const im = imgs.find((p) => p.i === i)?.el;
+      const sw = v ? v.videoWidth : im?.naturalWidth ?? 0;
+      const sh = v ? v.videoHeight : im?.naturalHeight ?? 0;
+      return sw && sh && frame.clientWidth ? { sw, sh, w: frame.clientWidth, h: frame.clientHeight } : null;
     },
   };
 }

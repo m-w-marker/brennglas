@@ -9,6 +9,7 @@ import { catalog, download, ensureDir, extraFiles, filesToLoad, GatedError, gate
 import { COMFY_ASSET, COMFY_MIN, COMFY_RELEASE, comfyVersion, FFMPEG_RELEASE, isPortableComfy, pickComfyAsset, pickFfmpegAsset, readEnv, spaceAt, versionAtLeast, writeEnv } from './setup.ts';
 import { BadRequest, startServer, type InstallerServer } from './web.ts';
 import { FFMPEG_DIR, missingEncoders, toolPath } from '../tools.ts';
+import { prebuildCommand, sqliteLoads } from './native.ts';
 
 const APP = fileURLToPath(new URL('../../../', import.meta.url));
 const ENV = join(APP, '.env');
@@ -312,8 +313,13 @@ async function installFfmpeg(asset: ReturnType<typeof pickFfmpegAsset>, id: stri
 // Abhängigkeiten von Brennglas; corepack holt pnpm selbst, nichts wird global installiert
 async function installDeps(): Promise<'done'> {
   const marker = join(APP, 'node_modules', '.modules.yaml');
-  if (existsSync(marker) && statSync(marker).mtimeMs >= statSync(join(APP, 'pnpm-lock.yaml')).mtimeMs) return 'done';
-  if (await run('corepack pnpm install --frozen-lockfile', [], { cwd: APP, shell: true }) !== 0) throw new Error('pnpm install failed, see the console');
+  const fresh = existsSync(marker) && statSync(marker).mtimeMs >= statSync(join(APP, 'pnpm-lock.yaml')).mtimeMs;
+  if (!fresh && await run('corepack pnpm install --frozen-lockfile', [], { cwd: APP, shell: true }) !== 0) throw new Error('pnpm install failed, see the console');
+  // Nach einem Node-Wechsel baut pnpm install nichts neu
+  if (!sqliteLoads()) {
+    const { args, cwd } = prebuildCommand();
+    if (await run(process.execPath, args, { cwd }) !== 0 || !sqliteLoads()) throw new Error(`better-sqlite3 has no build for Node.js ${process.version}`);
+  }
   return 'done';
 }
 

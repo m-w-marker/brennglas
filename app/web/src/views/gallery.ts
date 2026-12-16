@@ -46,9 +46,9 @@ export function gallery(
   document.addEventListener('click', () => menu.classList.add('hidden'));
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') menu.classList.add('hidden'); });
   document.body.append(menu);
-  /** Rechtsklick auf ein fertiges Video: in den Schnitt, ohne erst den Schnittplatz zu öffnen. */
+  /** Rechtsklick auf ein fertiges Video oder Bild: in den Schnitt, ohne erst den Schnittplatz zu öffnen. */
   function context(e: MouseEvent, g: Generation) {
-    if (!onCut || !g.video || g.status !== 'done') return;
+    if (!onCut || g.status !== 'done') return;
     e.preventDefault();
     menu.replaceChildren(h('button', { type: 'button', onclick: () => { menu.classList.add('hidden'); onCut(items.get(g.id) ?? g); } }, t('cut.addTo')));
     menu.style.left = `${Math.min(e.clientX, innerWidth - 180)}px`;
@@ -150,7 +150,20 @@ export function gallery(
       }
       clearTimeout(armed);
       x.disabled = true;
-      api.remove(g.id).catch((e: Error) => { x.disabled = false; x.title = e.message; x.textContent = '!'; });
+      // Ein Projekt nutzt den Eintrag: sagen wo, ein weiterer Klick löscht trotzdem
+      const force = x.dataset.force === '1';
+      api.remove(g.id, force).catch((e: Error & { inProject?: boolean }) => {
+        x.disabled = false;
+        if (e.inProject && !force) {
+          x.dataset.force = '1';
+          x.title = t('gal.inProject', { e: e.message });
+          x.textContent = '!';
+          armed = window.setTimeout(() => { armed = undefined; delete x.dataset.force; x.classList.remove('arm'); x.textContent = '×'; x.title = t('gal.delete'); }, 6000);
+          return;
+        }
+        x.title = e.message;
+        x.textContent = '!';
+      });
     });
     return x;
   }

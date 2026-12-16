@@ -89,6 +89,13 @@ export interface ImageEdit {
   save(): Promise<Generation>;
   enter(): void;
   leave(): void;
+  /** Projekt (→ plan_projekte): Stand mit Ebenen im Projektordner, Laden, Leeren, Änderungen melden. */
+  snapshot(up: (b: Blob) => Promise<string>): Promise<{ state: EditProject | null; thumb: string | null }>;
+  loadProject(state: unknown, fileUrl: (name: string) => string): Promise<void>;
+  missingFiles(names: string[]): void;
+  reset(): void;
+  watch(fn: () => void): void;
+  isEmpty(): boolean;
 }
 
 const canvasOf = (w: number, h: number) => Object.assign(document.createElement('canvas'), { width: w, height: h });
@@ -128,6 +135,9 @@ export function imageEditView(onToEdit: (g: Generation) => void, cutouts: { name
   const future: Step[] = [];
   let dirty = false;
   let lastSaved: Generation | null = null;
+  /** Projekt (→ plan_projekte): meldet jede Änderung; quiet beim Laden, sonst gälte ein geöffnetes Projekt sofort als geändert. */
+  let notify: () => void = () => {};
+  let quiet = false;
   let on = false;
   let newAspect = 16 / 9;
   let newMp: (typeof SIZES)[number] = 2;
@@ -189,6 +199,7 @@ export function imageEditView(onToEdit: (g: Generation) => void, cutouts: { name
     if (past.length > HISTORY) past.shift();
     future.length = 0;
     dirty = true;
+    if (!quiet) notify();
     lastSaved = null;
     drawHistory();
   }
@@ -232,6 +243,7 @@ export function imageEditView(onToEdit: (g: Generation) => void, cutouts: { name
     future.push(s);
     rev++;
     dirty = true;
+    if (!quiet) notify();
     lastSaved = null;
     drawHistory();
   }
@@ -243,6 +255,7 @@ export function imageEditView(onToEdit: (g: Generation) => void, cutouts: { name
     past.push(s);
     rev++;
     dirty = true;
+    if (!quiet) notify();
     lastSaved = null;
     drawHistory();
   }
@@ -911,44 +924,57 @@ export function imageEditView(onToEdit: (g: Generation) => void, cutouts: { name
     saving = run;
     return run;
   }
-  /** Alles im selben Augenblick festhalten (toBlob kopiert die Pixel sofort), dann erst hochladen: Weitermalen ändert das Gespeicherte nicht. */
+  type Up = (b: Blob) => Promise<{ kind: 'input' | 'project'; id: string }>;
+  /** Ebenen als EditProject; up lädt Pixel hoch, keep sagt, welche schon hochgeladene Quelle bleiben darf.
+   *  Alles im selben Augenblick festhalten (toBlob kopiert die Pixel sofort), dann erst hochladen: Weitermalen ändert das Gespeicherte nicht. */
+  async function pack(up: Up, keep: (s: LayerSource | LayerMask) => boolean): Promise<EditProject> {
+    const w = docW;
+    const hh = docH;
+    const parts = layers.map((l) => {
+      const src = l.src && keep(l.src) ? l.src : null;
+      const maskId = l.mask ? maskSaved.get(l.mask) ?? null : null;
+      const maskKeep = maskId && keep(maskId) ? maskId : null;
+      return {
+        l, src, pix: pixRev.get(l) ?? 0,
+        blob: l.kind === 'image' && l.canvas && !src ? toBlob(l.canvas) : null,
+        mask: l.mask, maskPix: l.mask ? maskPix.get(l.mask) ?? 0 : 0,
+        maskBlob: l.mask && !maskKeep ? toBlob(l.mask) : null,
+        maskId: maskKeep,
+        meta: { kind: l.kind, name: l.name, visible: l.visible, opacity: l.opacity, blend: l.blend, x: l.x, y: l.y, scale: l.scale, flip: l.flip, color: l.color, adjust: l.adjust, clip: l.clip },
+      };
+    });
+    // Bricht ein Upload ab, sollen die übrigen Kodierungen nicht als unbehandelte Fehler auflaufen
+    for (const p of parts.flatMap((x) => [x.blob, x.maskBlob])) p?.catch(() => {});
+    const saved: EditLayer[] = [];
+    for (const p of parts) {
+      let src: LayerSource | null = p.src;
+      if (p.blob) {
+        src = await up(await p.blob);
+        if ((pixRev.get(p.l) ?? 0) === p.pix) p.l.src = src;
+      }
+      let mask: LayerMask | null = p.maskId;
+      if (p.mask && p.maskBlob) {
+        mask = await up(await p.maskBlob);
+        if ((maskPix.get(p.mask) ?? 0) === p.maskPix) maskSaved.set(p.mask, mask);
+      }
+      const { color, adjust, clip, ...rest } = p.meta;
+      const m = mask ? { mask } : {};
+      saved.push(rest.kind === 'fill' ? { ...rest, color, ...m } : rest.kind === 'adjust' && adjust ? { ...rest, adjust, ...m, ...(clip ? { clip } : {}) } : { ...rest, ...(src ? { src } : {}), ...m });
+    }
+    return { width: w, height: hh, layers: saved };
+  }
   async function saveNow(): Promise<Generation> {
     status.textContent = t('ie.saving');
     const startRev = rev;
-    const w = docW;
-    const hh = docH;
-    const out = canvasOf(w, hh);
+    const out = canvasOf(docW, docH);
     compose(ctx2d(out), 1);
     const image = toBlob(out);
-    const parts = layers.map((l) => ({
-      l, src: l.src, pix: pixRev.get(l) ?? 0,
-      blob: l.kind === 'image' && l.canvas && !l.src ? toBlob(l.canvas) : null,
-      mask: l.mask, maskPix: l.mask ? maskPix.get(l.mask) ?? 0 : 0,
-      maskBlob: l.mask && !maskSaved.has(l.mask) ? toBlob(l.mask) : null,
-      maskId: l.mask ? maskSaved.get(l.mask) ?? null : null,
-      meta: { kind: l.kind, name: l.name, visible: l.visible, opacity: l.opacity, blend: l.blend, x: l.x, y: l.y, scale: l.scale, flip: l.flip, color: l.color, adjust: l.adjust, clip: l.clip },
-    }));
-    // Bricht ein Upload ab, sollen die übrigen Kodierungen nicht als unbehandelte Fehler auflaufen
-    for (const p of [image, ...parts.flatMap((x) => [x.blob, x.maskBlob])]) p?.catch(() => {});
+    image.catch(() => {});
     try {
-      const saved: EditLayer[] = [];
-      for (const p of parts) {
-        let src = p.src;
-        if (p.blob) {
-          src = { kind: 'input', id: (await api.upload(await p.blob)).inputId };
-          if ((pixRev.get(p.l) ?? 0) === p.pix) p.l.src = src;
-        }
-        let mask = p.maskId;
-        if (p.mask && p.maskBlob) {
-          mask = { kind: 'input', id: (await api.upload(await p.maskBlob)).inputId };
-          if ((maskPix.get(p.mask) ?? 0) === p.maskPix) maskSaved.set(p.mask, mask);
-        }
-        const { color, adjust, clip, ...rest } = p.meta;
-        const m = mask ? { mask } : {};
-        saved.push(rest.kind === 'fill' ? { ...rest, color, ...m } : rest.kind === 'adjust' && adjust ? { ...rest, adjust, ...m, ...(clip ? { clip } : {}) } : { ...rest, ...(src ? { src } : {}), ...m });
-      }
+      // Galerie-Eintrag: Ebenen aus dem Projektordner werden zu eigenen Uploads, sonst hinge er am Projekt
+      const project = await pack(async (b) => ({ kind: 'input', id: (await api.upload(b)).inputId }), (x) => x.kind !== 'project');
       const { inputId } = await api.upload(await image);
-      const g = await api.imageEdit(inputId, { width: w, height: hh, layers: saved });
+      const g = await api.imageEdit(inputId, project);
       if (rev === startRev) {
         dirty = false;
         lastSaved = g;
@@ -958,6 +984,25 @@ export function imageEditView(onToEdit: (g: Generation) => void, cutouts: { name
     } catch (e) {
       status.textContent = '';
       throw e;
+    }
+  }
+  /** Stand fürs Projekt: Ebenen-Pixel in den Projektordner (up), dazu ein kleines Vorschaubild; null = leere Fläche. */
+  async function snapshot(up: (b: Blob) => Promise<string>): Promise<{ state: EditProject | null; thumb: string | null }> {
+    // kein commit(): das automatische Sichern fiele mitten in ein Ziehen, der Rest landete in keinem Schritt; die Ebenen tragen den Stand schon
+    if (!docW || !layers.length) return { state: null, thumb: null };
+    const s = Math.min(1, 320 / Math.max(docW, docH));
+    const small = canvasOf(Math.max(1, Math.round(docW * s)), Math.max(1, Math.round(docH * s)));
+    compose(ctx2d(small), s);
+    const thumb = small.toDataURL('image/jpeg', 0.85);
+    const state = await pack(async (b) => ({ kind: 'project', id: await up(b) }), () => true);
+    return { state, thumb };
+  }
+  /** Der Server fand genannte Ebenen-Dateien nicht (z. B. nach Rückgängig über ein Speichern hinweg): beim nächsten Mal neu hochladen. */
+  function missingFiles(names: string[]) {
+    for (const l of layers) {
+      if (l.src?.kind === 'project' && names.includes(l.src.id)) l.src = null;
+      const m = l.mask ? maskSaved.get(l.mask) : undefined;
+      if (l.mask && m?.kind === 'project' && names.includes(m.id)) maskSaved.delete(l.mask);
     }
   }
   toEditBtn.addEventListener('click', () => {
@@ -975,7 +1020,11 @@ export function imageEditView(onToEdit: (g: Generation) => void, cutouts: { name
     }
     const p = parseEditProject(raw);
     if (!p) return void (error.textContent = t('ie.badProject'));
-    guard((async () => {
+    guard(openProject(p, g, () => '').then(() => { status.textContent = t('ie.opened'); }));
+  }
+  /** Ebenen laden; fileUrl löst Quellen im Projektordner auf. Fehlende Ebenen werden gemeldet, die übrigen bleiben. */
+  function openProject(p: EditProject, g: Generation | null, fileUrl: (name: string) => string): Promise<void> {
+    return (async () => {
       const loaded: Layer[] = [];
       const lost: string[] = [];
       for (const { mask: ms, ...l } of p.layers) {
@@ -983,7 +1032,7 @@ export function imageEditView(onToEdit: (g: Generation) => void, cutouts: { name
         let mask: HTMLCanvasElement | null = null;
         if (ms) {
           try {
-            mask = await bitmap(inputUrl(ms.id));
+            mask = await bitmap(ms.kind === 'project' ? fileUrl(ms.id) : inputUrl(ms.id));
             maskSaved.set(mask, ms);
           } catch {
             lost.push(`${l.name || '?'} (${t('ie.mask')})`);
@@ -999,7 +1048,7 @@ export function imageEditView(onToEdit: (g: Generation) => void, cutouts: { name
         }
         const src = l.src as LayerSource;
         try {
-          const canvas = await bitmap(src.kind === 'output' ? imageUrl(src.id, 'full') : inputUrl(src.id));
+          const canvas = await bitmap(src.kind === 'output' ? imageUrl(src.id, 'full') : src.kind === 'project' ? fileUrl(src.id) : inputUrl(src.id));
           loaded.push(layerOf('image', l.name, { ...l, canvas, src, mask }));
         } catch {
           lost.push(l.name || '?');
@@ -1007,16 +1056,41 @@ export function imageEditView(onToEdit: (g: Generation) => void, cutouts: { name
       }
       sel = null;
       onMask = false;
-      change(() => {
-        docW = p.width;
-        docH = p.height;
-        layers = loaded;
-        active = loaded[loaded.length - 1] ?? null;
-      });
+      quiet = true;
+      try {
+        change(() => {
+          docW = p.width;
+          docH = p.height;
+          layers = loaded;
+          active = loaded[loaded.length - 1] ?? null;
+        });
+      } finally {
+        quiet = false;
+      }
       dirty = false;
       lastSaved = g;
       if (lost.length) error.textContent = t('ie.lost', { names: lost.join(', ') });
-    })().then(() => { status.textContent = t('ie.opened'); }));
+    })();
+  }
+  /** Leere Fläche ohne Verlauf (neues Projekt). */
+  function reset() {
+    release();
+    pending = null;
+    sel = null;
+    onMask = false;
+    docW = 0;
+    docH = 0;
+    layers = [];
+    active = null;
+    past.length = 0;
+    future.length = 0;
+    dirty = false;
+    lastSaved = null;
+    error.textContent = '';
+    status.textContent = '';
+    fit();
+    drawPanel();
+    drawHistory();
   }
 
   // --- Ablegen und Einfügen ---
@@ -1461,7 +1535,15 @@ export function imageEditView(onToEdit: (g: Generation) => void, cutouts: { name
   drawHistory();
   fit();
   return {
-    settings, stage, add, open, save,
+    settings, stage, add, open, save, snapshot, missingFiles, reset,
+    loadProject: (state, fileUrl) => {
+      const p = parseEditProject(state, true);
+      if (!p) return Promise.reject(new Error(t('ie.badProject')));
+      reset();
+      return openProject(p, null, fileUrl);
+    },
+    watch: (fn) => { notify = fn; },
+    isEmpty: () => !docW || !layers.length,
     enter: () => { on = true; fit(); },
     leave: () => { on = false; release(); commit(); },
   };
