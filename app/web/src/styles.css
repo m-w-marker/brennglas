@@ -463,9 +463,8 @@ label:has(> .row > input[type='range']) + label:has(> .row > input[type='range']
 .cut-liveframe::after { content: ''; position: absolute; inset: 0; z-index: 7; border: 1px dashed rgba(255, 255, 255, .45); pointer-events: none; }
 .cut-livepics { position: absolute; inset: 0; z-index: 0; }
 .cut-livepics video, .cut-livepics img, .cut-card { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; opacity: 0; }
-.cut-dip, .cut-black { position: absolute; inset: 0; opacity: 0; pointer-events: none; }
-/* über der Endkarte, die im Übergang z-index 1/2 bekommt: Blende, Logo, Abblende, Schild wie im Server über allem */
-.cut-dip { z-index: 3; }
+.cut-black { position: absolute; inset: 0; opacity: 0; pointer-events: none; }
+/* über der Endkarte, die im Übergang z-index 1/2 bekommt: Text, Logo, Abblende, Schild wie im Server über allem */
 .cut-logo { z-index: 4; }
 .cut-texts { position: absolute; inset: 0; z-index: 3; pointer-events: none; }
 .cut-text { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; }
@@ -538,7 +537,8 @@ label:has(> .row > input[type='range']) + label:has(> .row > input[type='range']
 .cut-level { position: absolute; left: 0; right: 0; height: 11px; margin-top: -5px; cursor: ns-resize; touch-action: none; z-index: 2; }
 .cut-level::before { content: ''; position: absolute; left: 0; right: 0; top: 5px; height: 1px; background: #f2c14e; }
 .cut-level:hover::before { height: 2px; top: 4px; }
-.cut-level-val { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 2; padding: 0 3px; border-radius: 2px; background: rgba(12, 13, 15, .8); font: 10px var(--mono); color: #f2c14e; opacity: 0; pointer-events: none; white-space: nowrap; }
+/* unter der Zeile der Blendenlängen (13–25 px), sonst verdeckte „1,5 s“ den Wert (→ plan_abnahme_nacharbeit T-10) */
+.cut-level-val { position: absolute; left: 50%; top: 26px; transform: translateX(-50%); z-index: 2; padding: 0 3px; border-radius: 2px; background: rgba(12, 13, 15, .8); font: 10px var(--mono); color: #f2c14e; opacity: 0; pointer-events: none; white-space: nowrap; }
 .cut-csnd:hover .cut-level-val, .cut-lane:hover .cut-level-val, .cut-csnd.on .cut-level-val, .cut-lane.on .cut-level-val { opacity: 1; }
 .cut-tl.fold-csnd .cut-csnd .cut-level, .cut-tl.fold-music .cut-lane.audio .cut-level, .cut-tl.fold-csnd .cut-csnd .cut-fadegrip, .cut-tl.fold-music .cut-lane.audio .cut-fadegrip, .cut-tl.fold-csnd .cut-csnd-note, .cut-tl.fold-csnd .cut-csnd .cut-level-val, .cut-tl.fold-music .cut-lane.audio .cut-level-val { display: none; }
 .cut-fade-len { position: absolute; top: 13px; font: 10px var(--mono); color: var(--text); text-shadow: 0 1px 2px #000; white-space: nowrap; pointer-events: none; }
@@ -552,7 +552,11 @@ label:has(> .row > input[type='range']) + label:has(> .row > input[type='range']
 .cut-lane.text.on, .cut-lane.audio.on { border-color: var(--accent); }
 .cut-lane-name { position: absolute; left: 6px; top: 2px; right: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); pointer-events: none; text-shadow: 0 1px 2px #000; }
 .cut-lane .cut-trim { bottom: 0; }
-.cut-lane .drop-clear { position: absolute; top: 0; right: 0; padding: 0 5px; background: rgba(12, 13, 15, .7); z-index: 3; }
+/* × unten innen neben dem Kürzgriff und unter allen Griffen (z-index 1): verdeckte rechten Griff und Ausblende (→ plan_abnahme_nacharbeit T-01) */
+.cut-lane .drop-clear, .cut-shot .drop-clear { position: absolute; top: auto; bottom: 0; right: 9px; padding: 0 5px; line-height: 18px; background: rgba(12, 13, 15, .7); z-index: 1; }
+.cut-lane:not(:hover):not(.on) > .drop-clear, .cut-shot:not(.gap):not(:hover):not(.on) > .drop-clear { visibility: hidden; }
+/* Teil hinter dem Filmende: fällt in Live und Ergebnis weg (→ plan_abnahme_nacharbeit T-06) */
+.cut-past { position: absolute; top: 0; bottom: 0; right: 0; z-index: 1; background: repeating-linear-gradient(135deg, rgba(12, 13, 15, .75) 0 4px, rgba(12, 13, 15, .55) 4px 8px); }
 .cut-wave { position: absolute; left: 0; bottom: 2px; height: 40px; pointer-events: none; }
 .cut-ramp { position: absolute; top: 0; bottom: 0; pointer-events: none; background: rgba(0, 0, 0, .45); }
 .cut-ramp.in { left: 0; clip-path: polygon(0 0, 100% 0, 0 100%); }
@@ -573,9 +577,9 @@ label:has(> .row > input[type='range']) + label:has(> .row > input[type='range']
 .cut-bar.logo { background: #23281c; border: 1px solid #4b5a2a; color: var(--accent); }
 .cut-bar.music { background: repeating-linear-gradient(90deg, #2c3d55 0 2px, transparent 2px 6px), #1a2230; border: 1px solid #2f3a48; color: var(--text); }
 .cut-tl { user-select: none; }
-.cut-playhead { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: 8px; background: var(--accent); cursor: ew-resize; touch-action: none; }
-/* breiterer unsichtbarer Griff am Strich */
-.cut-playhead::after { content: ''; position: absolute; top: 0; bottom: 0; left: -5px; width: 12px; }
+.cut-playhead { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: 8px; background: var(--accent); cursor: ew-resize; touch-action: none; pointer-events: none; }
+/* breiterer unsichtbarer Griff, nur im Lineal: in den Spuren fing der Kopf Klicks und Datei-Drops ab (→ plan_abnahme_nacharbeit T-03) */
+.cut-playhead::after { content: ''; position: absolute; top: 0; height: 20px; left: -5px; width: 12px; pointer-events: auto; }
 .cut-ruler { touch-action: none; }
 .cut-playhead::before { content: ''; position: absolute; top: 0; left: -5px; border: 6px solid transparent; border-top-color: var(--accent); }
 .submit-row .cut-preview { flex: 0 0 34%; }
@@ -586,14 +590,12 @@ label:has(> .row > input[type='range']) + label:has(> .row > input[type='range']
 .cut-empty { position: absolute; top: 28px; left: 8px; margin: 0; color: var(--faint); font-size: 12px; white-space: nowrap; }
 .cut-shot { position: absolute; top: 6px; height: 64px; box-sizing: border-box; overflow: hidden; border: 1px solid var(--line-strong); background: var(--bg); cursor: grab; }
 .cut-frames { position: absolute; left: 0; right: 0; top: 0; bottom: 18px; background: repeat-x left center / auto 100%; pointer-events: none; }
-.cut-shot .drop-clear { position: absolute; top: 0; right: 0; padding: 0 6px; background: rgba(12, 13, 15, .7); }
 .cut-shot.on { border-color: var(--accent); }
 .cut-shot.gone { opacity: .45; border-color: var(--err); }
 .cut-shot.fixed { cursor: default; }
 .cut-shot.gap { cursor: pointer; border-style: dashed; background: repeating-linear-gradient(135deg, transparent 0 6px, rgba(255, 255, 255, .04) 6px 12px); }
 .cut-len { position: absolute; left: 0; right: 0; bottom: 0; height: 18px; line-height: 18px; padding: 0 6px; background: #0c0d0f; border-top: 1px solid var(--line); font-family: var(--mono); font-size: 11px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cut-shot.on { border-width: 2px; }
-.cut-shot .drop-clear { z-index: 3; }
 .cut-trim { position: absolute; top: 0; bottom: 18px; width: 9px; z-index: 2; cursor: ew-resize; touch-action: none; }
 .cut-trim.l { left: 0; }
 .cut-trim.r { right: 0; }

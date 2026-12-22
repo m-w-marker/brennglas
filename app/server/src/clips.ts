@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, extname, join } from 'node:path';
-import { encodeArgs, frameRate, planConcat, type AudioTrack, type ClipInfo, type ConcatExtras, type CutFormat, type Join, type ShotEdit } from './concat-plan.ts';
+import { encodeArgs, frameRate, planConcat, type AudioTrack, type ClipInfo, type ConcatExtras, type ConcatPlan, type CutFormat, type Join, type ShotEdit } from './concat-plan.ts';
 import sharp from 'sharp';
 import { FRAME_ZOOM_MAX, textSvg, type CutAspect, type CutText, type Grade } from '@brennglas/shared';
 import { missingEncoders, toolPath } from './tools.ts';
@@ -110,7 +110,7 @@ async function capImage(file: string, cap: number, out: string): Promise<string>
 
 /** Shots zu einem MP4 (H.264 + AAC) oder WebM (VP9 + Opus); fade in Sekunden, 0 = harter Schnitt; optional Endkarte, Musik, Logo.
  *  Ein Shot mit edits[i].still ist ein Bild (files[i]) oder mit at ein eingefrorener Frame des Videos files[i]. */
-export async function concatClips(files: string[], o: ConcatOptions, out: string): Promise<{ duration: number; width: number; height: number }> {
+export async function concatClips(files: string[], o: ConcatOptions, out: string): Promise<ConcatPlan> {
   const tmp = mkdtempSync(join(tmpdir(), 'brennglas-cut-'));
   try {
     return await concatIn(tmp, files, o, out);
@@ -119,7 +119,7 @@ export async function concatClips(files: string[], o: ConcatOptions, out: string
   }
 }
 
-async function concatIn(tmp: string, files: string[], o: ConcatOptions, out: string): Promise<{ duration: number; width: number; height: number }> {
+async function concatIn(tmp: string, files: string[], o: ConcatOptions, out: string): Promise<ConcatPlan> {
   const stills = await Promise.all(files.map(async (f, i) => {
     const still = o.edits?.[i]?.still;
     if (o.edits?.[i]?.gap) {
@@ -183,7 +183,8 @@ async function concatIn(tmp: string, files: string[], o: ConcatOptions, out: str
   for (const [k, x] of texts.entries()) {
     const png = join(tmp, `text${k}.png`);
     await sharp(Buffer.from(textSvg(x, plan.width, plan.height))).png().toFile(png);
-    inputs.push('-loop', '1', '-framerate', String(fps), '-t', String(Math.round((x.at + x.len) * 1000) / 1000 + 0.1), '-i', png);
+    // nie übers Filmende: overlay hielte sonst das letzte Filmbild, solange der Text noch Bilder hat (→ plan_abnahme_nacharbeit S-01)
+    inputs.push('-loop', '1', '-framerate', String(fps), '-t', String(Math.min(Math.round((x.at + x.len) * 1000) / 1000 + 0.1, plan.duration - 0.5 / plan.fps)), '-i', png);
   }
   const enc = encodeArgs(o.format ?? 'mp4', o.preview);
   try {
@@ -237,9 +238,13 @@ export async function frameAt(file: string, at: number | null): Promise<Buffer> 
   const dir = mkdtempSync(join(tmpdir(), 'brennglas-frame-'));
   const png = join(dir, 'f.png');
   try {
-    // -update 1 überschreibt je Frame: übrig bleibt der letzte der letzten Sekunde
-    const seek = at === null ? ['-sseof', '-1'] : ['-ss', String(at)];
-    await run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...seek, '-i', file, ...(at === null ? ['-update', '1'] : ['-frames:v', '1']), png]);
+    // -update 1 überschreibt je Frame: übrig bleibt der letzte der letzten Sekunde. Bei at das Bild, das dort zu sehen ist (das letzte
+    // bis at, wie im Browser); -ss allein nähme das erste danach (→ plan_abnahme_nacharbeit S-05)
+    // grenze: Fenster 0,5 s, ein Video unter 2 fps (Diashow) fiele aufs letzte Bild zurück – dann Fenster aus der Bildrate
+    const from = at === null ? 0 : Math.max(0, at - 0.5);
+    const seek = at === null ? ['-sseof', '-1'] : from > 0 ? ['-ss', String(from)] : [];
+    const pick = at === null ? ['-update', '1'] : ['-vf', `trim=end=${Math.round((at - from + 0.0005) * 1e6) / 1e6},reverse`, '-frames:v', '1'];
+    await run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...seek, '-i', file, '-an', ...pick, png]);
     // hinter dem letzten Bild (Container länger als die Videospur) schreibt ffmpeg still nichts: dann das letzte Bild
     if (!existsSync(png)) await run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-sseof', '-1', '-i', file, '-update', '1', png]);
     return readFileSync(png);

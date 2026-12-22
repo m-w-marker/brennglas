@@ -233,15 +233,28 @@ export function cutView(onMarks: () => void): Cut {
   /** Projekt (→ plan_projekte): meldet jede Änderung; quiet beim Laden, sonst gälte ein geöffnetes Projekt sofort als geändert. */
   let notify: () => void = () => {};
   let quiet = false;
-  /** Regler melden beim Ziehen laufend: was dicht aufeinander folgt, ist ein Schritt. */
+  /** Regler, Textfeld, Farbe und Mausrad melden laufend: dicht aufeinander und von derselben Eingabe ist ein Schritt. */
   let lastCommit = 0;
+  /** Eingabe, die gerade meldet, und die des letzten Schritts; Knöpfe und Tasten bleiben eigene Schritte (→ plan_abnahme_nacharbeit T-02). */
+  let src: EventTarget | null = null;
+  let lastSrc: EventTarget | null = null;
+  const feed = (el: EventTarget, fn: () => void) => {
+    src = el;
+    try {
+      fn();
+    } finally {
+      src = null;
+    }
+  };
 
-  /** group: gehört zum laufenden Vorgang (Rand ziehen), sonst entscheidet der zeitliche Abstand. */
-  function save(group?: boolean) {
+  /** group: gehört zum laufenden Vorgang (Rand ziehen), sonst nur dieselbe laufende Eingabe; true, wenn ein Schritt entstand. */
+  function save(group?: boolean): boolean {
     // Umsortieren und „für alle“ legen sonst Blenden an Lücken oder eine Lücke ans Ende
     normalize();
-    if (hist.commit(stamp(), group ?? Date.now() - lastCommit < 700)) {
+    const changed = hist.commit(stamp(), group ?? (src !== null && src === lastSrc && Date.now() - lastCommit < 700));
+    if (changed) {
       lastCommit = Date.now();
+      lastSrc = group === undefined ? src : null;
       if (!quiet) notify();
     }
     if (!st.shots.length && showing === 'live') showBlank();
@@ -255,6 +268,7 @@ export function cutView(onMarks: () => void): Cut {
     onMarks();
     for (const f of heads) f();
     drawStrip();
+    return changed;
   }
 
   // --- Mitte: Player, Steuerleiste, Zeitstrahl ---
@@ -401,11 +415,14 @@ export function cutView(onMarks: () => void): Cut {
   player.addEventListener('play', () => { if (!raf) raf = requestAnimationFrame(loop); });
   for (const ev of ['pause', 'seeked', 'loadedmetadata']) player.addEventListener(ev, drawHead);
 
-  /** Gelöschte Galerie-Videos auch dann erkennen, wenn die Dauer schon gemerkt ist. */
+  /** Gelöschte Galerie-Videos auch dann erkennen, wenn die Dauer schon gemerkt ist; nur hier entsteht „fehlt“ (→ plan_abnahme_nacharbeit T-14). */
   function check(s: Shot) {
     if (isGap(s)) return;
     void api.generation(s.id)
-      .then((g) => { if (g.status !== 'done' || (s.still && s.still.at === null ? !!g.video : !g.video)) throw new Error(); })
+      .then((g) => {
+        if (g.status !== 'done' || (s.still && s.still.at === null ? !!g.video : !g.video)) throw new Error();
+        if (missing.delete(s.id)) drawStrip();
+      })
       .catch(() => { missing.add(s.id); drawStrip(); });
   }
 
@@ -473,6 +490,9 @@ export function cutView(onMarks: () => void): Cut {
   const fileLen = (a: CutAudio) => waves.get(a.path)?.duration ?? null;
   /** Länge des Audioclips im Zeitstrahl. */
   const alen = (a: CutAudio) => Math.max(0.1, (a.end ?? fileLen(a) ?? a.start + Math.max(1, geo.total - a.at)) - a.start);
+  /** Was von einem Clip der freien Spuren im Film liegt; dahinter fällt er weg wie in Live und Server (→ plan_abnahme_nacharbeit T-06). */
+  const inFilm = (at: number, l: number) => Math.min(l, Math.max(0, geo.total - at));
+  const pastEnd = (vis: number, l: number, p: number) => (vis < l - 0.001 ? [h('span', { class: 'cut-past', title: t('cut.pastEnd'), style: `width:${(l - vis) * p}px` })] : []);
   function liveFilm(): LiveFilm {
     return {
       shots: st.shots.map((s) => (isGap(s)
@@ -489,6 +509,8 @@ export function cutView(onMarks: () => void): Cut {
       logo: st.logo ? { url: imageUrl(st.logo, 'full'), position: st.logoPosition, scale: st.logoScale } : null,
       // wie im Server: was hinter dem Film läge, fällt weg
       audio: (heard('music') ? st.audio : []).map((a) => ({ url: audioUrl(a), at: a.at, start: a.start, len: Math.min(alen(a), geo.total - a.at), volume: a.volume, fadeIn: a.fadeIn, fadeOut: a.fadeOut })),
+      // Absenken wie im Ergebnis: nur M zählt, Solo nicht (→ plan_abnahme_nacharbeit T-17)
+      duck: (st.mute.music ? [] : st.audio).map((a) => ({ at: a.at, len: Math.min(alen(a), geo.total - a.at), volume: a.volume })),
       shotVolume: st.shotVolume,
       texts: st.texts,
       fadeIn: st.fadeIn,
@@ -514,7 +536,7 @@ export function cutView(onMarks: () => void): Cut {
     liveView.seek((geo.starts[i] ?? 0) + Math.min(Math.max(0, localAt(s, src)), Math.max(0, len - 0.01)), i);
   }
 
-  function probe(s: Shot) {
+  function probe(s: Shot, tries = 2) {
     if (s.still) return;
     if (s.duration !== null) return void known.set(s.id, s.duration);
     const v = h('video', { preload: 'metadata' });
@@ -527,7 +549,12 @@ export function cutView(onMarks: () => void): Cut {
       save();
       if (sel?.kind === 'shot' && st.shots[sel.i]?.id === s.id) drawInspector();
     }, { once: true });
-    v.addEventListener('error', () => { missing.add(s.id); drawStrip(); }, { once: true });
+    // ein Ladefehler heißt nicht „fehlt“: Live-Player und Wellenform holen dieselbe Datei, das scheiterte sporadisch (→ plan_abnahme_nacharbeit T-14)
+    v.addEventListener('error', () => {
+      v.removeAttribute('src');
+      if (tries <= 0) return check(s);
+      window.setTimeout(() => { if (st.shots.some((x) => x.id === s.id && x.duration === null)) probe(s, tries - 1); }, 800);
+    }, { once: true });
     v.src = videoUrl(s.id);
   }
 
@@ -609,13 +636,9 @@ export function cutView(onMarks: () => void): Cut {
     enterLive();
     liveView.seek(tt);
     const loc = cutLocate(geo.starts.slice(0, st.shots.length), geo.lens, tt);
-    // Bedienfeld nur bei einem anderen Shot neu bauen, beim Ziehen ruckelte das
+    // Bedienfeld nur bei einem anderen Shot neu bauen, beim Ziehen ruckelte das; der offene Reiter bleibt wie in Premiere (→ plan_abnahme_nacharbeit T-04)
     if (loc && !(sel?.kind === 'shot' && sel.i === loc.i)) {
       sel = { kind: 'shot', i: loc.i };
-      if (tab !== 'clip') {
-        tab = 'clip';
-        drawSettings();
-      }
       drawInspector();
       drawStrip();
     }
@@ -663,8 +686,8 @@ export function cutView(onMarks: () => void): Cut {
       const clamp = (v: number) => Math.min(1, Math.max(0, v));
       // room < 0: Clip kleiner als die Fläche, dieselbe Formel schiebt ihn dann mit der Maus
       g.s.frame = { ...f0, x: Math.abs(room.x) > 0.5 ? clamp(f0.x - (ev.clientX - x0) / room.x) : f0.x, y: Math.abs(room.y) > 0.5 ? clamp(f0.y - (ev.clientY - y0) / room.y) : f0.y };
-      save(!first);
-      first = false;
+      // erst ein Zug, der etwas ändert, wird ein Schritt; sonst landete er im vorigen (→ plan_abnahme_nacharbeit T-02)
+      if (save(!first)) first = false;
     };
     const up = () => {
       liveView.el.removeEventListener('pointermove', move);
@@ -684,23 +707,23 @@ export function cutView(onMarks: () => void): Cut {
     const zoom = Math.round(Math.min(FRAME_ZOOM_MAX, Math.max(FRAME_ZOOM_MIN, f.zoom * (e.deltaY < 0 ? 1.1 : 1 / 1.1))) * 100) / 100;
     if (zoom === f.zoom) return;
     g.s.frame = { ...f, zoom };
-    save();
+    feed(liveView.el, () => save());
     drawInspector();
   }, { passive: false });
 
   /** onInput darf den Wert begrenzen und zurückgeben; Regler und Anzeige folgen dann dem echten Wert. */
-  /** Pegel-Regler in dB, ganz links −∞ (stumm), bis +6 dB. */
-  function dbSlider(label: string, v: number, set: (v: number) => void): HTMLElement {
-    return slider(label, -41, 6, 0.5, Math.max(-41, toDb(v)), (d) => fmtDb(fromDb(d)), (d) => { set(fromDb(d)); });
+  /** Pegel-Regler in dB, ganz links −∞ (stumm), bis max dB (Vorgabe +6). */
+  function dbSlider(label: string, v: number, set: (v: number) => void, max = 6): HTMLElement {
+    return slider(label, -41, max, 0.5, Math.min(max, Math.max(-41, toDb(v))), (d) => fmtDb(fromDb(d)), (d) => { set(fromDb(d)); });
   }
   function slider(label: string, min: number, max: number, step: number, value: number, show: (v: number) => string, onInput: (v: number) => number | void): HTMLElement {
     const input = h('input', { type: 'range', min, max, step, value: String(value) });
     const out = h('span', { class: 'slider-val' }, show(value));
-    input.addEventListener('input', () => {
+    input.addEventListener('input', () => feed(input, () => {
       const v = onInput(Number(input.value)) ?? Number(input.value);
       if (v !== Number(input.value)) input.value = String(v);
       out.textContent = show(v);
-    });
+    }));
     return h('label', {}, h('span', { class: 'lbl' }, label), h('div', { class: 'row' }, input, out));
   }
 
@@ -776,12 +799,13 @@ export function cutView(onMarks: () => void): Cut {
     h('button', { type: 'button', class: 'button ghost', onclick: () => removeLane(kind, k) }, t('cut.removeLane')));
   function audioFields(a: CutAudio, k: number): HTMLElement[] {
     const l = alen(a);
+    const vis = inFilm(a.at, l);
     return [
       h('strong', { class: 'cut-inspect-title' }, `♪ ${a.name}`),
       h('p', { class: 'cut-hint' }, `${t('cut.audioFrom', { a: sec(a.at), b: sec(a.start) })} · ${sec(l)}`),
       dbSlider(t('cut.musicVolume'), a.volume, (v) => { a.volume = v; save(); }),
-      slider(t('cut.fadeInClip'), 0, Math.min(10, l), 0.1, a.fadeIn, sec, (v) => { a.fadeIn = v; save(); }),
-      slider(t('cut.fadeOutClip'), 0, Math.min(10, l), 0.1, a.fadeOut, sec, (v) => { a.fadeOut = v; save(); }),
+      slider(t('cut.fadeInClip'), 0, Math.min(10, vis), 0.1, a.fadeIn, sec, (v) => { a.fadeIn = v; save(); }),
+      slider(t('cut.fadeOutClip'), 0, Math.min(10, vis), 0.1, a.fadeOut, sec, (v) => { a.fadeOut = v; save(); }),
       h('p', { class: 'cut-hint' }, t('cut.musicHint')),
       removeBtn('audio', k),
     ];
@@ -789,12 +813,12 @@ export function cutView(onMarks: () => void): Cut {
   function textFields(x: CutText, k: number): HTMLElement[] {
     const area = h('textarea', { rows: 3 }, x.text) as HTMLTextAreaElement;
     area.value = x.text;
-    area.addEventListener('input', () => { x.text = area.value.slice(0, 500); save(); });
+    area.addEventListener('input', () => feed(area, () => { x.text = area.value.slice(0, 500); save(); }));
     const font = h('select', {}, ...TEXT_FONTS.map((f) => h('option', { value: f, selected: f === x.font, style: `font-family:${f}` }, f)));
     font.addEventListener('change', () => { x.font = font.value as TextFont; save(); });
     const color = (value: string, on: (v: string) => void) => {
       const c = h('input', { type: 'color', value });
-      c.addEventListener('input', () => { on(c.value); save(); });
+      c.addEventListener('input', () => feed(c, () => { on(c.value); save(); }));
       return c;
     };
     const bgOn = h('input', { type: 'checkbox', checked: x.bg !== null });
@@ -816,7 +840,8 @@ export function cutView(onMarks: () => void): Cut {
         h('label', {}, h('span', { class: 'lbl' }, t(`cut.textBg.${x.style}`)), h('div', { class: 'row' }, bgOn, ...(x.bg ? [color(x.bg, (v) => { x.bg = v; })] : [])))),
       segs<TextAlign>(t('cut.textAlign'), TEXT_ALIGNS, x.align, (v) => t(`cut.align.${v}`), (v) => { x.align = v; save(); }),
       slider(t('cut.textY'), 0, 1, 0.01, x.y, pct, (v) => { x.y = v; save(); }),
-      slider(t('cut.textLen'), 0.2, 30, 0.1, x.len, sec, (v) => { x.len = v; save(); }),
+      // Ende höchstens am Filmende: dahinter fällt der Text weg (→ plan_abnahme_nacharbeit T-06)
+      slider(t('cut.textLen'), 0.2, Math.max(0.2, Math.min(30, geo.total - x.at)), 0.1, x.len, sec, (v) => { x.len = v; save(); }),
       slider(t('cut.fadeInClip'), 0, Math.min(5, x.len), 0.1, x.fadeIn, sec, (v) => { x.fadeIn = v; save(); }),
       slider(t('cut.fadeOutClip'), 0, Math.min(5, x.len), 0.1, x.fadeOut, sec, (v) => { x.fadeOut = v; save(); }),
       removeBtn('text', k),
@@ -846,7 +871,7 @@ export function cutView(onMarks: () => void): Cut {
         h('div', { class: 'cut-inspect-head' }, h('img', { src: thumbOf(s), alt: '' }),
           h('div', {}, h('strong', { class: 'cut-inspect-title' }, t('cut.still', { n: nr(i) })),
             h('div', { class: 'cut-hint' }, still.at === null ? sec(still.seconds) : t('cut.frozenAt', { t: sec(still.at) })))),
-        slider(t('cut.stillSeconds'), STILL_MIN, STILL_MAX, 0.1, still.seconds, sec, (v) => { still.seconds = Math.round(v * 10) / 10; save(); return still.seconds; }),
+        slider(t('cut.stillSeconds'), STILL_MIN, STILL_MAX, 0.1, still.seconds, sec, (v) => { rippled(i, 'r', () => { still.seconds = Math.round(v * 10) / 10; }); save(); return still.seconds; }),
         segs(t('cut.motion'), STILL_MOTIONS, still.motion, (m) => t(MOTION_KEY[m]), (m) => { still.motion = m; save(); showSrc(i, 0); }),
         h('div', { class: 'cut-sep' }),
         ...frameFields(s),
@@ -865,17 +890,29 @@ export function cutView(onMarks: () => void): Cut {
       const i = sel.i;
       const seek = (x: number) => showSrc(sel?.i ?? 0, x);
       const next = st.joins[i];
+      // Länge im Kopf folgt Anfang, Ende und Tempo, ohne das Bedienfeld neu zu bauen (→ plan_abnahme_nacharbeit T-09)
+      const lenHint = h('div', { class: 'cut-hint' });
+      const showLen = () => { lenHint.textContent = `${sec(len(s) ?? d)} / ${sec(d)}`; };
+      showLen();
       inspector.replaceChildren(
         h('div', { class: 'cut-inspect-head' }, h('img', { src: thumbOf(s), alt: '' }),
-          h('div', {}, h('strong', { class: 'cut-inspect-title' }, t('cut.shot', { n })), h('div', { class: 'cut-hint' }, `${sec(len(s) ?? d)} / ${sec(d)}`))),
-        slider(t('cut.start'), 0, d, 0.04, s.start, sec, (v) => { s.start = Math.max(0, Math.min(v, (s.end ?? d) - 0.1)); seek(s.start); save(); return s.start; }),
+          h('div', {}, h('strong', { class: 'cut-inspect-title' }, t('cut.shot', { n })), lenHint)),
+        // Regler rippeln wie Ziehen mit Alt; rückwärts liegt der Anfang der Quelle rechts im Film (→ plan_abnahme_nacharbeit T-13)
+        slider(t('cut.start'), 0, d, 0.04, s.start, sec, (v) => {
+          rippled(i, s.reverse ? 'r' : 'l', () => { s.start = Math.max(0, Math.min(v, (s.end ?? d) - 0.1)); });
+          seek(s.start);
+          save();
+          showLen();
+          return s.start;
+        }),
         slider(t('cut.end'), 0, d, 0.04, s.end ?? d, sec, (v) => {
-          s.end = v >= d - 0.02 ? null : Math.max(v, s.start + 0.1);
+          rippled(i, s.reverse ? 'l' : 'r', () => { s.end = v >= d - 0.02 ? null : Math.max(v, s.start + 0.1); });
           seek(s.end ?? d);
           save();
+          showLen();
           return s.end ?? d;
         }),
-        segs(t('cut.speed'), SPEEDS, s.speed, (v) => `${v.toLocaleString(lang)}×`, (v) => { s.speed = v; save(); }),
+        segs(t('cut.speed'), SPEEDS, s.speed, (v) => `${v.toLocaleString(lang)}×`, (v) => { rippled(i, 'r', () => { s.speed = v; }); save(); showLen(); }),
         segs(t('cut.direction'), DIRS, s.reverse ? 'rev' : 'fwd', (v) => t(v === 'rev' ? 'cut.dir.rev' : 'cut.dir.fwd'), (v) => { s.reverse = v === 'rev'; save(); }),
         segs(t('cut.clipSound'), ['on', 'off'] as const, s.mute ? 'off' : 'on', (v) => t(v === 'on' ? 'cut.soundOn' : 'cut.soundOff'), (v) => { s.mute = v === 'off'; save(); drawInspector(); }),
         dbSlider(t('cut.clipVolume'), s.volume, (v) => { s.volume = v; s.mute = false; save(); }),
@@ -887,7 +924,13 @@ export function cutView(onMarks: () => void): Cut {
         ...colorFields(s),
         h('div', { class: 'cut-sep' }),
         h('div', { class: 'pg-actions' },
-          h('button', { type: 'button', class: 'button ghost', onclick: () => { s.start = 0; s.end = null; s.speed = 1; s.reverse = false; save(); select('shot', i); } }, t('cut.whole')),
+          h('button', { type: 'button', class: 'button ghost', onclick: () => {
+            // erst der linke Rand im Film, dann der Rest: Text über dem Clip bleibt beim Bild
+            rippled(i, 'l', () => { if (s.reverse) s.end = null; else s.start = 0; });
+            rippled(i, 'r', () => { s.start = 0; s.end = null; s.speed = 1; s.reverse = false; });
+            save();
+            select('shot', i);
+          } }, t('cut.whole')),
           h('button', { type: 'button', class: 'button ghost', onclick: () => remove(i) }, t('cut.removeShot'))),
         ...(next ? [h('div', { class: 'cut-sep' }), ...transFields(next, isGap(st.shots[i + 1]) ? t('cut.joinToGap') : t('cut.joinTo', { n: n + 1 }))] : []),
       );
@@ -962,7 +1005,8 @@ export function cutView(onMarks: () => void): Cut {
       pull(e, (_dx, dy, ev) => {
         const g = Math.min(1, Math.max(0, f0 - (dy / hgt) * (ev.ctrlKey ? 0.2 : 1)));
         let d = toDb(2 * g * g);
-        if (!ev.ctrlKey && Math.abs(d) < 0.6) d = 0;
+        // Rastband 3 px um 0 dB; in dB gemessen war es nur ±1 px (→ plan_abnahme_nacharbeit T-10)
+        if (!ev.ctrlKey && Math.abs(g - f(1)) * hgt < 3) d = 0;
         set(d === -Infinity || d < -40 ? 0 : fromDb(Math.round(d * 10) / 10));
       });
     });
@@ -976,25 +1020,49 @@ export function cutView(onMarks: () => void): Cut {
     const p = pps();
     const x0 = e.clientX;
     const y0 = e.clientY;
+    const head = filmTime();
     let first = true;
     const move = (ev: PointerEvent) => {
       fn((ev.clientX - x0) / p, ev.clientY - y0, ev);
-      save(!first);
-      first = false;
+      if (save(!first)) first = false;
     };
     const up = () => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
       window.removeEventListener('pointercancel', up);
+      // der Player zeigte das Bild am Griff, der Abspielkopf bleibt wie in Premiere stehen (→ plan_abnahme_nacharbeit T-05)
+      if (head !== null && showing === 'live' && Math.abs(liveView.time() - head) > 0.001) liveView.seek(head);
       drawInspector();
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
     window.addEventListener('pointercancel', up);
   }
-  /** Ton und Text ab from um d verschieben (Ripple). */
-  function shiftLanes(from: number, d: number) {
-    for (const x of [...st.audio, ...st.texts]) if (x.at >= from - 0.001) x.at = Math.max(0, Math.round((x.at + d) * 1000) / 1000);
+  /** Ton und Text ab from um d verschieben (Ripple); nie vor floor: was im weggekürzten Stück begann, bleibt am Schnitt. */
+  function shiftLanes(from: number, d: number, floor = 0) {
+    for (const x of [...st.audio, ...st.texts]) if (x.at >= from - 0.001) x.at = Math.max(floor, Math.round((x.at + d) * 1000) / 1000);
+  }
+  /** Wo der Film hinter Clip i weitergeht: Anfang des Nachfolgers (auch der Endkarte), sonst sein Ende. */
+  const nextAt = (i: number) => geo.starts[i + 1] ?? (geo.starts[i] ?? 0) + (geo.lens[i] ?? 0);
+  /** Blenden an Clip i, die nach dem Nachrücken länger als ein Nachbar wären, kappen wie der Regler rastet; sonst lehnt der Server ab (→ plan_abnahme_nacharbeit T-12). */
+  function fitBlends(i: number) {
+    for (const k of [i - 1, i]) {
+      const j = st.joins[k];
+      if (!j || !tooLong(k)) continue;
+      const cap = Math.floor((Math.min(len(st.shots[k] as Shot) ?? 0, len(st.shots[k + 1] as Shot) ?? 0) - 0.05) * 10) / 10;
+      if (cap >= 0.1) j.duration = cap;
+      else j.kind = 'cut';
+    }
+  }
+  /** Clip i ändern und nachrücken wie Ziehen mit Alt: Blenden kappen, Ton und Text ab dem alten Rand edge mitnehmen (→ plan_abnahme_nacharbeit T-11, T-13). */
+  function rippled(i: number, edge: 'l' | 'r', change: () => void) {
+    geo = layout();
+    const from = edge === 'l' ? edgeL(i) : edgeR(i);
+    const next0 = nextAt(i);
+    change();
+    fitBlends(i);
+    geo = layout();
+    shiftLanes(from, nextAt(i) - next0, edge === 'l' ? from : 0);
   }
 
   /** Rand ziehen: ohne Alt bleibt alles andere stehen (Lücke), mit Alt rückt der Rest samt Ton und Text nach. */
@@ -1008,7 +1076,7 @@ export function cutView(onMarks: () => void): Cut {
     const p = pps();
     const x0 = e.clientX;
     const at0 = edge === 'l' ? edgeL(i) : edgeR(i);
-    const right0 = edgeR(i);
+    const next0 = nextAt(i);
     const head = filmTime();
     // Ziele, die beim Ziehen still stehen: ohne Ripple alle anderen, mit Ripple links alles (der Rest wartet), rechts nur was davor liegt
     const fixed = st.shots.map((_, k) => k).filter((k) => k !== i && !(ripple && edge === 'r' && k > i));
@@ -1038,16 +1106,17 @@ export function cutView(onMarks: () => void): Cut {
       st.shots = structuredClone(base.shots);
       st.joins = structuredClone(base.joins);
       let k = i;
-      if (ripple) resize(st.shots[i] as Shot, edge, dx);
-      else k = trimFixed(i, edge, dx);
+      if (ripple) {
+        resize(st.shots[i] as Shot, edge, dx);
+        fitBlends(i);
+      } else k = trimFixed(i, edge, dx);
       const s = st.shots[k] as Shot;
       const l = len(s) ?? trim.len0;
       trim.i = k;
       sel = { kind: 'shot', i: k };
       trim.shift = ripple && edge === 'l' ? trim.len0 - l : 0;
       trim.snap = snap;
-      save(!first);
-      first = false;
+      if (save(!first)) first = false;
       showSrc(k, srcAt(s, edge === 'l' ? 0 : l));
     };
     const up = () => {
@@ -1056,15 +1125,16 @@ export function cutView(onMarks: () => void): Cut {
       window.removeEventListener('pointercancel', up);
       document.body.classList.remove('cut-trimming');
       if (trim && ripple && !first) {
-        // was hinter dem Clip lag, rückt mit: Ton und Text bleiben beim Bild
-        const s = st.shots[trim.i];
-        const d = (s ? len(s) ?? trim.len0 : trim.len0) - trim.len0;
+        // was ab dem gezogenen Rand lag, rückt mit (links auch über dem Clip): Ton und Text bleiben beim Bild (→ plan_abnahme_nacharbeit T-11)
+        const d = nextAt(trim.i) - next0;
         if (Math.abs(d) > 0.001) {
-          shiftLanes(right0, d);
+          shiftLanes(at0, d, edge === 'l' ? at0 : 0);
           save(true);
         }
       }
       trim = null;
+      // zurück zur Kopfzeit von vor dem Ziehen (→ plan_abnahme_nacharbeit T-05)
+      if (head !== null && showing === 'live') liveView.seek(head);
       drawInspector();
       drawStrip();
     };
@@ -1167,11 +1237,14 @@ export function cutView(onMarks: () => void): Cut {
     if (stage.classList.contains('hidden') || (e.target as HTMLElement | null)?.closest('input:not([type=range]), textarea, select')) return;
     const k = e.key.toLowerCase();
     const mod = e.ctrlKey || e.metaKey;
+    // ein Hinweis gilt der letzten Handlung, die nächste räumt ihn (→ plan_abnahme_nacharbeit T-09)
+    if (!['control', 'shift', 'alt', 'meta'].includes(k)) error.textContent = '';
     if (mod && k === 'z') { e.preventDefault(); return restore(e.shiftKey ? hist.redo() : hist.undo()); }
     if (mod && k === 'y') { e.preventDefault(); return restore(hist.redo()); }
     if (k === 's' && !mod && !e.altKey) { e.preventDefault(); if (!splitLane()) split(); }
     if ((k === 'delete' || k === 'backspace') && (sel?.kind === 'audio' || sel?.kind === 'text')) { e.preventDefault(); removeLane(sel.kind, sel.i); }
-    if ((k === 'delete' || k === 'backspace') && sel?.kind === 'shot' && isGap(st.shots[sel.i])) { e.preventDefault(); remove(sel.i); }
+    // Entf am Clip wie in Premiere: hinterlässt eine Lücke, an der Lücke schließt sie (→ plan_abnahme_nacharbeit T-01)
+    if ((k === 'delete' || k === 'backspace') && sel?.kind === 'shot' && st.shots[sel.i]) { e.preventDefault(); remove(sel.i); }
     if (k === 'f' && !mod && !e.altKey) { e.preventDefault(); freeze(); }
     // Umschalt+E wie „Clip aktivieren“ in Premiere: Ton des gewählten Clips aus/an
     const shot = sel?.kind === 'shot' ? st.shots[sel.i] : undefined;
@@ -1221,8 +1294,7 @@ export function cutView(onMarks: () => void): Cut {
         }
       }
       apply(dx);
-      save(!first);
-      first = false;
+      if (save(!first)) first = false;
     };
     const up = () => {
       window.removeEventListener('pointermove', move);
@@ -1239,6 +1311,8 @@ export function cutView(onMarks: () => void): Cut {
   }
   let snapAt: number | null = null;
   const r3 = (x: number) => Math.round(x * 1000) / 1000;
+  /** × am Clip erst ab dieser Breite in px: in schmalen Clips bliebe neben ihm nichts zum Greifen (Entf und „Entfernen“ gehen immer). */
+  const ROOM_X = 64;
   /** Ein Clip einer freien Spur: Körper verschiebt, Ränder kürzen, extra = weitere Griffe (Blenden). */
   function laneBox(kind: 'audio' | 'text', k: number, at: number, length: number, p: number, cls: string, label: string, onBody: (e: PointerEvent) => void,
     onEdge: (e: PointerEvent, edge: 'l' | 'r') => void, ...extra: HTMLElement[]): HTMLElement {
@@ -1257,36 +1331,37 @@ export function cutView(onMarks: () => void): Cut {
     const box = h('div', {
       class: `cut-lane ${cls}${sel?.kind === kind && sel.i === k ? ' on' : ''}`, title: label,
       style: `left:${at * p}px;width:${Math.max(14, length * p)}px`,
-    }, ...extra, h('span', { class: 'cut-lane-name' }, label), edge('l'), edge('r'), rm);
+    }, ...extra, h('span', { class: 'cut-lane-name' }, label), edge('l'), edge('r'), ...(length * p >= ROOM_X ? [rm] : []));
     box.addEventListener('pointerdown', onBody);
     return box;
   }
   function audioClip(a: CutAudio, k: number, p: number): HTMLElement {
     loadWave(a);
     const l = alen(a);
+    const vis = inFilm(a.at, l);
     const w = waves.get(a.path);
     const width = Math.max(14, Math.round(l * p));
     // Zeichenfläche gedeckelt und per CSS gestreckt: über ~32k px bleibt ein Canvas leer (langes Lied, starker Zoom)
     const canvas = h('canvas', { class: 'cut-wave', style: `width:${width}px` });
     if (w) drawWave(canvas, w, a.start, a.start + l, 'rgba(140, 190, 255, .75)', Math.min(width, 4096), 52, a.volume);
-    // Blenden als Rampe, Griffe oben an den Ecken
-    const ramp = (side: 'in' | 'out', d: number) => h('span', { class: `cut-ramp ${side}`, style: `width:${Math.min(l, d) * p}px` });
+    // Blenden als Rampe, Griffe oben an den Ecken; die Ausblende sitzt am Filmende, wenn der Clip darüber reicht
+    const ramp = (side: 'in' | 'out', d: number) => h('span', { class: `cut-ramp ${side}`, style: `width:${Math.min(vis, d) * p}px${side === 'out' ? `;right:${(l - vis) * p}px` : ''}` });
     const fadeGrip = (side: 'in' | 'out') => {
-      const fd = Math.min(l, side === 'in' ? a.fadeIn : a.fadeOut);
-      const g = h('span', { class: `cut-fadegrip ${side}`, title: t('cut.fadeGrip'), style: side === 'in' ? `left:${fd * p}px` : `right:${fd * p}px` },
+      const fd = Math.min(vis, side === 'in' ? a.fadeIn : a.fadeOut);
+      const g = h('span', { class: `cut-fadegrip ${side}`, title: t('cut.fadeGrip'), style: side === 'in' ? `left:${fd * p}px` : `right:${(l - vis + fd) * p}px` },
         ...(fd > 0 ? [h('span', { class: 'cut-fade-len' }, sec(fd))] : []));
       g.addEventListener('click', (e) => e.stopPropagation());
       g.addEventListener('pointerdown', (e) => {
         const f0 = side === 'in' ? a.fadeIn : a.fadeOut;
         laneDrag(e, 'audio', k, [], [], (dx) => {
-          const v = r3(Math.min(l, Math.max(0, f0 + (side === 'in' ? dx : -dx))));
+          const v = r3(Math.min(vis, Math.max(0, f0 + (side === 'in' ? dx : -dx))));
           if (side === 'in') a.fadeIn = v;
           else a.fadeOut = v;
         });
       });
       return g;
     };
-    const label = `♪ ${a.name}${a.volume !== 1 ? ` · ${pct(a.volume)}` : ''}`;
+    const label = `♪ ${a.name}${a.volume !== 1 ? ` · ${fmtDb(a.volume)}` : ''}`;
     return laneBox('audio', k, a.at, l, p, 'audio', label,
       (e) => {
         const at0 = a.at;
@@ -1308,7 +1383,7 @@ export function cutView(onMarks: () => void): Cut {
           }
         });
       },
-      canvas, ramp('in', a.fadeIn), ramp('out', a.fadeOut), ...levelLine(a.volume, (v) => { a.volume = v; }), fadeGrip('in'), fadeGrip('out'));
+      canvas, ramp('in', a.fadeIn), ramp('out', a.fadeOut), ...pastEnd(vis, l, p), ...levelLine(a.volume, (v) => { a.volume = v; }), fadeGrip('in'), fadeGrip('out'));
   }
   function textClip(x: CutText, k: number, p: number): HTMLElement {
     return laneBox('text', k, x.at, x.len, p, `text ${x.style}`, `T ${x.text.split('\n')[0] || '…'}`,
@@ -1325,7 +1400,7 @@ export function cutView(onMarks: () => void): Cut {
             x.len = r3(from.len - d);
           } else x.len = r3(Math.max(0.2, from.len + dx));
         });
-      });
+      }, ...pastEnd(inFilm(x.at, x.len), x.len, p));
   }
   function removeLane(kind: 'audio' | 'text', k: number) {
     if (kind === 'audio') st.audio.splice(k, 1);
@@ -1361,20 +1436,31 @@ export function cutView(onMarks: () => void): Cut {
     drawInspector();
     return true;
   }
-  /** Tondateien hochladen und ab at in die Audiospur legen, hintereinander. */
+  /** Erste Stelle ab x, an der d Sekunden frei sind, sonst hinter dem letzten Audioclip: nie über einen vorhandenen (→ plan_abnahme_nacharbeit T-07). */
+  function freeAt(x: number, d: number): number {
+    for (;;) {
+      const hit = st.audio.find((o) => o.at < x + d - 0.001 && o.at + alen(o) > x + 0.001);
+      if (!hit) return x;
+      x = hit.at + alen(hit);
+    }
+  }
+  /** Tondateien hochladen und ab at in die Audiospur legen, hintereinander an freie Stellen. */
   function addAudioFiles(files: File[], at: number) {
     const sound = files.filter((f) => /\.(mp3|wav|m4a|aac|flac|ogg)$/i.test(f.name));
     if (!sound.length) return;
     error.textContent = t('cut.uploading');
     let pos = at;
     void sound.reduce((chain, file) => chain.then(() => api.uploadAudio(file).then(({ path }) => {
-      const a: CutAudio = { path, name: file.name, at: r3(pos), start: 0, end: null, volume: 1, fadeIn: 0, fadeOut: 0 };
-      st.audio.push(a);
-      sel = { kind: 'audio', i: st.audio.length - 1 };
+      const a: CutAudio = { path, name: file.name, at: 0, start: 0, end: null, volume: 1, fadeIn: 0, fadeOut: 0 };
       const url = audioUrl(a);
+      // die Länge kommt mit der Wellenform: erst dann ist klar, wo die Datei frei liegt
       return (url ? wave(url) : Promise.resolve(null)).then((w) => {
         if (w) waves.set(path, w);
-        pos += w?.duration ?? 5;
+        const d = w?.duration ?? 5;
+        a.at = r3(freeAt(pos, d));
+        st.audio.push(a);
+        sel = { kind: 'audio', i: st.audio.length - 1 };
+        pos = a.at + d;
       });
     })), Promise.resolve())
       .then(() => { error.textContent = ''; save(); drawInspector(); })
@@ -1433,7 +1519,7 @@ export function cutView(onMarks: () => void): Cut {
       }, frames(thumbOf(s)), grip(i, 'l'), grip(i, 'r'),
       ...(s.color ? [h('span', { class: 'cut-dot', title: t('cut.colorDot') })] : []),
       h('span', { class: 'cut-len' }, `${nr(i)} · `, l === null ? '…' : sec(l), s.speed !== 1 && !s.still ? ` · ${s.speed.toLocaleString(lang)}×` : '', s.reverse && !s.still ? ' · ⟲' : '',
-        s.still ? ` · ${s.still.at === null ? '▢' : '❄'}${s.still.motion === 'none' ? '' : ` ${t(MOTION_KEY[s.still.motion])}`}` : ''), rm);
+        s.still ? ` · ${s.still.at === null ? '▢' : '❄'}${s.still.motion === 'none' ? '' : ` ${t(MOTION_KEY[s.still.motion])}`}` : ''), ...((edgeR(i) - edgeL(i)) * p >= ROOM_X ? [rm] : []));
       card.dataset.i = String(i);
       // Klick zeigt den Shot an genau dieser Stelle
       card.addEventListener('click', (e) => {
@@ -1598,7 +1684,10 @@ export function cutView(onMarks: () => void): Cut {
     const gapHit = hit?.dataset.i !== undefined && isGap(st.shots[Number(hit.dataset.i)]) ? st.shots[Number(hit.dataset.i)] as Shot : null;
     if (id) {
       dragFrom = null;
-      return void api.generation(id).then((g) => (gapHit ? addInto(g, gapHit) : add(g))).catch((err: Error) => { error.textContent = err.message; });
+      // auf einen Clip gezogen: davor bzw. dahinter einfügen, je nach Hälfte; sonst ans Ende (→ plan_abnahme_nacharbeit T-08)
+      const r = hit?.getBoundingClientRect();
+      const before = hit && r ? st.shots[Number(hit.dataset.i) + (e.clientX > r.left + r.width / 2 ? 1 : 0)] : undefined;
+      return void api.generation(id).then((g) => (gapHit ? addInto(g, gapHit) : add(g, before))).catch((err: Error) => { error.textContent = err.message; });
     }
     if (dragFrom === null) return;
     const from = st.shots[dragFrom];
@@ -1626,12 +1715,21 @@ export function cutView(onMarks: () => void): Cut {
 
   // Bild aus der Galerie: Standbild, 3 s ohne Bewegung
   const newShot = (g: Generation): Shot => ({ id: g.id, duration: null, start: 0, end: null, speed: 1, reverse: false, color: null, still: g.video ? null : { seconds: 3, motion: 'none', at: null }, frame: null, volume: 1 });
-  function add(g: Generation) {
+  /** Galerie-Eintrag ans Ende oder vor den Shot before. */
+  function add(g: Generation, before?: Shot) {
     if (g.status !== 'done') return void (error.textContent = t('cut.onlyVideo'));
     error.textContent = '';
-    if (st.shots.length) st.joins.push({ ...st.def });
     const s = newShot(g);
-    st.shots.push(s);
+    const k = before ? st.shots.indexOf(before) : -1;
+    if (k < 0) {
+      if (st.shots.length) st.joins.push({ ...st.def });
+      st.shots.push(s);
+    } else {
+      // der Übergang davor bleibt beim Vorgänger, zum alten Shot k kommt die Vorgabe
+      st.shots.splice(k, 0, s);
+      st.joins.splice(k, 0, { ...st.def });
+      if (sel && (sel.kind === 'shot' || sel.kind === 'join') && sel.i >= k) sel = { kind: sel.kind, i: sel.i + 1 };
+    }
     probe(s);
     if (showing === null) enterLive();
     save();
@@ -1743,6 +1841,8 @@ export function cutView(onMarks: () => void): Cut {
   // --- Links: Reiter ---
   const settings = h('div', { class: 'section cut-settings hidden' });
   const musicInput = h('input', { type: 'file', accept: 'audio/*,.mp3,.wav,.m4a,.aac,.flac,.ogg', multiple: true, class: 'hidden' });
+  // vor der Handlung selbst: deren eigener Hinweis bleibt stehen (→ plan_abnahme_nacharbeit T-09)
+  for (const el of [stage, settings]) el.addEventListener('pointerdown', () => { error.textContent = ''; }, true);
 
   function imageDrop(label: string, value: string | null, onSet: (id: string | null) => void): HTMLElement {
     const box = value
@@ -1807,7 +1907,8 @@ export function cutView(onMarks: () => void): Cut {
         h('div', { class: 'field' }, h('span', { class: 'lbl' }, t('cut.music')),
           h('button', { type: 'button', class: 'button ghost', onclick: () => musicInput.click() }, t('cut.musicPick')), musicInput),
         ...st.audio.map((a, k) => h('button', { type: 'button', class: 'bar-tile cut-pick', onclick: () => selectLane('audio', k) }, h('span', { class: 'drop-name' }, `♪ ${a.name} · ${sec(a.at)}`))),
-        slider(t('cut.shotVolume'), 0, 1, 0.05, st.shotVolume, pct, (v) => { st.shotVolume = v; save(); }),
+        // in dB wie die übrigen Pegel (→ plan_abnahme_nacharbeit T-10); Absenken heißt höchstens 0 dB
+        dbSlider(t('cut.shotVolume'), st.shotVolume, (v) => { st.shotVolume = v; save(); }, 0),
         h('p', { class: 'cut-hint' }, t('cut.musicHint')),
       ];
     }
@@ -1869,6 +1970,8 @@ export function cutView(onMarks: () => void): Cut {
   function clearAll() {
     st = { ...fresh(), def: st.def, format: st.format, aspect: st.aspect };
     prev = null;
+    missing.clear();
+    error.textContent = '';
     undo.classList.add('hidden');
     sel = null;
     liveView.pause();
@@ -1912,13 +2015,15 @@ export function cutView(onMarks: () => void): Cut {
       fade: blend(st.def),
       joins: st.joins.map(join),
       endJoin: join(st.def),
-      edits: st.shots.map((s) => (isGap(s) ? { gap: s.still?.seconds ?? 1 } : s.still ? { still: { seconds: s.still.seconds, motion: s.still.motion, ...(s.still.at !== null ? { at: s.still.at } : {}) }, ...(s.color ? { grade: s.color } : {}), ...(s.frame ? { frame: s.frame } : {}) } : { ...(s.start > 0 ? { start: s.start } : {}), ...(s.end !== null ? { end: s.end } : {}), ...(s.speed !== 1 ? { speed: s.speed } : {}), ...(s.reverse ? { reverse: true } : {}), ...(s.color ? { grade: s.color } : {}), ...(s.frame ? { frame: s.frame } : {}), ...(s.mute || st.mute.clip ? { volume: 0 } : s.volume !== 1 ? { volume: s.volume } : {}), ...(s.fadeIn ? { fadeIn: s.fadeIn } : {}), ...(s.fadeOut ? { fadeOut: s.fadeOut } : {}), ...(s.soundStart ? { soundStart: s.soundStart } : {}), ...(s.soundEnd ? { soundEnd: s.soundEnd } : {}) })),
+      edits: st.shots.map((s) => (isGap(s) ? { gap: s.still?.seconds ?? 1 } : s.still ? { still: { seconds: s.still.seconds, motion: s.still.motion, ...(s.still.at !== null ? { at: s.still.at } : {}) }, ...(s.color ? { grade: s.color } : {}), ...(s.frame ? { frame: s.frame } : {}) } : { ...(s.start > 0 ? { start: s.start } : {}), ...(s.end !== null ? { end: s.end } : {}), ...(s.speed !== 1 ? { speed: s.speed } : {}), ...(s.reverse ? { reverse: true } : {}), ...(s.color ? { grade: s.color } : {}), ...(s.frame ? { frame: s.frame } : {}), ...(s.volume !== 1 ? { volume: s.volume } : {}), ...(s.mute ? { mute: true } : {}), ...(s.fadeIn ? { fadeIn: s.fadeIn } : {}), ...(s.fadeOut ? { fadeOut: s.fadeOut } : {}), ...(s.soundStart ? { soundStart: s.soundStart } : {}), ...(s.soundEnd ? { soundEnd: s.soundEnd } : {}) })),
       ...(st.aspect !== 'auto' ? { aspect: st.aspect } : {}),
       fadeIn: st.fadeIn,
       fadeOut: st.fadeOut,
       format: st.format,
       preview,
-      ...(st.audio.length && !st.mute.music ? { audio: st.audio, shotVolume: st.shotVolume } : {}),
+      // Stumm und M als eigene Felder: der Server rendert stumm und speichert Pegel und Audiospur fürs Wiederöffnen (→ plan_abnahme_nacharbeit T-15)
+      ...(st.audio.length ? { audio: st.audio, shotVolume: st.shotVolume } : {}),
+      ...(st.mute.clip || st.mute.music ? { mute: { ...(st.mute.clip ? { clip: true } : {}), ...(st.mute.music ? { music: true } : {}) } } : {}),
       ...(st.texts.some((x) => x.text.trim()) ? { texts: st.texts } : {}),
       ...(st.logo ? { logo: st.logo, logoPosition: st.logoPosition, logoScale: st.logoScale } : {}),
       ...(st.endcard ? { endcard: st.endcard, endcardSeconds: st.endcardSeconds } : {}),
@@ -1978,7 +2083,7 @@ export function cutView(onMarks: () => void): Cut {
     };
     const num = (v: ParamValue | undefined, d: number) => (typeof v === 'number' ? v : d);
     const joins = json<{ duration: number; type?: Kind }[]>(p.joins);
-    const edits = json<{ start?: number; end?: number; speed?: number; reverse?: boolean; grade?: unknown; still?: unknown; frame?: unknown; volume?: number; fadeIn?: number; fadeOut?: number; soundStart?: number; soundEnd?: number }[]>(p.edits);
+    const edits = json<{ start?: number; end?: number; speed?: number; reverse?: boolean; grade?: unknown; still?: unknown; frame?: unknown; volume?: number; mute?: boolean; fadeIn?: number; fadeOut?: number; soundStart?: number; soundEnd?: number }[]>(p.edits);
     const fade = num(p.fade, 0);
     const end = json<{ duration: number; type?: Kind }>(p.endJoin);
     const asTrans = (j: { duration: number; type?: Kind }): Trans => (j.duration ? { kind: j.type ?? 'fade', duration: j.duration } : { kind: 'cut', duration: 0.5 });
@@ -1991,7 +2096,7 @@ export function cutView(onMarks: () => void): Cut {
     st = {
       ...fresh(),
       def,
-      shots: ids.map((id, i) => (id === '' ? gapShot(Math.max(GAP_MIN, Number((edits?.[i]?.still as { seconds?: unknown } | undefined)?.seconds) || 1)) : { id, duration: null, start: edits?.[i]?.start ?? 0, end: edits?.[i]?.end ?? null, speed: edits?.[i]?.speed ?? 1, reverse: edits?.[i]?.reverse === true, color: parseClipGrade(edits?.[i]?.grade), still: parseStill(edits?.[i]?.still), frame: parseFrame(edits?.[i]?.frame), volume: edits?.[i]?.volume ?? 1, fadeIn: edits?.[i]?.fadeIn ?? 0, fadeOut: edits?.[i]?.fadeOut ?? 0, soundStart: edits?.[i]?.soundStart ?? 0, soundEnd: edits?.[i]?.soundEnd ?? 0 })),
+      shots: ids.map((id, i) => (id === '' ? gapShot(Math.max(GAP_MIN, Number((edits?.[i]?.still as { seconds?: unknown } | undefined)?.seconds) || 1)) : { id, duration: null, start: edits?.[i]?.start ?? 0, end: edits?.[i]?.end ?? null, speed: edits?.[i]?.speed ?? 1, reverse: edits?.[i]?.reverse === true, color: parseClipGrade(edits?.[i]?.grade), still: parseStill(edits?.[i]?.still), frame: parseFrame(edits?.[i]?.frame), volume: edits?.[i]?.volume ?? 1, mute: edits?.[i]?.mute === true, fadeIn: edits?.[i]?.fadeIn ?? 0, fadeOut: edits?.[i]?.fadeOut ?? 0, soundStart: edits?.[i]?.soundStart ?? 0, soundEnd: edits?.[i]?.soundEnd ?? 0 })),
       joins: ids.slice(1).map((_, i) => {
         const j = joins?.[i];
         return j ? asTrans(j) : { ...def };
@@ -2012,10 +2117,17 @@ export function cutView(onMarks: () => void): Cut {
       format: p.format === 'webm' ? 'webm' : 'mp4',
       grade: parseGrade(json(p.grade)) ?? { ...NEUTRAL_GRADE },
       aspect: CUT_ASPECTS.includes(p.aspect as CutAspect) ? (p.aspect as CutAspect) : 'auto',
+      // bis 0.69.1 ohne: Stumm stand als Lautstärke 0 im Shot, M ließ die Audiospur weg
+      mute: flags(json(p.mute)),
     };
     normalize();
     sel = null;
+    missing.clear();
     st.shots.forEach((s) => { probe(s); check(s); });
+    // eigene Geschichte wie beim Öffnen eines Projekts; save() sähe keine Änderung, darum selbst melden (→ plan_abnahme_nacharbeit T-16)
+    hist = cutHistory(stamp());
+    lastCommit = 0;
+    notify();
     save();
     drawSettings();
     drawInspector();

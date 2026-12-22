@@ -526,6 +526,12 @@ export function cutTimeline(lengths: number[], blends: number[]): { starts: numb
   });
   return { starts, total: at };
 }
+/** Derselbe Zeitstrahl in ganzen Bildern des Films: Anfang und Ende je Shot gerundet, nicht seine Länge – sonst wandert jeder
+ *  harte Schnitt um ein Rundungsbild weiter (→ plan_abnahme_nacharbeit S-04). Ein Shot hat end − first Bilder. */
+export function cutFrames(lengths: number[], blends: number[], fps: number): { first: number[]; end: number[] } {
+  const { starts } = cutTimeline(lengths, blends);
+  return { first: starts.map((s) => Math.round(s * fps)), end: starts.map((s, k) => Math.round((s + (lengths[k] ?? 0)) * fps)) };
+}
 /** Welcher Shot zur Zeit t läuft und wie weit er ist; in einer Blende der spätere, außerhalb an den Rand geklemmt. */
 export function cutLocate(starts: number[], lengths: number[], t: number): { i: number; local: number } | null {
   if (!starts.length) return null;
@@ -609,6 +615,28 @@ export function soundGain(x: number, len: number, c: SoundCut): number {
   const { a, b, fi, fo } = soundWindow(len, c);
   if (x < a || x > b) return 0;
   return Math.max(0, Math.min(1, fi ? (x - a) / fi : 1, fo ? (b - x) / fo : 1));
+}
+/** Absenken des Clip-Tons nur unter hörbarer Musik (→ plan_abnahme_nacharbeit S-02): Rampe in Sekunden vor Beginn und nach Ende. */
+export const DUCK_RAMP = 0.2;
+/** Filmzeiten [a, b], in denen ein hörbarer Audioclip liegt: aufs Filmende gekürzt, sortiert; näher als zwei Rampen = eine Spanne. */
+export function duckSpans(audio: readonly { at: number; len: number; volume: number }[], total: number): [number, number][] {
+  const raw = audio.filter((x) => x.volume > 0)
+    .map((x): [number, number] => [Math.max(0, x.at), Math.min(x.at + x.len, total)])
+    .filter(([a, b]) => b - a > 0.01)
+    .sort((p, q) => p[0] - q[0]);
+  const out: [number, number][] = [];
+  for (const [a, b] of raw) {
+    const last = out[out.length - 1];
+    if (last && a - last[1] < 2 * DUCK_RAMP) last[1] = Math.max(last[1], b);
+    else out.push([a, b]);
+  }
+  return out;
+}
+/** Faktor des Clip-Tons zur Filmzeit t: 1 ohne Musik, shotVolume darunter, linear über DUCK_RAMP davor und danach. */
+export function duckGain(t: number, spans: readonly [number, number][], shotVolume: number): number {
+  let w = 0;
+  for (const [a, b] of spans) w = Math.max(w, Math.min(1, Math.max(0, Math.min((t - a + DUCK_RAMP) / DUCK_RAMP, (b + DUCK_RAMP - t) / DUCK_RAMP))));
+  return 1 + (shotVolume - 1) * w;
 }
 /** Clip i am Rand edge um want länger (negativ = kürzer), alle anderen Clips bleiben in der Zeit stehen. Kürzer: erst wird die Blende
  *  zum Nachbarn kürzer, dann bleibt sie am Clip und blendet in eine Lücke; länger nur in eine Lücke (aufgefüllt wird die Blende wieder
@@ -740,7 +768,7 @@ export function parseAudio(raw: unknown): CutAudio | null {
   };
 }
 
-/** Text im Schnitt (→ Phase 3): title = Titel (mit bg als Titelkarte), lower = Bauchbinde, sub = Untertitel; size und y relativ zur Bildhöhe. */
+/** Text im Schnitt (→ Phase 3): title = Titel (mit bg als Titelkarte), lower = Bauchbinde, sub = Untertitel; size relativ zur kurzen Bildseite, y zur Höhe. */
 export const TEXT_STYLES = ['title', 'lower', 'sub'] as const;
 export type TextStyle = (typeof TEXT_STYLES)[number];
 /** Nur Schriften, die Windows mitbringt: der Browser und sharp (librsvg) setzen sie gleich, eine fehlende fiele verschieden zurück. */
@@ -780,7 +808,8 @@ export function textSvg(c: CutText, w: number, h: number): string {
   // Steuerzeichen (etwa \v aus Word) sind in XML verboten: librsvg und der Browser verwürfen sonst das ganze SVG
   const esc = (s: string) => s.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   const lines = c.text.split('\n');
-  const fs = c.size * h;
+  // an der kurzen Seite: im Hochformat liefe der Text sonst aus dem Bild (→ plan_abnahme_nacharbeit S-03)
+  const fs = c.size * Math.min(w, h);
   const lh = fs * 1.2;
   const top = c.y * h - (lines.length * lh) / 2;
   const margin = w * 0.06;

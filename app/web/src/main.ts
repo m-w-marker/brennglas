@@ -9,7 +9,7 @@ import { figures, type Figures } from './views/figures.ts';
 import { gallery, type Gallery } from './views/gallery.ts';
 import { imageEditView } from './views/image-edit.ts';
 import { inputPanel, type InputPanel, type Tool } from './views/input-panel.ts';
-import { projectBar } from './views/projects.ts';
+import { projectBar, SAVE_TIMEOUT } from './views/projects.ts';
 import { queuePanel } from './views/queue-panel.ts';
 import { resultView } from './views/result-view.ts';
 
@@ -117,22 +117,25 @@ try {
   const cutBar = projectBar({
     kind: 'cut', delay: 800, visible: () => view === 'cut', keys: t('keys.cut'),
     snapshot: async () => ({ state: cut.project.isEmpty() ? null : cut.project.state(), thumbFrom: cut.project.thumbFrom() }),
-    load: async (_id, state) => cut.project.load(state),
-    reset: () => cut.project.reset(),
+    // ein alter Renderfehler unter dem Absende-Knopf gehört nicht zum neuen Schnitt (→ plan_abnahme_nacharbeit T-18)
+    load: async (_id, state) => { cut.project.load(state); input?.clearError(); },
+    urgent: () => (cut.project.isEmpty() ? null : { state: cut.project.state() }),
+    reset: () => { cut.project.reset(); input?.clearError(); },
     isEmpty: () => cut.project.isEmpty(),
     defaultName: () => t('proj.cutName', { d: today() }),
   });
   cut.project.watch(() => cutBar.changed());
   const editBar = projectBar({
-    kind: 'image', delay: 4000, visible: () => view === 'image', keys: t('keys.image'),
+    kind: 'image', delay: 600, visible: () => view === 'image', keys: t('keys.image'),
     snapshot: async (id) => {
-      const r = await edit.snapshot(async (b) => (await api.projectFile(id, b)).id);
+      const r = await edit.snapshot(async (b) => (await api.projectFile(id, b, AbortSignal.timeout(SAVE_TIMEOUT))).id);
       return { state: r.state, ...(r.thumb ? { thumb: r.thumb } : {}) };
     },
     load: async (id, state) => (state === null ? edit.reset() : edit.loadProject(state, (name) => projectFileUrl(id, name))),
     reset: () => edit.reset(),
     isEmpty: () => edit.isEmpty(),
     missing: (names) => edit.missingFiles(names),
+    urgent: () => edit.urgent(),
     defaultName: () => t('proj.imageName', { d: today() }),
   });
   edit.watch(() => editBar.changed());
@@ -140,13 +143,17 @@ try {
   edit.stage.prepend(editBar.el);
   void cutBar.start();
   void editBar.start();
+  // Datei neben ein Ablageziel fallen gelassen: Chrome öffnete sie im Tab und die App wäre weg (→ P-05)
+  const withFiles = (e: DragEvent) => !!e.dataTransfer?.types.includes('Files');
+  window.addEventListener('dragover', (e) => {
+    if (!withFiles(e) || e.defaultPrevented) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
+  });
+  window.addEventListener('drop', (e) => { if (withFiles(e)) e.preventDefault(); });
   // Noch Ungesichertes: der Browser fragt vor dem Schließen nach, gesichert wird sofort
   window.addEventListener('beforeunload', (e) => {
-    for (const b of [cutBar, editBar]) {
-      if (!b.dirty()) continue;
-      void b.flush();
-      e.preventDefault();
-    }
+    for (const b of [cutBar, editBar]) if (b.leave()) e.preventDefault();
   });
   const tools: Record<'cut' | 'image', Tool> = {
     cut: {
@@ -161,7 +168,7 @@ try {
   // Ein fertiger Schnitt oder eine Bildbearbeitung aus der Galerie wird ein neues Projekt, das offene bleibt gesichert
   const toCut = (g: Generation, open = false) => {
     input?.openTool(tools.cut);
-    if (open) void cutBar.detach().then((ok) => ok && cut.open(g));
+    if (open) void cutBar.detach().then((ok) => { if (!ok) return; cut.open(g); input?.clearError(); });
     else cut.add(g);
   };
   const toEdit = (g: Generation) => {

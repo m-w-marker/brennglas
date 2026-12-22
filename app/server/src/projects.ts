@@ -72,6 +72,23 @@ export function saveProjectFile(dataDir: string, id: string, png: Buffer): strin
   }
   return name;
 }
+/** Beim Verlassen der Seite kommen Ebenen-Pixel im Stand mit ({ kind: 'inline', data: PNG als data-URL}): als Datei ablegen
+ *  und im Stand durch ihren Namen ersetzen (→ P-01, die Oberfläche kann dann nicht mehr erst hochladen). */
+export function inlineFiles(dataDir: string, id: string, state: unknown): unknown {
+  const o = state && typeof state === 'object' ? (state as { layers?: unknown }) : null;
+  if (!o || !Array.isArray(o.layers)) return state;
+  const PNG = 'data:image/png;base64,';
+  const file = (v: unknown): unknown => {
+    const r = v && typeof v === 'object' ? (v as { kind?: unknown; data?: unknown }) : null;
+    if (r?.kind !== 'inline' || typeof r.data !== 'string' || !r.data.startsWith(PNG)) return v;
+    return { kind: 'project', id: saveProjectFile(dataDir, id, Buffer.from(r.data.slice(PNG.length), 'base64')) };
+  };
+  return {
+    ...o,
+    layers: o.layers.map((l: unknown) => (l && typeof l === 'object' ? { ...l, ...('src' in l ? { src: file(l.src) } : {}), ...('mask' in l ? { mask: file(l.mask) } : {}) } : l)),
+  };
+}
+
 /** Nach dem Speichern: Dateien von from (Speichern unter) herüberholen, dann alles löschen, was der Stand nicht mehr nennt.
  *  Liefert die genannten, aber fehlenden Dateien: die Oberfläche lädt diese Ebenen beim nächsten Speichern neu hoch. */
 export function tidyProjectFiles(dataDir: string, id: string, from?: string): string[] {
@@ -109,6 +126,18 @@ export function listProjects(dataDir: string, kind?: ProjectKind): ProjectInfo[]
     }
   }
   return out.sort((a, b) => b.updated - a.updated);
+}
+
+/** Name, den kein anderes Projekt derselben Art trägt, sonst mit „(2)“, „(3)“ … (→ P-11, nach Öffnen und Import standen vier gleiche). */
+export function freeName(dataDir: string, kind: ProjectKind, name: string, id: string): string {
+  const taken = new Set(listProjects(dataDir, kind).filter((p) => p.id !== id && !p.broken).map((p) => p.name));
+  if (!taken.has(name)) return name;
+  const base = name.replace(/ \(\d+\)$/, '');
+  for (let n = 2; ; n++) {
+    const tail = ` (${n})`;
+    const next = `${base.slice(0, 120 - tail.length)}${tail}`;
+    if (!taken.has(next)) return next;
+  }
 }
 
 /** Namen der Projekte, deren Inhalt token enthält (Galerie-ID oder Name einer hochgeladenen Datei). */

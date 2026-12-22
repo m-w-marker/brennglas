@@ -1,4 +1,4 @@
-import { cutPlayAt, frameTransform, soundGain, stillView, textSvg, type CutFrame, type CutText, type Grade, type StillMotion } from '@brennglas/shared';
+import { cutPlayAt, duckGain, duckSpans, frameTransform, soundGain, stillView, textSvg, type CutFrame, type CutText, type Grade, type StillMotion } from '@brennglas/shared';
 import { h } from '../dom.ts';
 import { clipColor, gradeLive } from './grade-live.ts';
 
@@ -19,6 +19,8 @@ export interface LiveFilm {
   endcard: string | null;
   logo: { url: string; position: 'tl' | 'tr' | 'bl' | 'br'; scale: number } | null;
   audio: LiveAudio[];
+  /** Audioclips wie im Ergebnis gemischt (M zählt, Solo nicht), nur fürs Absenken. */
+  duck: readonly { at: number; len: number; volume: number }[];
   /** Lautstärke des Shot-Tons unter der Audiospur. */
   shotVolume: number;
   texts: CutText[];
@@ -46,30 +48,61 @@ export interface Live {
 const VIDEO_DRIFT = 0.25;
 const MUSIC_DRIFT = 0.1;
 
+/** Schwarz-/Weißblende wie ffmpegs xfade fadeblack/fadewhite (vf_xfade.c, nachgemessen ≤ 3/255): Anteile von a und b, der Rest ist Blendfarbe. */
+function dipWeights(p: number): [number, number] {
+  const q = 1 - p;
+  const smooth = (from: number) => {
+    const x = Math.min(1, Math.max(0, (q - from) / (1 - from)));
+    return x * x * (3 - 2 * x);
+  };
+  return [smooth(0.8) * q, (1 - smooth(0.2)) * (1 - q)];
+}
+/** ffmpeg blendet im begrenzten YUV nach Y = 0 bzw. 255, in RGB also unter Schwarz bzw. über Weiß hinaus. */
+const DIP_RGB = { fadeblack: -16 / 219, fadewhite: 239 / 219 };
+const SVG = 'http://www.w3.org/2000/svg';
+let dips = 0;
+
 export function cutLive(film: () => LiveFilm, onTick: () => void, reverseText: string): Live {
   const box = h('div', { class: 'cut-livebox hidden' });
   const frame = h('div', { class: 'cut-liveframe' });
   const pics = h('div', { class: 'cut-livepics' });
+  // je Clip eine Fläche in Filmgröße mit schwarzem Rand wie das pad im Server: Übergang außen, Ausschnitt und Zoom/Schwenk innen → L-01
+  const layer = (media: HTMLElement) => {
+    media.style.opacity = '1';
+    return h('div', { style: 'position:absolute;inset:0;overflow:hidden;background:#000;opacity:0' }, media);
+  };
   const pool = [0, 1, 2].map(() => {
     const v = h('video', { preload: 'auto', playsinline: true });
-    return { v, key: '', i: -1, colorKey: '', color: clipColor(v, box) };
+    const el = layer(v);
+    // Korrektur des Clips auch auf dem Rand, wie im Server nach dem pad
+    return { v, layer: el, key: '', i: -1, colorKey: '', color: clipColor(el, box), pending: false };
   });
   // zwei Bilder reichen: höchstens zwei Standbilder liegen in einer Blende übereinander
   const imgs = [0, 1].map(() => {
     const el = h('img', { alt: '' });
-    return { el, key: '', i: -1, colorKey: '', color: clipColor(el, box) };
+    const outer = layer(el);
+    return { el, layer: outer, key: '', i: -1, colorKey: '', color: clipColor(outer, box) };
   });
-  pics.append(...pool.map((p) => p.v), ...imgs.map((p) => p.el));
-  frame.append(pics);
-  const grade = gradeLive(pics);
-  const dip = h('div', { class: 'cut-dip' });
+  pics.append(...pool.map((p) => p.layer), ...imgs.map((p) => p.layer));
+  // Lücke als oberer Clip einer Blende: schwarz ohne Film-Grading, darum außerhalb von pics
+  const cover = h('div', { style: 'position:absolute;inset:0;background:#000;opacity:0' });
   const card = h('img', { class: 'cut-card', alt: '' });
+  card.style.background = '#000';
+  // Bilder, Endkarte und Lücke gehen gemeinsam durch die Schwarz-/Weißblende (Filter auf mix)
+  const mix = h('div', { style: 'position:absolute;inset:0;z-index:0;background:#000' }, pics, cover, card);
+  frame.append(mix);
+  const grade = gradeLive(pics);
+  const dipId = `cut-live-dip-${++dips}`;
+  const dipSvg = document.createElementNS(SVG, 'svg');
+  dipSvg.setAttribute('style', 'position:absolute;width:0;height:0');
+  dipSvg.innerHTML = `<filter id="${dipId}" color-interpolation-filters="sRGB"><feComponentTransfer>${['R', 'G', 'B'].map((c) => `<feFunc${c} type="linear"/>`).join('')}</feComponentTransfer></filter>`;
+  const dipFuncs = [...dipSvg.getElementsByTagNameNS(SVG, '*')].filter((e) => e.localName.startsWith('feFunc'));
   const logo = h('img', { class: 'cut-logo', alt: '' });
   const black = h('div', { class: 'cut-black' });
   const flag = h('div', { class: 'cut-flag hidden' }, reverseText);
   const textLayer = h('div', { class: 'cut-texts' });
-  frame.append(dip, card, textLayer, logo, black, flag);
-  box.append(frame);
+  frame.append(textLayer, logo, black, flag);
+  box.append(frame, dipSvg);
   /** Ein audio-Element je Audioclip (Schlüssel = Lage in der Liste und Datei). */
   const tracks = new Map<string, HTMLAudioElement>();
   const textEls: { el: HTMLImageElement; key: string }[] = [];
@@ -79,6 +112,9 @@ export function cutLive(film: () => LiveFilm, onTick: () => void, reverseText: s
   let last = 0;
   const lastAudio = new Map<string, number>();
   let gradeKey = '';
+  /** Spannen des Absenkens, neu nur wenn sich Audiospur oder Filmlänge ändern. */
+  let duckKey = '';
+  let ducks: [number, number][] = [];
   let aspect = 16 / 9;
   let solo: number | null = null;
   let raf = 0;
@@ -99,8 +135,15 @@ export function cutLive(film: () => LiveFilm, onTick: () => void, reverseText: s
         fit();
       }
     });
-    // ein nachgeladenes Bild zeigen, auch wenn die Uhr steht
-    p.v.addEventListener('seeked', () => { if (!running) compose(film()); });
+    // ein nachgeladenes Bild zeigen, auch wenn die Uhr steht; ein während des Suchens verworfenes Ziel nachholen → L-05
+    p.v.addEventListener('seeked', () => {
+      if (running) return;
+      if (p.pending) {
+        p.pending = false;
+        assign(film());
+      }
+      compose(film());
+    });
   }
   for (const p of imgs) {
     p.el.addEventListener('load', () => {
@@ -109,6 +152,8 @@ export function cutLive(film: () => LiveFilm, onTick: () => void, reverseText: s
         aspect = p.el.naturalWidth / p.el.naturalHeight;
         fit();
       }
+      // Ausschnitt braucht die Bildgröße: im Stand sonst eingepasst bis zum nächsten Aufbau
+      if (!running) compose(film());
     });
   }
   const firstVideo = (f: LiveFilm) => f.shots.findIndex((s) => !s.still);
@@ -119,7 +164,8 @@ export function cutLive(film: () => LiveFilm, onTick: () => void, reverseText: s
     const all = slots.filter((s) => s.i < f.shots.length).map((s) => ({ ...s, shot: f.shots[s.i] as LiveShot }))
       .map((s) => ({ ...s, key: `${s.i}|${s.shot.url}` }));
     const want = all.filter((s) => !s.shot.still);
-    const pictures = all.filter((s) => s.shot.still);
+    // Lücken bleiben ungezeichnet: dahinter liegt Schwarz ohne Film-Grading wie im Server → L-04
+    const pictures = all.filter((s) => s.shot.still && !s.shot.gap);
     for (const p of imgs) {
       if (p.key && !pictures.some((w) => w.key === p.key)) {
         p.key = '';
@@ -170,7 +216,8 @@ export function cutLive(film: () => LiveFilm, onTick: () => void, reverseText: s
       const off = Math.abs(p.v.currentTime - at);
       if (!w.live || !running) {
         if (!p.v.paused) p.v.pause();
-        if (off > 0.02 && !p.v.seeking) p.v.currentTime = at;
+        if (off > 0.02 && p.v.seeking) p.pending = true;
+        else if (off > 0.02) p.v.currentTime = at;
         continue;
       }
       if (off > VIDEO_DRIFT && !p.v.seeking) p.v.currentTime = at;
@@ -190,32 +237,44 @@ export function cutLive(film: () => LiveFilm, onTick: () => void, reverseText: s
   function compose(f: LiveFilm) {
     const { slots, blend } = cutPlayAt(f.starts, f.lens, t);
     const n = f.shots.length;
-    const elOf = (i: number): HTMLElement | null => (i >= n ? (f.endcard ? card : null)
-      : f.shots[i]?.still ? imgs.find((p) => p.i === i)?.el ?? null : pool.find((p) => p.i === i)?.v ?? null);
-    for (const e of [...pool.map((p) => p.v), ...imgs.map((p) => p.el), card]) {
+    /** outer trägt den Übergang, inner Ausschnitt und Zoom/Schwenk; eine Lücke zeigt nur als oberer Clip einer Blende etwas (Schwarz). */
+    const elOf = (i: number, z: number): { outer: HTMLElement; inner: HTMLVideoElement | HTMLImageElement | null } | null => {
+      if (i >= n) return f.endcard ? { outer: card, inner: null } : null;
+      const s = f.shots[i];
+      if (s?.gap) return z > 1 ? { outer: cover, inner: null } : null;
+      const im = s?.still ? imgs.find((p) => p.i === i) : undefined;
+      const vp = s?.still ? undefined : pool.find((p) => p.i === i);
+      return im ? { outer: im.layer, inner: im.el } : vp ? { outer: vp.layer, inner: vp.v } : null;
+    };
+    for (const e of [...pool.map((p) => p.layer), ...imgs.map((p) => p.layer), card, cover]) {
       e.style.opacity = '0';
       e.style.transform = '';
       e.style.clipPath = '';
       e.style.zIndex = '';
+    }
+    for (const e of [...pool.map((p) => p.v), ...imgs.map((p) => p.el)]) {
+      e.style.transform = '';
       e.style.objectFit = '';
       e.style.objectPosition = '';
     }
-    dip.style.opacity = '0';
+    mix.style.filter = '';
     const show = (i: number, z: number, extra: Partial<CSSStyleDeclaration> = {}) => {
-      const e = elOf(i);
+      const e = elOf(i, z);
       if (!e) return;
-      // Standbild: Zoom/Schwenk innen, ein Schieben-Übergang außen herum
+      Object.assign(e.outer.style, { opacity: '1', zIndex: String(z), ...extra });
+      const el = e.inner;
+      if (!el) return;
+      // Reihenfolge wie im Server: erst der Ausschnitt, dann Zoom/Schwenk, beides innen; außen der Übergang
       const m = f.shots[i]?.still;
       const v = m ? stillView(m, (t - (f.starts[i] ?? 0)) / (f.lens[i] || 1)) : null;
       const kb = v && m !== 'none' ? `translateX(${(v.z - 1) * (0.5 - v.x) * 100}%) scale(${v.z})` : '';
-      // Reihenfolge wie im Server: erst der Ausschnitt, dann Zoom/Schwenk, außen der Übergang
       const fr = f.shots[i]?.frame;
       // Ausschnitt: Element in Flächengröße, Clip eingepasst, dann wie im Server skaliert und verschoben (auch kleiner als die Fläche)
-      const sw = e instanceof HTMLVideoElement ? e.videoWidth : e instanceof HTMLImageElement ? e.naturalWidth : 0;
-      const sh = e instanceof HTMLVideoElement ? e.videoHeight : e instanceof HTMLImageElement ? e.naturalHeight : 0;
+      const sw = el instanceof HTMLVideoElement ? el.videoWidth : el.naturalWidth;
+      const sh = el instanceof HTMLVideoElement ? el.videoHeight : el.naturalHeight;
       const ft = fr && sw && sh && frame.clientWidth ? frameTransform(sw, sh, frame.clientWidth, frame.clientHeight, fr) : '';
-      if (fr) e.style.objectFit = 'contain';
-      Object.assign(e.style, { opacity: '1', zIndex: String(z), ...extra, transform: [extra.transform ?? '', kb, ft].join(' ').trim() });
+      if (fr) el.style.objectFit = 'contain';
+      el.style.transform = [kb, ft].join(' ').trim();
     };
     const vol = new Map<number, number>();
     const alone = !running && solo !== null && slots.some((s) => s.i === solo && s.live) ? solo : null;
@@ -226,9 +285,12 @@ export function cutLive(film: () => LiveFilm, onTick: () => void, reverseText: s
       const { a, b, p } = blend;
       const kind = f.kinds[a] ?? 'fade';
       if (kind === 'fadeblack' || kind === 'fadewhite') {
-        show(p < 0.5 ? a : b, 1);
-        dip.style.background = kind === 'fadeblack' ? '#000' : '#fff';
-        dip.style.opacity = String(1 - Math.abs(2 * p - 1));
+        // a und b mit ihren Anteilen über Schwarz, dann die Blendfarbe für den Rest dazu (Filter auf mix)
+        const [wa, wb] = dipWeights(p);
+        show(a, 1, { opacity: String(wb < 1 ? wa / (1 - wb) : 0) });
+        show(b, 2, { opacity: String(wb) });
+        for (const fn of dipFuncs) fn.setAttribute('intercept', String(DIP_RGB[kind] * (1 - wa - wb)));
+        mix.style.filter = `url(#${dipId})`;
       } else if (kind === 'wipeleft') {
         show(a, 1);
         show(b, 2, { clipPath: `inset(0 0 0 ${(1 - p) * 100}%)` });
@@ -262,7 +324,13 @@ export function cutLive(film: () => LiveFilm, onTick: () => void, reverseText: s
     black.style.opacity = String(Math.min(1, fade));
     const shown = alone ?? (blend ? (blend.p < 0.5 ? blend.a : blend.b) : slots.filter((s) => s.live).pop()?.i ?? -1);
     flag.classList.toggle('hidden', !f.shots[shown]?.reverse);
-    // Ton wie im Ergebnis: Shot-Ton unter der Musik, in Blenden gekreuzt, rückwärts stumm
+    // Ton wie im Ergebnis: Shot-Ton nur unter hörbarer Musik abgesenkt (auch bei Solo), in Blenden gekreuzt, rückwärts stumm
+    const dk = `${f.total}|${f.duck.map((a) => `${a.at},${a.len},${a.volume}`).join(';')}`;
+    if (dk !== duckKey) {
+      duckKey = dk;
+      ducks = duckSpans(f.duck, f.total);
+    }
+    const duck = duckGain(t, ducks, f.shotVolume);
     for (const p of pool) {
       const s = f.shots[p.i];
       const share = vol.get(p.i) ?? 0;
@@ -270,14 +338,14 @@ export function cutLive(film: () => LiveFilm, onTick: () => void, reverseText: s
       // grenze: der Browser kann nicht über 100 %, lauter gestellte Shots klingen erst im Ergebnis lauter
       // hörbarer Teil und Blenden des Shot-Tons aus derselben Rechnung wie im Server
       const ramp = s ? soundGain(t - (f.starts[p.i] ?? 0), f.lens[p.i] ?? 0, s) : 1;
-      p.v.volume = Math.min(1, Math.max(0, share * (s?.volume ?? 1) * ramp * (f.audio.length ? f.shotVolume : 1) * (1 - fade)));
+      p.v.volume = Math.min(1, Math.max(0, share * (s?.volume ?? 1) * ramp * duck * (1 - fade)));
     }
     const gk = JSON.stringify(f.grade);
     if (gk !== gradeKey) {
       gradeKey = gk;
       grade.set(f.grade);
     }
-    // Texte als SVG in der Form des Films; Größen hängen nur an der Höhe, darum reicht eine feste Höhe
+    // Texte als SVG in der Form des Films; alle Maße sind Anteile der Filmgröße, darum reicht eine feste Höhe
     const H = 1000;
     const W = Math.round((frame.clientWidth / (frame.clientHeight || 1)) * H) || Math.round(aspect * H);
     while (textEls.length < f.texts.length) {

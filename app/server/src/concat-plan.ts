@@ -1,4 +1,4 @@
-import { cutSize, FRAME_CENTER, soundWindow, frameWindow, gradeNumbers, MP4_CRF, parseClipGrade, STILL_MOTIONS, STILL_ZOOM, type CutAspect, type CutFrame, type Grade, type StillMotion } from '@brennglas/shared';
+import { cutFrames, cutSize, DUCK_RAMP, duckSpans, FRAME_CENTER, soundWindow, frameWindow, gradeNumbers, MP4_CRF, parseClipGrade, STILL_MOTIONS, STILL_ZOOM, type CutAspect, type CutFrame, type Grade, type StillMotion } from '@brennglas/shared';
 
 /** Eckdaten eines Shots laut ffprobe. */
 export interface ClipInfo {
@@ -16,6 +16,8 @@ export interface ConcatPlan {
   width: number;
   height: number;
   fps: number;
+  /** Anfang und Länge jedes Clips im Ergebnis in Sekunden, auf dem Bildraster. */
+  shots: { at: number; len: number }[];
 }
 
 /** Fehler im Schnitt selbst (Längen, Blenden) – der Aufrufer meldet sie als 400, nicht als ffmpeg-Absturz. */
@@ -43,8 +45,9 @@ export interface ShotEdit {
   still?: { seconds: number; motion: StillMotion; at?: number };
   /** Ausschnitt: füllt das Bild statt einzupassen; ohne Feld eingepasst, bei festem Seitenverhältnis mittig gefüllt. */
   frame?: CutFrame;
-  /** Lautstärke des eigenen Tons, 0 = stumm, 1 = unverändert. */
+  /** Lautstärke des eigenen Tons, 0 = stumm, 1 = unverändert; mute rendert stumm und lässt volume stehen (→ plan_abnahme_nacharbeit S-07). */
   volume?: number;
+  mute?: true;
   /** Ein- und Ausblende des eigenen Tons in Sekunden; soundStart/soundEnd = Ton beginnt später bzw. endet früher (Sekunden im Shot). */
   fadeIn?: number;
   fadeOut?: number;
@@ -171,17 +174,25 @@ export function planConcat(clips: ClipInfo[], joins: number | (number | Join)[],
   const w = Math.round((size.w * shrink) / 2) * 2;
   const h = Math.round((size.h * shrink) / 2) * 2;
   const fps = first.fps;
+  // Anfang und Ende jedes Shots auf ganze Bilder (→ plan_abnahme_nacharbeit S-04); ein Shot unter einem Bild (kurze Lücke) fällt weg
+  const grid = cutFrames(lengths, steps.map((s) => s.duration), fps);
+  const frames = clips.map((_, i) => (grid.end[i] as number) - (grid.first[i] as number));
+  const live = clips.flatMap((_, i) => ((frames[i] as number) > 0 ? [i] : []));
+  if (!live.length) throw new PlanError('The cut is shorter than one frame');
   const parts: string[] = [];
   const graded = clips.length - (extras.endcard ? 1 : 0);
-  clips.forEach((c, i) => {
+  for (const i of live) {
+    const c = clips[i] as ClipInfo;
     const e = cuts[i] ?? {};
-    const len = round(lengths[i] as number);
+    const n = frames[i] as number;
+    const len = n / fps;
     const speed = e.speed ?? 1;
     const cut = e.start !== undefined || e.end !== undefined;
+    const volume = e.mute ? 0 : e.volume;
     // grenze: reverse puffert den ganzen Shot im RAM (~1–2 GB bei 10 s 1080p), ab Shots über ~30 s in Stücken umdrehen
     const vPre = cut || speed !== 1 || e.reverse
       ? `${cut ? `trim=start=${e.start ?? 0}:end=${e.end ?? c.duration},` : ''}${e.reverse ? 'setpts=PTS-STARTPTS,reverse,' : ''}setpts=${speed === 1 ? 'PTS-STARTPTS' : `(PTS-STARTPTS)/${speed}`},` : '';
-    const aPre = `${cut ? `atrim=start=${e.start ?? 0}:end=${e.end ?? c.duration},asetpts=PTS-STARTPTS,` : ''}${speed !== 1 ? `atempo=${speed},` : ''}${e.volume !== undefined && e.volume !== 1 ? `volume=${round(e.volume)},` : ''}`;
+    const aPre = `${cut ? `atrim=start=${e.start ?? 0}:end=${e.end ?? c.duration},asetpts=PTS-STARTPTS,` : ''}${speed !== 1 ? `atempo=${speed},` : ''}${volume !== undefined && volume !== 1 ? `volume=${round(volume)},` : ''}`;
     // erst die Korrektur des Shots, dann der Film-Look über alle; parseClipGrade lässt Vignette und Korn weg (deren Labels gehören dem Film-Look)
     const own = e.grade ? parseClipGrade(e.grade) : null;
     // Endkarte bleibt eingepasst; Clips füllen mit Ausschnitt, bei festem Seitenverhältnis auch ohne
@@ -189,14 +200,16 @@ export function planConcat(clips: ClipInfo[], joins: number | (number | Join)[],
     const fr = isCard ? null : e.frame ?? (extras.aspect && extras.aspect !== 'auto' ? FRAME_CENTER : null);
     const win = fr ? frameWindow(c.width, c.height, w, h, fr) : null;
     const fit = win ? `scale=${win.w}:${win.h}:out_range=tv${win.w > w || win.h > h ? `,crop=${Math.min(w, win.w)}:${Math.min(h, win.h)}:${win.x}:${win.y}` : ''}${win.w < w || win.h < h ? `,pad=${w}:${h}:${win.px}:${win.py}` : ''}` : `scale=${w}:${h}:force_original_aspect_ratio=decrease:out_range=tv,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2`;
+    // genau n Bilder: fps rundet jede Teilstrecke für sich, tpad füllt fehlende mit dem letzten auf; ab 0, damit xfade-Offsets aufs Bild treffen
+    const exact = `tpad=stop_mode=clone:stop=-1,trim=end_frame=${n},setpts=PTS-STARTPTS`;
     // out_range=tv: ein Clip oder eine JPG-Endkarte im vollen Farbbereich machte sonst den ganzen Film dazu (yuvj420p)
-    parts.push(`[${i}:v]${vPre}${fit},setsar=1,${e.still ? motionFilter(e.still.motion, w, h, fps, e.still.seconds) : ''}fps=${fps},format=yuv420p${own ? gradeFilter(own, w, h, fps, i) : ''}${extras.grade && i < graded && !e.gap ? gradeFilter(extras.grade, w, h, fps, i) : ''},settb=AVTB[v${i}]`);
+    parts.push(`[${i}:v]${vPre}${fit},setsar=1,${e.still ? motionFilter(e.still.motion, w, h, fps, e.still.seconds) : ''}fps=${fps},${exact},format=yuv420p${own ? gradeFilter(own, w, h, fps, i) : ''}${extras.grade && i < graded && !e.gap ? gradeFilter(extras.grade, w, h, fps, i) : ''},settb=AVTB[v${i}]`);
     parts.push(c.hasAudio && !e.reverse
       // apad: LTX-Ton ist ~30 ms kürzer als das Bild; ohne Auffüllen läuft der Ton bei jeder Blende weiter vor
-      ? `[${i}:a]${aPre}aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=duration=${len},apad=whole_dur=${len}${shotFades(e, len)}[a${i}]`
-      : `anullsrc=r=48000:cl=stereo,atrim=duration=${len},aformat=sample_fmts=fltp:channel_layouts=stereo[a${i}]`);
-  });
-  const total = round(lengths.reduce((s, l) => s + l, 0) - steps.reduce((s, j) => s + j.duration, 0));
+      ? `[${i}:a]${aPre}aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=duration=${us(len)},apad=whole_dur=${us(len)}${shotFades(e, len)}[a${i}]`
+      : `anullsrc=r=48000:cl=stereo,atrim=duration=${us(len)},aformat=sample_fmts=fltp:channel_layouts=stereo[a${i}]`);
+  }
+  const total = round((grid.end[live[live.length - 1] as number] as number) / fps);
   const fadeIn = extras.fadeIn ?? 0;
   const fadeOut = extras.fadeOut ?? 0;
   if (fadeIn < 0 || fadeOut < 0 || fadeIn + fadeOut > total) throw new PlanError(`Fade-in and fade-out together longer than the cut (${total} s)`);
@@ -205,9 +218,10 @@ export function planConcat(clips: ClipInfo[], joins: number | (number | Join)[],
   type Step = (src: string, dst: string) => string;
   const vSteps: Step[] = [];
   const aSteps: Step[] = [];
-  // Texte vor Logo und Abblende: die Abblende nimmt sie mit
+  // Texte vor Logo und Abblende: die Abblende nimmt sie mit; wie Audio aufs Filmende gekürzt, die Ausblende sitzt dort (→ S-01)
   for (const [k, x] of (extras.texts ?? []).entries()) {
-    const end = round(x.at + x.len);
+    const end = round(Math.min(x.at + x.len, total));
+    if (end - x.at <= 0.01) continue;
     const fx = [x.fadeIn > 0 && `fade=t=in:st=${round(x.at)}:d=${round(x.fadeIn)}:alpha=1`, x.fadeOut > 0 && `fade=t=out:st=${round(end - x.fadeOut)}:d=${round(x.fadeOut)}:alpha=1`].filter(Boolean);
     vSteps.push((src, dst) => `[${x.input}:v]format=rgba${fx.length ? `,${fx.join(',')}` : ''}[tx${k}];[${src}][tx${k}]overlay=enable='between(t,${round(x.at)},${end})':format=auto,format=yuv420p[${dst}]`);
   }
@@ -221,8 +235,9 @@ export function planConcat(clips: ClipInfo[], joins: number | (number | Join)[],
   // was hinter dem Film läge, fällt weg; die Ausblende sitzt am wirklichen Ende des Clips
   const audio = (extras.audio ?? []).map((x) => ({ ...x, len: round(Math.min(x.len, total - x.at)) })).filter((x) => x.len > 0.01);
   if (audio.length) {
-    const shotVolume = extras.shotVolume ?? 1;
-    aSteps.push((src, dst) => `[${src}]volume=${shotVolume}[as];`
+    const duck = duckExpr(duckSpans(audio, total), extras.shotVolume ?? 1);
+    // kleine Häppchen: eval=frame hält den Pegel je Häppchen, bei 1024 Samples stiege die 0,2-s-Rampe in 21-ms-Stufen
+    aSteps.push((src, dst) => `[${src}]${duck ? `asetnsamples=n=128:p=0,volume='${duck}':eval=frame` : 'anull'}[as];`
       + audio.map((x, k) => {
         const fi = Math.min(x.fadeIn, x.len);
         const fo = Math.min(x.fadeOut, x.len);
@@ -244,31 +259,48 @@ export function planConcat(clips: ClipInfo[], joins: number | (number | Join)[],
       list.forEach((s, i) => parts.push(s(i ? `${tag}${i}` : start, i === list.length - 1 ? final : `${tag}${i + 1}`)));
     chain(vSteps, 'vc', 'v', 'vp');
     chain(aSteps, 'ac', 'a', 'ap');
-    return { filter: parts.join(';'), duration: total, width: w, height: h, fps };
+    const shots = clips.map((_, i) => ({ at: (grid.first[i] as number) / fps, len: (frames[i] as number) / fps }));
+    return { filter: parts.join(';'), duration: total, width: w, height: h, fps, shots };
   };
   if (steps.every((s) => s.duration === 0)) {
-    parts.push(`${clips.map((_, i) => `[v${i}][a${i}]`).join('')}concat=n=${clips.length}:v=1:a=1[${vEnd}][${aEnd}]`);
+    parts.push(`${live.map((i) => `[v${i}][a${i}]`).join('')}concat=n=${live.length}:v=1:a=1[${vEnd}][${aEnd}]`);
     return finish();
   }
-  // Kette: Übergang k beginnt am Ende des bisher Zusammengesetzten minus seiner Blende; 0 hängt hart an
-  let vPrev = 'v0';
-  let aPrev = 'a0';
-  let length = lengths[0] as number;
-  for (let k = 1; k < clips.length; k++) {
-    const last = k === clips.length - 1;
+  // Kette: Shot k setzt an seinem ersten Bild an; überlappt er das bisher Zusammengesetzte (b Bilder), ist das die Blende, sonst hängt er hart an
+  let vPrev = `v${live[0]}`;
+  let aPrev = `a${live[0]}`;
+  for (let p = 1; p < live.length; p++) {
+    const k = live[p] as number;
+    const last = p === live.length - 1;
     const vOut = last ? vEnd : `vx${k}`;
     const aOut = last ? aEnd : `ax${k}`;
     const s = steps[k - 1] as Join;
-    const f = s.duration;
-    parts.push(f > 0
-      ? `[${vPrev}][v${k}]xfade=transition=${s.type ?? 'fade'}:duration=${f}:offset=${round(length - f)}[${vOut}]`
+    const b = (grid.end[live[p - 1] as number] as number) - (grid.first[k] as number);
+    // Offset aufs µs abgerundet: läge er hinter dem Bild, begänne xfade ein Bild später und alles danach rutschte
+    parts.push(b > 0
+      ? `[${vPrev}][v${k}]xfade=transition=${s.type ?? 'fade'}:duration=${us(b / fps)}:offset=${Math.floor(((grid.first[k] as number) / fps) * 1e6) / 1e6}[${vOut}]`
       : `[${vPrev}][v${k}]concat=n=2:v=1:a=0[${vOut}]`);
-    parts.push(f > 0 ? `[${aPrev}][a${k}]acrossfade=d=${f}[${aOut}]` : `[${aPrev}][a${k}]concat=n=2:v=0:a=1[${aOut}]`);
-    length += (lengths[k] as number) - f;
+    parts.push(b > 0 ? `[${aPrev}][a${k}]acrossfade=d=${us(b / fps)}[${aOut}]` : `[${aPrev}][a${k}]concat=n=2:v=0:a=1[${aOut}]`);
     vPrev = vOut;
     aPrev = aOut;
   }
   return finish();
+}
+
+/** Zeit fürs Vorschaubild: Mitte des Clips in der Filmmitte, liegt die in einer Lücke (null), die des nächsten Clips (→ plan_abnahme_nacharbeit S-06). */
+export function posterAt(shots: readonly ({ at: number; len: number } | null)[], duration: number): number {
+  const mid = duration / 2;
+  const off = (s: { at: number; len: number }) => Math.max(0, s.at - mid, mid - s.at - s.len);
+  const best = shots.reduce<{ at: number; len: number } | null>((a, s) => (s && s.len > 0 && (!a || off(s) < off(a)) ? s : a), null);
+  return best ? best.at + best.len / 2 : mid;
+}
+
+/** duckGain als ffmpeg-Ausdruck über t (volume mit eval=frame), leer wenn nichts abzusenken ist; max nimmt nur zwei Werte, darum verschachtelt. */
+export function duckExpr(spans: readonly [number, number][], shotVolume: number): string {
+  if (!spans.length || shotVolume === 1) return '';
+  const r = DUCK_RAMP;
+  const w = spans.map(([a, b]) => `clip(min((t-${us(a)})/${r}+1,(${us(b)}-t)/${r}+1),0,1)`).reduce((x, y) => `max(${x},${y})`);
+  return `${shotVolume < 1 ? `1-${us(1 - shotVolume)}` : `1+${us(shotVolume - 1)}`}*${w}`;
 }
 
 export type CutFormat = 'mp4' | 'webm';
@@ -284,3 +316,4 @@ export function encodeArgs(format: CutFormat, preview = false): string[] {
 }
 
 const round = (x: number) => Math.round(x * 1000) / 1000;
+const us = (x: number) => Math.round(x * 1e6) / 1e6;

@@ -89,6 +89,8 @@ export interface InputPanel {
   openTool(tool: Tool): void;
   /** Zurück zum zuletzt gewählten Modell. */
   closeTool(): void;
+  /** Meldung unter dem Absende-Knopf räumen, etwa wenn ein Werkzeug neu beginnt (Neu, Öffnen). */
+  clearError(): void;
 }
 
 /** Werkzeug (Reiter in der Kopfleiste): eigene Einstellungen links, der Absende-Knopf ruft submit. */
@@ -1286,5 +1288,5 @@ export function inputPanel(
   // select() stellt Modell-Zeile, Formular und Absende-Knopf wieder her
   const leaveTool = () => toolOn && select(model?.id, mode);
   return { el, continueFrom, remix, addReference, hasMode: (md) => modes.includes(md), targetName: (g, md) => targetFor(g, md)?.short ?? null, setFigures, setModels, useFigure, openTool, closeTool: leaveTool,
-    refreshTimes: () => { statsAt = 0; if (model) showBench(model, mode); } };
+    refreshTimes: () => { statsAt = 0; if (model) showBench(model, mode); }, clearError: () => setError('') };
 }

@@ -1,7 +1,7 @@
 import type { Generation, GenerationFilter, SseEvent } from '@brennglas/shared';
 import { api, GEN_DRAG, imageUrl } from '../api.ts';
 import { h } from '../dom.ts';
-import { t } from '../i18n.ts';
+import { lang, t } from '../i18n.ts';
 
 export interface Gallery {
   el: HTMLElement;
@@ -152,13 +152,15 @@ export function gallery(
       x.disabled = true;
       // Ein Projekt nutzt den Eintrag: sagen wo, ein weiterer Klick löscht trotzdem
       const force = x.dataset.force === '1';
-      api.remove(g.id, force).catch((e: Error & { inProject?: boolean }) => {
+      api.remove(g.id, force).catch((e: Error & { inProject?: boolean; projects?: string[] }) => {
         x.disabled = false;
         if (e.inProject && !force) {
           x.dataset.force = '1';
           x.title = t('gal.inProject', { e: e.message });
-          x.textContent = '!';
-          armed = window.setTimeout(() => { armed = undefined; delete x.dataset.force; x.classList.remove('arm'); x.textContent = '×'; x.title = t('gal.delete'); }, 6000);
+          // die Namen sichtbar auf der Kachel, nicht nur im Tooltip (→ P-06)
+          const names = (e.projects ?? []).map((n) => (lang === 'de' ? `„${n}“` : `“${n}”`)).join(', ');
+          x.textContent = t('gal.usedIn', { names });
+          armed = window.setTimeout(() => { armed = undefined; delete x.dataset.force; x.classList.remove('arm'); x.textContent = '×'; x.title = t('gal.delete'); }, 8000);
           return;
         }
         x.title = e.message;

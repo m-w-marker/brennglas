@@ -92,7 +92,10 @@ export interface ImageEdit {
   /** Projekt (→ plan_projekte): Stand mit Ebenen im Projektordner, Laden, Leeren, Änderungen melden. */
   snapshot(up: (b: Blob) => Promise<string>): Promise<{ state: EditProject | null; thumb: string | null }>;
   loadProject(state: unknown, fileUrl: (name: string) => string): Promise<void>;
-  missingFiles(names: string[]): void;
+  /** true = es gibt Ebenen, die beim nächsten Sichern neu hochgeladen werden. */
+  missingFiles(names: string[]): boolean;
+  /** Stand beim Verlassen, synchron, Pixel ungesicherter Ebenen eingebettet; null = leere Fläche. */
+  urgent(): { state: unknown } | null;
   reset(): void;
   watch(fn: () => void): void;
   isEmpty(): boolean;
@@ -925,12 +928,20 @@ export function imageEditView(onToEdit: (g: Generation) => void, cutouts: { name
     return run;
   }
   type Up = (b: Blob) => Promise<{ kind: 'input' | 'project'; id: string }>;
+  const savedMeta = (l: Layer) => ({ kind: l.kind, name: l.name, visible: l.visible, opacity: l.opacity, blend: l.blend, x: l.x, y: l.y, scale: l.scale, flip: l.flip, color: l.color, adjust: l.adjust, clip: l.clip });
+  /** Eine Ebene als Eintrag im Stand; src und mask wie übergeben (Verweis auf einen Upload oder beim Verlassen die Pixel selbst). */
+  function entry<S, M>(meta: ReturnType<typeof savedMeta>, src: S | null, mask: M | null) {
+    const { color, adjust, clip, ...rest } = meta;
+    const m = mask ? { mask } : {};
+    return rest.kind === 'fill' ? { ...rest, color, ...m } : rest.kind === 'adjust' && adjust ? { ...rest, adjust, ...m, ...(clip ? { clip } : {}) } : { ...rest, ...(src ? { src } : {}), ...m };
+  }
   /** Ebenen als EditProject; up lädt Pixel hoch, keep sagt, welche schon hochgeladene Quelle bleiben darf.
    *  Alles im selben Augenblick festhalten (toBlob kopiert die Pixel sofort), dann erst hochladen: Weitermalen ändert das Gespeicherte nicht. */
-  async function pack(up: Up, keep: (s: LayerSource | LayerMask) => boolean): Promise<EditProject> {
+  async function pack(up: Up, keep: (s: LayerSource | LayerMask) => boolean, holes = false): Promise<EditProject> {
     const w = docW;
     const hh = docH;
-    const parts = layers.map((l) => {
+    // Platzhalter (Quelle fehlt, keine Pixel): im Projekt mit Quelle (holes), im Galerie-Bild unsichtbar und darum weggelassen
+    const parts = layers.filter((l) => l.kind !== 'image' || l.canvas || holes).map((l) => {
       const src = l.src && keep(l.src) ? l.src : null;
       const maskId = l.mask ? maskSaved.get(l.mask) ?? null : null;
       const maskKeep = maskId && keep(maskId) ? maskId : null;
@@ -940,7 +951,7 @@ export function imageEditView(onToEdit: (g: Generation) => void, cutouts: { name
         mask: l.mask, maskPix: l.mask ? maskPix.get(l.mask) ?? 0 : 0,
         maskBlob: l.mask && !maskKeep ? toBlob(l.mask) : null,
         maskId: maskKeep,
-        meta: { kind: l.kind, name: l.name, visible: l.visible, opacity: l.opacity, blend: l.blend, x: l.x, y: l.y, scale: l.scale, flip: l.flip, color: l.color, adjust: l.adjust, clip: l.clip },
+        meta: savedMeta(l),
       };
     });
     // Bricht ein Upload ab, sollen die übrigen Kodierungen nicht als unbehandelte Fehler auflaufen
@@ -957,11 +968,19 @@ export function imageEditView(onToEdit: (g: Generation) => void, cutouts: { name
         mask = await up(await p.maskBlob);
         if ((maskPix.get(p.mask) ?? 0) === p.maskPix) maskSaved.set(p.mask, mask);
       }
-      const { color, adjust, clip, ...rest } = p.meta;
-      const m = mask ? { mask } : {};
-      saved.push(rest.kind === 'fill' ? { ...rest, color, ...m } : rest.kind === 'adjust' && adjust ? { ...rest, adjust, ...m, ...(clip ? { clip } : {}) } : { ...rest, ...(src ? { src } : {}), ...m });
+      saved.push(entry(p.meta, src, mask));
     }
     return { width: w, height: hh, layers: saved };
+  }
+  /** Stand beim Verlassen, ganz synchron: Pixel ungesicherter Ebenen als data-URL, der Server legt sie ab.
+   *  toBlob käme erst nach der Rückfrage, und solange sie steht, hält Chrome das Skript an (→ P-01). */
+  function urgent(): { state: unknown } | null {
+    if (!docW || !layers.length) return null;
+    const inline = (c: HTMLCanvasElement) => ({ kind: 'inline', data: c.toDataURL('image/png') });
+    return {
+      state: { width: docW, height: docH, layers: layers.map((l) => entry(savedMeta(l), l.src ?? (l.kind === 'image' && l.canvas ? inline(l.canvas) : null),
+        l.mask ? maskSaved.get(l.mask) ?? inline(l.mask) : null)) },
+    };
   }
   async function saveNow(): Promise<Generation> {
     status.textContent = t('ie.saving');
@@ -994,16 +1013,25 @@ export function imageEditView(onToEdit: (g: Generation) => void, cutouts: { name
     const small = canvasOf(Math.max(1, Math.round(docW * s)), Math.max(1, Math.round(docH * s)));
     compose(ctx2d(small), s);
     const thumb = small.toDataURL('image/jpeg', 0.85);
-    const state = await pack(async (b) => ({ kind: 'project', id: await up(b) }), () => true);
+    const state = await pack(async (b) => ({ kind: 'project', id: await up(b) }), () => true, true);
     return { state, thumb };
   }
   /** Der Server fand genannte Ebenen-Dateien nicht (z. B. nach Rückgängig über ein Speichern hinweg): beim nächsten Mal neu hochladen. */
-  function missingFiles(names: string[]) {
+  function missingFiles(names: string[]): boolean {
+    let again = false;
     for (const l of layers) {
-      if (l.src?.kind === 'project' && names.includes(l.src.id)) l.src = null;
+      // ein Platzhalter hat keine Pixel zum Nachladen: seine Quelle bleibt genannt, sonst fiele er beim Laden weg
+      if (l.canvas && l.src?.kind === 'project' && names.includes(l.src.id)) {
+        l.src = null;
+        again = true;
+      }
       const m = l.mask ? maskSaved.get(l.mask) : undefined;
-      if (l.mask && m?.kind === 'project' && names.includes(m.id)) maskSaved.delete(l.mask);
+      if (l.mask && m?.kind === 'project' && names.includes(m.id)) {
+        maskSaved.delete(l.mask);
+        again = true;
+      }
     }
+    return again;
   }
   toEditBtn.addEventListener('click', () => {
     error.textContent = '';
@@ -1022,11 +1050,12 @@ export function imageEditView(onToEdit: (g: Generation) => void, cutouts: { name
     if (!p) return void (error.textContent = t('ie.badProject'));
     guard(openProject(p, g, () => '').then(() => { status.textContent = t('ie.opened'); }));
   }
-  /** Ebenen laden; fileUrl löst Quellen im Projektordner auf. Fehlende Ebenen werden gemeldet, die übrigen bleiben. */
+  /** Ebenen laden; fileUrl löst Quellen im Projektordner auf. Fehlt eine Quelle, bleibt die Ebene als Platzhalter und wird gemeldet. */
   function openProject(p: EditProject, g: Generation | null, fileUrl: (name: string) => string): Promise<void> {
     return (async () => {
       const loaded: Layer[] = [];
       const lost: string[] = [];
+      const kept: string[] = [];
       for (const { mask: ms, ...l } of p.layers) {
         // Fehlt die Maske, bleibt die Ebene ungemaskt und wird gemeldet
         let mask: HTMLCanvasElement | null = null;
@@ -1051,7 +1080,9 @@ export function imageEditView(onToEdit: (g: Generation) => void, cutouts: { name
           const canvas = await bitmap(src.kind === 'output' ? imageUrl(src.id, 'full') : src.kind === 'project' ? fileUrl(src.id) : inputUrl(src.id));
           loaded.push(layerOf('image', l.name, { ...l, canvas, src, mask }));
         } catch {
-          lost.push(l.name || '?');
+          // Quelle, Lage und Einstellungen bleiben und werden so gesichert, sonst wäre die Ebene beim nächsten Sichern endgültig weg (→ P-04)
+          loaded.push(layerOf('image', l.name, { ...l, canvas: null, src, mask }));
+          kept.push(l.name || '?');
         }
       }
       sel = null;
@@ -1069,7 +1100,7 @@ export function imageEditView(onToEdit: (g: Generation) => void, cutouts: { name
       }
       dirty = false;
       lastSaved = g;
-      if (lost.length) error.textContent = t('ie.lost', { names: lost.join(', ') });
+      error.textContent = [kept.length ? t('ie.placeholder', { names: kept.join(', ') }) : '', lost.length ? t('ie.lost', { names: lost.join(', ') }) : ''].filter(Boolean).join(' · ');
     })();
   }
   /** Leere Fläche ohne Verlauf (neues Projekt). */
@@ -1146,8 +1177,6 @@ export function imageEditView(onToEdit: (g: Generation) => void, cutouts: { name
     view.classList.remove('grab');
   });
   window.addEventListener('blur', () => { space = false; view.classList.remove('grab'); });
-  // Bitmaps liegen nur im Speicher: vor dem Schließen warnen, solange Ungespeichertes da ist
-  window.addEventListener('beforeunload', (e) => { if (dirty && layers.length) e.preventDefault(); });
 
   // --- Links: Einstellungen ---
   const settings = h('div', { class: 'section ie-settings hidden' });
@@ -1270,7 +1299,8 @@ export function imageEditView(onToEdit: (g: Generation) => void, cutouts: { name
       const editing = l === active && onMask;
       const eye = h('button', { type: 'button', class: `ie-eye${l.visible ? ' on' : ''}`, title: t('ie.visible') }, l.visible ? '●' : '○');
       eye.addEventListener('click', (e) => { e.stopPropagation(); change(() => { l.visible = !l.visible; }); });
-      const pic: HTMLElement = l.kind === 'image' ? thumb(() => l.canvas, '#2a2e35')
+      const pic: HTMLElement = l.kind === 'image' && !l.canvas ? h('span', { class: 'ie-thumb ie-thumb-icon', title: t('ie.placeholderTitle') }, '?')
+        : l.kind === 'image' ? thumb(() => l.canvas, '#2a2e35')
         : l.kind === 'fill' ? h('span', { class: 'ie-thumb', style: `background:${l.color}` })
         : h('span', { class: 'ie-thumb ie-thumb-icon' }, icon(ICONS.adjust));
       // Rahmen zeigt, was Pinsel und Radierer treffen: die Ebene oder ihre Maske
@@ -1535,7 +1565,7 @@ export function imageEditView(onToEdit: (g: Generation) => void, cutouts: { name
   drawHistory();
   fit();
   return {
-    settings, stage, add, open, save, snapshot, missingFiles, reset,
+    settings, stage, add, open, save, snapshot, missingFiles, urgent, reset,
     loadProject: (state, fileUrl) => {
       const p = parseEditProject(state, true);
       if (!p) return Promise.reject(new Error(t('ie.badProject')));

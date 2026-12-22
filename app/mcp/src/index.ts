@@ -72,7 +72,7 @@ Edit strength (denoise, 0.8 to 1): 1 is the free edit, below that the edit start
 perspective. Around 0.9 turns a 3D render into a photo without rebuilding it; below 0.85 hardly anything changes.
 Call list_models first to see models, fields and option names. Prefer English prompts. Tell the user the gallery ids and links.`;
 
-const server = new McpServer({ name: 'brennglas', version: '0.19.0' }, { instructions: INSTRUCTIONS });
+const server = new McpServer({ name: 'brennglas', version: '0.19.1' }, { instructions: INSTRUCTIONS });
 
 const text = (t: string): CallToolResult => ({ content: [{ type: 'text', text: t }] });
 const fail = (e: unknown): CallToolResult => ({ content: [{ type: 'text', text: (e as Error).message }], isError: true });
@@ -636,7 +636,7 @@ server.registerTool('concat_videos', {
       at: z.number().min(0).describe('Second of the film where it appears'),
       len: z.number().min(0.2).max(600).optional().describe('How long it stays; default 3 to 4 s'),
       font: z.enum(TEXT_FONTS).optional(),
-      size: z.number().min(0.02).max(0.3).optional().describe('Letter height as a share of the picture height'),
+      size: z.number().min(0.02).max(0.3).optional().describe('Letter height as a share of the picture\x27s short side (the height in 16:9 and 1:1, the width in 9:16)'),
       color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional().describe('Text colour as #rrggbb'),
       bg: z.string().regex(/^#[0-9a-fA-F]{6}$/).nullable().optional().describe('title: colour of a full title card; lower/sub: colour of the bar behind; null = none'),
       align: z.enum(TEXT_ALIGNS).optional(),

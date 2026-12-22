@@ -12,7 +12,7 @@ import type { Workflow } from '../comfy/workflow.ts';
 import { concatClips, frameAt, probe, sourceFrame, type ConcatOptions } from '../clips.ts';
 import { frameCount, saveVideoInput, videoInputPath } from '../video-input.ts';
 import { isVideoFile, videoStem } from '../video-plan.ts';
-import { PlanError, TRANSITIONS, type CutFormat, type Join, type ShotEdit, type Transition } from '../concat-plan.ts';
+import { PlanError, posterAt, TRANSITIONS, type CutFormat, type Join, type ShotEdit, type Transition } from '../concat-plan.ts';
 import {
   deleteFigure, deleteGeneration, figureUsing, finishDone, getChain, getFigure, getRow, insertFigure, insertGeneration, listFigures, listGenerations,
   licenseAcked, refsOf, setFavorite, setLicenseAck, toApi, durationStats, updateFigure, usedWorkflows, type DB,
@@ -20,8 +20,8 @@ import {
 import { makeSheet as makeSheetOf, SheetError, sheetProblem } from '../figures.ts';
 import { addClient, broadcast } from '../events.ts';
 import { cropRegion, inputPaths, saveInput, saveOutput } from '../images.ts';
-import { exportFileName, exportProject, importProject } from '../project-io.ts';
-import { deleteProject, listProjects, parseProject, projectFile, projectId, projectsDir, projectsUsing, readProject, saveProjectFile, tidyProjectFiles, writeProject } from '../projects.ts';
+import { exportFileName, exportMissing, exportProject, importProject } from '../project-io.ts';
+import { deleteProject, freeName, inlineFiles, listProjects, parseProject, projectFile, projectId, projectsDir, projectsUsing, readProject, saveProjectFile, tidyProjectFiles, writeProject } from '../projects.ts';
 import { BadRequest, type Jobs } from '../jobs.ts';
 import { licenseKey, missingFiles, type Model } from '../models.ts';
 import type { Loras } from '../loras.ts';
@@ -454,6 +454,8 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
     } catch {
       // ohne Vorschaubild speichern, der Stand zählt
     }
+    if (!existsSync(join(projectsDir(dataDir), `${id}.json`))) p.name = freeName(dataDir, p.kind, p.name, id);
+    if (p.kind === 'image') p.state = inlineFiles(dataDir, id, p.state);
     writeProject(dataDir, p, thumb);
     const missing = p.kind === 'image' ? tidyProjectFiles(dataDir, id, typeof b.from === 'string' ? b.from : undefined) : [];
     return { id, name: p.name, updated: p.updated, missing };
@@ -473,7 +475,10 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
   // Projekt als eine Datei (→ plan_projekte Phase 2)
   app.get('/api/projects/:id/export', async (req, reply) => {
     try {
-      const { name, zip } = exportProject(db, dataDir, (req.params as { id: string }).id);
+      const id = (req.params as { id: string }).id;
+      // ?check=1: nur sagen, welche Quellen fehlen und nicht in die Datei kämen
+      if ((req.query as { check?: string }).check === '1') return { missing: exportMissing(db, dataDir, id) };
+      const { name, zip } = exportProject(db, dataDir, id);
       const file = exportFileName(name);
       return reply.type('application/zip')
         .header('content-disposition', `attachment; filename="${file.replace(/[^\x20-\x7e]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(file)}`).send(zip);
@@ -621,9 +626,13 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
       if (still) return { still, ...(grade ? { grade } : {}), ...(frame ? { frame } : {}) };
       const volume = typeof e.volume === 'number' && Number.isFinite(e.volume) ? { volume: Math.min(2, Math.max(0, e.volume)) } : {};
       const fades = (k: 'fadeIn' | 'fadeOut' | 'soundStart' | 'soundEnd') => (typeof e[k] === 'number' && Number.isFinite(e[k]) && (e[k] as number) > 0 ? { [k]: Math.min(k === 'soundStart' || k === 'soundEnd' ? 1e5 : 10, e[k] as number) } : {});
-      return { ...n('start'), ...n('end'), ...n('speed'), ...(e.reverse === true ? { reverse: true } : {}), ...(grade ? { grade } : {}), ...(frame ? { frame } : {}), ...volume, ...fades('fadeIn'), ...fades('fadeOut'), ...fades('soundStart'), ...fades('soundEnd') };
+      return { ...n('start'), ...n('end'), ...n('speed'), ...(e.reverse === true ? { reverse: true } : {}), ...(grade ? { grade } : {}), ...(frame ? { frame } : {}), ...volume, ...(e.mute === true ? { mute: true } : {}), ...fades('fadeIn'), ...fades('fadeOut'), ...fades('soundStart'), ...fades('soundEnd') };
     }) : undefined;
     if (edits && edits.length !== ids.length) return reply.code(400).send({ error: `edits needs ${ids.length} entries, one per shot` });
+    // M der Spuren (→ plan_abnahme_nacharbeit S-07): clip rendert alle Shots stumm, music mischt die Audiospur nicht; gespeichert wird alles
+    const muteIn = body.mute;
+    if (muteIn !== undefined && (!muteIn || typeof muteIn !== 'object' || Array.isArray(muteIn))) return reply.code(400).send({ error: 'mute: { clip?: true, music?: true } expected' });
+    const mute = { clip: (muteIn as { clip?: unknown } | undefined)?.clip === true, music: (muteIn as { music?: unknown } | undefined)?.music === true };
     const grade = body.grade === undefined ? null : parseGrade(body.grade);
     if (body.grade !== undefined && !grade) return reply.code(400).send({ error: 'grade: { brightness, contrast, saturation, warmth, vignette, grain } expected' });
     const format: CutFormat = body.format === 'webm' ? 'webm' : 'mp4';
@@ -663,18 +672,20 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
     const id = randomUUID();
     const fadeIn = num('fadeIn', 0, 0, 5);
     const fadeOut = num('fadeOut', 0, 0, 5);
+    const shotVolume = num('shotVolume', 0.35, 0, 1);
+    const musicOpt = music ? { file: music, volume: num('musicVolume', 0.8, 0, 2), shotVolume } : null;
     const options: ConcatOptions = {
       fade, format, preview,
       ...(aspect ? { aspect } : {}),
       ...(joins ? { joins: joins as Join[] } : {}),
       ...(endJoin ? { endJoin } : {}),
-      ...(edits ? { edits } : {}),
+      ...(mute.clip ? { edits: ids.map((_, i): ShotEdit => ({ ...edits?.[i], mute: true })) } : edits ? { edits } : {}),
       ...(fadeIn ? { fadeIn } : {}),
       ...(fadeOut ? { fadeOut } : {}),
       ...(grade && gradeActive(grade) ? { grade } : {}),
       ...(endcard ? { endcard: { file: endcard, seconds: num('endcardSeconds', 2, 0.5, 10) } } : {}),
-      ...(music ? { music: { file: music, volume: num('musicVolume', 0.8, 0, 2), shotVolume: num('shotVolume', 0.35, 0, 1) } } : {}),
-      ...(audio.length ? { audio: audio.map((a) => ({ ...a, file: a.file as string })), shotVolume: num('shotVolume', 0.35, 0, 1) } : {}),
+      ...(musicOpt && !mute.music ? { music: musicOpt } : {}),
+      ...(audio.length && !mute.music ? { audio: audio.map((a) => ({ ...a, file: a.file as string })), shotVolume } : {}),
       ...(texts.length ? { texts } : {}),
       ...(logo ? { logo: { file: logo, scale: num('logoScale', 0.12, 0.03, 0.5), position } } : {}),
     };
@@ -703,8 +714,8 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
     try {
       mkdirSync(join(dataDir, 'videos'), { recursive: true });
       const plan = await concatClips(files as string[], options, join(dataDir, videoPath));
-      const saved = await saveOutput(dataDir, id, await frameAt(join(dataDir, videoPath), plan.duration / 2));
-      const extra = [options.grade && 'Grading', (music || audio.length) && 'Musik', texts.length && 'Text', logo && 'Logo', endcard && 'Endkarte'].filter(Boolean).join(', ');
+      const saved = await saveOutput(dataDir, id, await frameAt(join(dataDir, videoPath), posterAt(plan.shots.slice(0, files.length).map((s, i) => (edits?.[i]?.gap ? null : s)), plan.duration)));
+      const extra = [options.grade && 'Grading', !mute.music && (music || audio.length) && 'Musik', texts.length && 'Text', logo && 'Logo', endcard && 'Endkarte'].filter(Boolean).join(', ');
       insertGeneration(db, {
         id, workflow: 'concat', prompt: `Schnitt aus ${shots.length} Shot${shots.length === 1 ? '' : 's'}${extra ? ` mit ${extra}` : ''}`,
         params: {
@@ -713,8 +724,9 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
           ...(fadeIn ? { fadeIn } : {}), ...(fadeOut ? { fadeOut } : {}),
           ...(options.grade ? { grade: JSON.stringify(options.grade) } : {}),
           // Angaben wie gesendet (Galerie-ID statt Pfad), damit der Schnittplatz den Schnitt wieder öffnen kann
-          ...(options.music ? { music: options.music.file, musicVolume: options.music.volume, shotVolume: options.music.shotVolume } : {}),
-          ...(audio.length ? { audio: JSON.stringify(audio.map(({ file: _f, ...a }) => a)), shotVolume: options.shotVolume ?? 0.35 } : {}),
+          ...(musicOpt ? { music: musicOpt.file, musicVolume: musicOpt.volume, shotVolume } : {}),
+          ...(audio.length ? { audio: JSON.stringify(audio.map(({ file: _f, ...a }) => a)), shotVolume } : {}),
+          ...(mute.clip || mute.music ? { mute: JSON.stringify({ ...(mute.clip ? { clip: true } : {}), ...(mute.music ? { music: true } : {}) }) } : {}),
           ...(texts.length ? { texts: JSON.stringify(texts) } : {}),
           ...(options.logo ? { logo: String(body.logo), logoPosition: position, logoScale: options.logo.scale } : {}),
           ...(options.endcard ? { endcard: String(body.endcard), endcardSeconds: options.endcard.seconds } : {}),
