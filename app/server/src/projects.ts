@@ -4,8 +4,9 @@ import { join } from 'node:path';
 import type { ProjectInfo, ProjectKind } from '@brennglas/shared';
 import { PROJECT_KINDS, PROJECT_VERSION } from '@brennglas/shared';
 
-/** Projekte für Schnitt und Bildbearbeitung (→ plan_projekte): je Projekt <id>.json, daneben <id>.webp als Vorschaubild. */
-export interface ProjectFile { version: number; id: string; kind: ProjectKind; name: string; updated: number; state: unknown }
+/** Projekte für Schnitt und Bildbearbeitung (→ plan_projekte): je Projekt <id>.json, daneben <id>.webp als Vorschaubild.
+ *  seq = Zeitpunkt, zu dem der Browser den Stand aufnahm; fehlt in alten Dateien. */
+export interface ProjectFile { version: number; id: string; kind: ProjectKind; name: string; updated: number; state: unknown; seq?: number }
 
 const ID = /^[0-9a-f-]{36}$/;
 export const projectId = (id: string) => ID.test(id);
@@ -23,6 +24,7 @@ export function parseProject(raw: unknown): ProjectFile | null {
   return {
     version: typeof o.version === 'number' ? o.version : 1, id: o.id, kind: o.kind as ProjectKind, name: o.name.slice(0, 120),
     updated: typeof o.updated === 'number' ? o.updated : 0, state: o.state ?? null,
+    ...(typeof o.seq === 'number' && Number.isFinite(o.seq) ? { seq: o.seq } : {}),
   };
 }
 
@@ -46,14 +48,19 @@ export function writeProject(dataDir: string, p: ProjectFile, thumb?: Buffer): v
   }
 }
 
+/** true = danach ist das Projekt weg, auch wenn es das schon war; nur die Projektdatei entscheidet. */
 export function deleteProject(dataDir: string, id: string): boolean {
   if (!ID.test(id)) return false;
   const dir = projectsDir(dataDir);
-  const had = existsSync(join(dir, `${id}.json`));
   rmSync(join(dir, `${id}.json`), { force: true });
-  rmSync(join(dir, `${id}.webp`), { force: true });
-  rmSync(join(dir, id), { recursive: true, force: true });
-  return had;
+  try {
+    rmSync(join(dir, `${id}.webp`), { force: true });
+    rmSync(join(dir, id), { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  } catch (e) {
+    // gesperrt (Virenscanner, Explorer): lieber Waisen als ein Fehler für ein Projekt, das es nicht mehr gibt
+    console.warn('Projektordner nicht gelöscht:', id, (e as Error).message);
+  }
+  return true;
 }
 
 /** Ebenen-Pixel der Bildbearbeitung im eigenen Ordner des Projekts: nur dieses Projekt nutzt sie, darum darf es aufräumen. */
@@ -138,6 +145,25 @@ export function freeName(dataDir: string, kind: ProjectKind, name: string, id: s
     const next = `${base.slice(0, 120 - tail.length)}${tail}`;
     if (!taken.has(next)) return next;
   }
+}
+
+/** Sichern aus dem Browser (PUT): ein älter aufgenommener Stand überschreibt nie einen neueren – ein langsames Sichern kam sonst
+ *  nach dem vom Verlassen der Seite an. Ohne seq (alte Datei, alter Client) gilt wie bisher das Letzte. newer = seq des gespeicherten
+ *  Stands, nichts geschrieben. */
+export function storeProject(dataDir: string, p: ProjectFile, thumb?: Buffer, from?: string): { name: string; updated: number; missing: string[]; newer?: number } {
+  if (existsSync(join(projectsDir(dataDir), `${p.id}.json`))) {
+    let old: ProjectFile | null = null;
+    try {
+      old = readProject(dataDir, p.id);
+    } catch {
+      // beschädigt: der neue Stand ersetzt ihn
+    }
+    if (old?.seq !== undefined && p.seq !== undefined && p.seq < old.seq) return { name: old.name, updated: old.updated, missing: [], newer: old.seq };
+  } else p.name = freeName(dataDir, p.kind, p.name, p.id);
+  // erst nach der Prüfung: eingebettete Pixel eines verworfenen Stands blieben sonst als Waisen liegen
+  if (p.kind === 'image') p.state = inlineFiles(dataDir, p.id, p.state);
+  writeProject(dataDir, p, thumb);
+  return { name: p.name, updated: p.updated, missing: p.kind === 'image' ? tidyProjectFiles(dataDir, p.id, from) : [] };
 }
 
 /** Namen der Projekte, deren Inhalt token enthält (Galerie-ID oder Name einer hochgeladenen Datei). */

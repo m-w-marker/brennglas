@@ -1,12 +1,12 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import type { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import sharp from 'sharp';
-import { AUDIO_NAME, CUT_ASPECTS, PROJECT_KINDS, type ProjectKind, gradeActive, parseAudio, parseFrame, parseText, STILL_MAX, STILL_MIN, STILL_MOTIONS, type CutAspect, type StillMotion, MAX_EXTRA_VIEWS, parseClipGrade, parseEditProject, parseGrade, SHEET_IMPORT, sheetTemplateDefault, uploadedSheet } from '@brennglas/shared';
+import { AUDIO_NAME, CUT_ASPECTS, FX_KINDS, fxActive, GAP_MIN, PROJECT_KINDS, type ProjectKind, gradeActive, parseAudio, parseEffect, parseFrame, parseText, STILL_MAX, STILL_MIN, STILL_MOTIONS, type CutAspect, type StillMotion, MAX_EXTRA_VIEWS, parseClipGrade, parseEditProject, parseGrade, SHEET_IMPORT, sheetTemplateDefault, uploadedSheet } from '@brennglas/shared';
 import type { ClaudeConfig, FigureKind, FigureSheetRequest, GenerateRequest, ImageSource, ModelInfo, UploadResult, WorkflowInfo } from '@brennglas/shared';
 import type { Workflow } from '../comfy/workflow.ts';
 import { concatClips, frameAt, probe, sourceFrame, type ConcatOptions } from '../clips.ts';
@@ -20,8 +20,8 @@ import {
 import { makeSheet as makeSheetOf, SheetError, sheetProblem } from '../figures.ts';
 import { addClient, broadcast } from '../events.ts';
 import { cropRegion, inputPaths, saveInput, saveOutput } from '../images.ts';
-import { exportFileName, exportMissing, exportProject, importProject } from '../project-io.ts';
-import { deleteProject, freeName, inlineFiles, listProjects, parseProject, projectFile, projectId, projectsDir, projectsUsing, readProject, saveProjectFile, tidyProjectFiles, writeProject } from '../projects.ts';
+import { exportFileName, exportMissing, exportProject, importProject, storeHashed } from '../project-io.ts';
+import { deleteProject, listProjects, parseProject, projectFile, projectId, projectsDir, projectsUsing, readProject, saveProjectFile, storeProject, writeProject } from '../projects.ts';
 import { BadRequest, type Jobs } from '../jobs.ts';
 import { licenseKey, missingFiles, type Model } from '../models.ts';
 import type { Loras } from '../loras.ts';
@@ -196,9 +196,8 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
     if (!ext || !Buffer.isBuffer(req.body) || req.body.length === 0) {
       return reply.code(415).send({ error: 'Expects an audio file (mp3, wav, m4a, aac, flac, ogg)' });
     }
-    mkdirSync(join(dataDir, 'audio'), { recursive: true });
     const file = join(dataDir, 'audio', `${createHash('sha256').update(req.body).digest('hex').slice(0, 32)}.${ext}`);
-    if (!existsSync(file)) writeFileSync(file, req.body);
+    storeHashed(file, req.body);
     return { path: file };
   });
   // Musik für die Live-Wiedergabe im Schnitt; nur Namen wie beim Hochladen, kein Pfad
@@ -438,10 +437,11 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
     return reply.type('image/webp').header('cache-control', 'no-cache').send(readFileSync(file));
   });
   // Speichern: ganzer Stand; thumb = Bild als data-URL oder thumbFrom = Galerie-ID, deren Vorschaubild es wird
-  app.put('/api/projects/:id', { bodyLimit: 32 * 1024 * 1024 }, async (req, reply) => {
+  // 256 MB: beim Verlassen gehen ungesicherte Ebenen als data-URL mit (4-MP-Foto ≈ 8 MB), 32 MB reichten nur für ~4 (Audit 22.12.)
+  app.put('/api/projects/:id', { bodyLimit: 256 * 1024 * 1024 }, async (req, reply) => {
     const id = (req.params as { id: string }).id;
-    const b = (req.body ?? {}) as { kind?: unknown; name?: unknown; state?: unknown; thumb?: unknown; thumbFrom?: unknown; from?: unknown };
-    const p = parseProject({ id, kind: b.kind, name: typeof b.name === 'string' ? b.name.trim() || 'Untitled' : b.name, state: b.state, updated: Date.now() });
+    const b = (req.body ?? {}) as { kind?: unknown; name?: unknown; state?: unknown; thumb?: unknown; thumbFrom?: unknown; from?: unknown; seq?: unknown };
+    const p = parseProject({ id, kind: b.kind, name: typeof b.name === 'string' ? b.name.trim() || 'Untitled' : b.name, state: b.state, updated: Date.now(), seq: b.seq });
     if (!p || b.state === undefined) return reply.code(400).send({ error: 'kind (cut | image), name and state expected' });
     let thumb: Buffer | undefined;
     try {
@@ -454,11 +454,8 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
     } catch {
       // ohne Vorschaubild speichern, der Stand zählt
     }
-    if (!existsSync(join(projectsDir(dataDir), `${id}.json`))) p.name = freeName(dataDir, p.kind, p.name, id);
-    if (p.kind === 'image') p.state = inlineFiles(dataDir, id, p.state);
-    writeProject(dataDir, p, thumb);
-    const missing = p.kind === 'image' ? tidyProjectFiles(dataDir, id, typeof b.from === 'string' ? b.from : undefined) : [];
-    return { id, name: p.name, updated: p.updated, missing };
+    // ab hier ohne await: Prüfen und Schreiben dürfen sich nicht mit einem zweiten Sichern verschränken
+    return { id, ...storeProject(dataDir, p, thumb, typeof b.from === 'string' ? b.from : undefined) };
   });
   // Ebenen-Pixel der Bildbearbeitung (PNG); die Antwort ist der Name, den der Stand als { kind: 'project', id } nennt
   app.post('/api/projects/:id/files', { bodyLimit: MAX_UPLOAD }, async (req, reply) => {
@@ -510,7 +507,7 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
     return { ok: true };
   });
   app.delete('/api/projects/:id', async (req, reply) => {
-    return deleteProject(dataDir, (req.params as { id: string }).id) ? { ok: true } : reply.code(404).send({ error: 'Project not found' });
+    return deleteProject(dataDir, (req.params as { id: string }).id) ? { ok: true } : reply.code(400).send({ error: 'Bad project id' });
   });
 
   app.patch('/api/generations/:id', async (req, reply) => {
@@ -611,8 +608,8 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
     if (endJoin === null) return reply.code(400).send({ error: 'endJoin: { duration, type } expected' });
     const edits = Array.isArray(body.edits) ? body.edits.map((x): ShotEdit => {
       const e = (x ?? {}) as Record<string, unknown>;
-      // Lücke: ohne ID, schwarz
-      if (typeof e.gap === 'number' && Number.isFinite(e.gap)) return { still: { seconds: Math.min(600, Math.max(0.04, e.gap)), motion: 'none' }, gap: true };
+      // Lücke: ohne ID, schwarz; so kurz wie im Zeitstrahl (GAP_MIN), sonst rückte alles danach ein Bild später
+      if (typeof e.gap === 'number' && Number.isFinite(e.gap)) return { still: { seconds: Math.min(600, Math.max(GAP_MIN, e.gap)), motion: 'none' }, gap: true };
       const n = (k: string) => (typeof e[k] === 'number' && Number.isFinite(e[k]) ? { [k]: e[k] as number } : {});
       const grade = parseClipGrade(e.grade);
       const frame = parseFrame(e.frame);
@@ -625,14 +622,21 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
       } : null;
       if (still) return { still, ...(grade ? { grade } : {}), ...(frame ? { frame } : {}) };
       const volume = typeof e.volume === 'number' && Number.isFinite(e.volume) ? { volume: Math.min(2, Math.max(0, e.volume)) } : {};
-      const fades = (k: 'fadeIn' | 'fadeOut' | 'soundStart' | 'soundEnd') => (typeof e[k] === 'number' && Number.isFinite(e[k]) && (e[k] as number) > 0 ? { [k]: Math.min(k === 'soundStart' || k === 'soundEnd' ? 1e5 : 10, e[k] as number) } : {});
+      // soundStart/soundEnd negativ = J/L-Schnitt; zu weit kappt der Plan an der Quelle wie live (soundReach), statt den Schnitt abzulehnen
+      const fades = (k: 'fadeIn' | 'fadeOut' | 'soundStart' | 'soundEnd') => {
+        const v = e[k];
+        if (typeof v !== 'number' || !Number.isFinite(v)) return {};
+        if (k === 'soundStart' || k === 'soundEnd') return v !== 0 ? { [k]: Math.min(1e5, Math.max(-1e5, v)) } : {};
+        return v > 0 ? { [k]: Math.min(10, v) } : {};
+      };
       return { ...n('start'), ...n('end'), ...n('speed'), ...(e.reverse === true ? { reverse: true } : {}), ...(grade ? { grade } : {}), ...(frame ? { frame } : {}), ...volume, ...(e.mute === true ? { mute: true } : {}), ...fades('fadeIn'), ...fades('fadeOut'), ...fades('soundStart'), ...fades('soundEnd') };
     }) : undefined;
     if (edits && edits.length !== ids.length) return reply.code(400).send({ error: `edits needs ${ids.length} entries, one per shot` });
     // M der Spuren (→ plan_abnahme_nacharbeit S-07): clip rendert alle Shots stumm, music mischt die Audiospur nicht; gespeichert wird alles
     const muteIn = body.mute;
-    if (muteIn !== undefined && (!muteIn || typeof muteIn !== 'object' || Array.isArray(muteIn))) return reply.code(400).send({ error: 'mute: { clip?: true, music?: true } expected' });
-    const mute = { clip: (muteIn as { clip?: unknown } | undefined)?.clip === true, music: (muteIn as { music?: unknown } | undefined)?.music === true };
+    if (muteIn !== undefined && (!muteIn || typeof muteIn !== 'object' || Array.isArray(muteIn))) return reply.code(400).send({ error: 'mute: { clip?: true, music?: true, fx1?: true, fx2?: true } expected' });
+    const mo = (muteIn ?? {}) as Record<string, unknown>;
+    const mute = { clip: mo.clip === true, music: mo.music === true, fx1: mo.fx1 === true, fx2: mo.fx2 === true };
     const grade = body.grade === undefined ? null : parseGrade(body.grade);
     if (body.grade !== undefined && !grade) return reply.code(400).send({ error: 'grade: { brightness, contrast, saturation, warmth, vignette, grain } expected' });
     const format: CutFormat = body.format === 'webm' ? 'webm' : 'mp4';
@@ -660,12 +664,23 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
     const logo = fileOf(body.logo, true);
     const endcard = fileOf(body.endcard, true);
     const music = fileOf(body.music, false);
+    const over = ([['effects', 200], ['texts', 100], ['audio', 50]] as const).flatMap(([k, max]) => {
+      const list = body[k];
+      // im Schnittplatz geöffnet wird music zum ersten Audioclip: dort wären es sonst zu viele
+      const n = (Array.isArray(list) ? list.length : 0) + (k === 'audio' && music ? 1 : 0);
+      return n > max ? [`${k}${k === 'audio' && music ? ' (with music)' : ''}: ${n} clips, at most ${max} allowed`] : [];
+    });
+    if (over.length) return reply.code(400).send({ error: `Too many clips in the cut – ${over.join('; ')}` });
     // Audiospur und Texte: was der Parser verwirft, würde still fehlen – darum ablehnen
-    const audioIn = Array.isArray(body.audio) ? body.audio.slice(0, 50).map(parseAudio) : [];
+    const audioIn = Array.isArray(body.audio) ? body.audio.map(parseAudio) : [];
     const audio = audioIn.flatMap((a) => (a ? [{ ...a, file: fileOf(a.path, false) }] : []));
-    const textsIn = Array.isArray(body.texts) ? body.texts.slice(0, 100).map(parseText) : [];
+    const textsIn = Array.isArray(body.texts) ? body.texts.map(parseText) : [];
     if (audioIn.includes(null) || textsIn.includes(null)) return reply.code(400).send({ error: 'audio: { path, at, start, end, volume, fadeIn, fadeOut }, texts: { text, style, at, len, … } expected' });
     const texts = textsIn.filter((x) => x !== null);
+    const fxIn = Array.isArray(body.effects) ? body.effects.map(parseEffect) : [];
+    if (fxIn.includes(null)) return reply.code(400).send({ error: `effects: { kind: ${FX_KINDS.join(' | ')}, track: 0 | 1, at, len, strength, … } expected` });
+    const effects = fxIn.filter((x) => x !== null);
+    const fxOn = fxActive(effects, mute);
     const kaputt = [logo === null && 'logo', endcard === null && 'endcard', music === null && 'music', audio.some((a) => !a.file) && 'audio'].filter(Boolean);
     if (kaputt.length) return reply.code(400).send({ error: `Not found or wrong format: ${kaputt.join(', ')}` });
     const position = ['tl', 'tr', 'bl', 'br'].includes(String(body.logoPosition)) ? (body.logoPosition as 'tl' | 'tr' | 'bl' | 'br') : 'br';
@@ -687,6 +702,7 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
       ...(musicOpt && !mute.music ? { music: musicOpt } : {}),
       ...(audio.length && !mute.music ? { audio: audio.map((a) => ({ ...a, file: a.file as string })), shotVolume } : {}),
       ...(texts.length ? { texts } : {}),
+      ...(fxOn.length ? { effects: fxOn } : {}),
       ...(logo ? { logo: { file: logo, scale: num('logoScale', 0.12, 0.03, 0.5), position } } : {}),
     };
     // Vorschau: nicht in die Galerie, immer nur die letzte bleibt liegen
@@ -715,7 +731,7 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
       mkdirSync(join(dataDir, 'videos'), { recursive: true });
       const plan = await concatClips(files as string[], options, join(dataDir, videoPath));
       const saved = await saveOutput(dataDir, id, await frameAt(join(dataDir, videoPath), posterAt(plan.shots.slice(0, files.length).map((s, i) => (edits?.[i]?.gap ? null : s)), plan.duration)));
-      const extra = [options.grade && 'Grading', !mute.music && (music || audio.length) && 'Musik', texts.length && 'Text', logo && 'Logo', endcard && 'Endkarte'].filter(Boolean).join(', ');
+      const extra = [options.grade && 'Grading', !mute.music && (music || audio.length) && 'Musik', texts.length && 'Text', fxOn.length && 'Effekten', logo && 'Logo', endcard && 'Endkarte'].filter(Boolean).join(', ');
       insertGeneration(db, {
         id, workflow: 'concat', prompt: `Schnitt aus ${shots.length} Shot${shots.length === 1 ? '' : 's'}${extra ? ` mit ${extra}` : ''}`,
         params: {
@@ -726,8 +742,9 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
           // Angaben wie gesendet (Galerie-ID statt Pfad), damit der Schnittplatz den Schnitt wieder öffnen kann
           ...(musicOpt ? { music: musicOpt.file, musicVolume: musicOpt.volume, shotVolume } : {}),
           ...(audio.length ? { audio: JSON.stringify(audio.map(({ file: _f, ...a }) => a)), shotVolume } : {}),
-          ...(mute.clip || mute.music ? { mute: JSON.stringify({ ...(mute.clip ? { clip: true } : {}), ...(mute.music ? { music: true } : {}) }) } : {}),
+          ...(Object.values(mute).some(Boolean) ? { mute: JSON.stringify(Object.fromEntries(Object.entries(mute).filter(([, v]) => v))) } : {}),
           ...(texts.length ? { texts: JSON.stringify(texts) } : {}),
+          ...(effects.length ? { effects: JSON.stringify(effects) } : {}),
           ...(options.logo ? { logo: String(body.logo), logoPosition: position, logoScale: options.logo.scale } : {}),
           ...(options.endcard ? { endcard: String(body.endcard), endcardSeconds: options.endcard.seconds } : {}),
         },

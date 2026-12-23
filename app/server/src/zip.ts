@@ -4,12 +4,13 @@ import { crc32, deflateRawSync, inflateRawSync } from 'node:zlib';
 // grenze: kein ZIP64, ganze Datei im Speicher; ab Exporten über 4 GB (viele lange Videos) auf ZIP64 und Streams umstellen
 export interface ZipEntry { name: string; data: Buffer }
 
-/** Name im Archiv: nur relative Pfade mit /, nichts nach oben, kein Laufwerk. */
+/** Name im Archiv: nur relative Pfade mit /, nichts nach oben, kein Doppelpunkt (Laufwerk, unter NTFS sonst ein versteckter Datenstrom). */
 export function zipNameOk(name: string): boolean {
-  return !!name && !name.startsWith('/') && !/^[a-zA-Z]:/.test(name) && !name.includes('\\') && !name.split('/').some((p) => p === '..' || p === '');
+  return !!name && !name.startsWith('/') && !name.includes(':') && !name.includes('\\') && !name.split('/').some((p) => p === '..' || p === '');
 }
 
 const PACKED = /\.(png|webp|jpe?g|mp4|webm|mov|mkv|mp3|m4a|aac|ogg|flac)$/i;
+const MAX_UNPACKED = 5 * 1024 ** 3;
 
 export function zipWrite(entries: ZipEntry[], opts: { deflate?: boolean } = {}): Buffer {
   const parts: Buffer[] = [];
@@ -71,6 +72,7 @@ export function zipRead(buf: Buffer): Map<string, Buffer> {
   const count = buf.readUInt16LE(eocd + 10);
   let at = buf.readUInt32LE(eocd + 16);
   const out = new Map<string, Buffer>();
+  let total = 0;
   for (let k = 0; k < count; k++) {
     if (buf.readUInt32LE(at) !== 0x02014b50) throw new Error('Damaged ZIP directory');
     const method = buf.readUInt16LE(at + 10);
@@ -85,6 +87,8 @@ export function zipRead(buf: Buffer): Map<string, Buffer> {
     at += 46 + nameLen + extra + comment;
     if (name.endsWith('/')) continue;
     if (!zipNameOk(name)) throw new Error(`Bad name in archive: ${name}`);
+    // auch ehrlich angegebene Größen deckeln, sonst entpackten 65535 Einträge je 4 GB; ein Export hat 4 GB, gepackt ist nur das JSON
+    if ((total += usize) > MAX_UNPACKED) throw new Error('Archive too large when unpacked');
     const start = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28);
     const raw = buf.subarray(start, start + size);
     // höchstens die angegebene Größe entpacken: eine präparierte Datei (ZIP-Bombe) brächte sonst den Server um seinen Speicher

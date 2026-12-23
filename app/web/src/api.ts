@@ -35,6 +35,9 @@ async function json<T>(res: Response): Promise<T> {
   return body;
 }
 
+/** Bytes der laufenden keepalive-Anfragen (Grenze 64 KiB für alle zusammen). */
+let keepBytes = 0;
+
 export const api = {
   workflows: () => fetch('/api/workflows').then((r) => json<WorkflowInfo[]>(r)),
   models: () => fetch('/api/models').then((r) => json<ModelInfo[]>(r)),
@@ -81,18 +84,24 @@ export const api = {
     return json<{ ok: true }>(r);
   }),
   projects: (kind: ProjectKind) => fetch(`/api/projects?kind=${kind}`).then((r) => json<ProjectInfo[]>(r)),
-  project: (id: string) => fetch(`/api/projects/${id}`).then((r) => json<{ id: string; kind: ProjectKind; name: string; updated: number; state: unknown }>(r)),
-  /** leaving: beim Verlassen der Seite; keepalive übersteht das Entladen, geht aber nur bis 64 KB. */
-  saveProject: (id: string, body: { kind: ProjectKind; name: string; state: unknown; thumb?: string; thumbFrom?: string; from?: string }, opts: { signal?: AbortSignal; leaving?: boolean } = {}) => {
+  project: (id: string) => fetch(`/api/projects/${id}`).then((r) => json<{ id: string; kind: ProjectKind; name: string; updated: number; state: unknown; seq?: number }>(r)),
+  /** leaving: beim Verlassen der Seite; keepalive übersteht das Entladen, geht aber nur bis 64 KB.
+   *  seq = Zeitpunkt der Aufnahme; ist der gespeicherte Stand neuer, schreibt der Server nichts und nennt dessen seq in newer. */
+  saveProject: (id: string, body: { kind: ProjectKind; name: string; state: unknown; seq: number; thumb?: string; thumbFrom?: string; from?: string }, opts: { signal?: AbortSignal; leaving?: boolean } = {}) => {
     const text = JSON.stringify(body);
-    return fetch(`/api/projects/${id}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: text, signal: opts.signal, keepalive: !!opts.leaving && text.length < 60000 })
-      .then((r) => json<{ id: string; name: string; updated: number; missing: string[] }>(r));
+    // Bytes aller laufenden keepalive-Anfragen zusammen, darüber lehnt Chrome still ab (Umlaute, beide Leisten); ohne geht es vor der Rückfrage hinaus
+    const size = opts.leaving && text.length < 60000 ? new Blob([text]).size : Infinity;
+    const keepalive = keepBytes + size < 60000;
+    if (keepalive) keepBytes += size;
+    return fetch(`/api/projects/${id}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: text, signal: opts.signal, keepalive })
+      .finally(() => { if (keepalive) keepBytes -= size; })
+      .then((r) => json<{ id: string; name: string; updated: number; missing: string[]; newer?: number }>(r));
   },
-  renameProject: (id: string, name: string) =>
-    fetch(`/api/projects/${id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name }) }).then((r) => json<{ ok: true }>(r)),
+  renameProject: (id: string, name: string, signal?: AbortSignal) =>
+    fetch(`/api/projects/${id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name }), signal }).then((r) => json<{ ok: true }>(r)),
   importProject: (file: File) =>
     fetch('/api/projects/import', { method: 'POST', headers: { 'content-type': 'application/zip' }, body: file }).then((r) => json<{ id: string; name: string; kind: ProjectKind }>(r)),
-  deleteProject: (id: string) => fetch(`/api/projects/${id}`, { method: 'DELETE' }).then((r) => json<{ ok: true }>(r)),
+  deleteProject: (id: string, signal?: AbortSignal) => fetch(`/api/projects/${id}`, { method: 'DELETE', signal }).then((r) => json<{ ok: true }>(r)),
   projectFile: (id: string, png: Blob, signal?: AbortSignal) =>
     fetch(`/api/projects/${id}/files`, { method: 'POST', headers: { 'content-type': 'image/png' }, body: png, signal }).then((r) => json<{ id: string }>(r)),
   /** Quellen, die fehlen und darum nicht in die Exportdatei kommen. */

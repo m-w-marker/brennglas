@@ -602,19 +602,191 @@ export interface KeepOps<S, J> {
   grow(d: number): number;
 }
 export const GAP_MIN = 0.02;
-/** Hörbarer Teil des Clip-Tons (→ plan_schnitt_ausbau Phase 1b): von a bis b Sekunden im Shot, Blenden darin; Server und Live rechnen damit. */
+/** Hörbarer Teil des Clip-Tons (→ plan_schnitt_ausbau Phase 1b): von a bis b Sekunden im Shot, Blenden darin; Server und Live rechnen damit.
+ *  soundStart/soundEnd negativ = J/L-Schnitt (Phase 7): Ton beginnt vor dem Bild bzw. endet nach ihm, so weit reach Quelle hat. */
 export interface SoundCut { soundStart?: number; soundEnd?: number; fadeIn?: number; fadeOut?: number }
-export function soundWindow(len: number, c: SoundCut): { a: number; b: number; fi: number; fo: number } {
-  const a = Math.min(Math.max(0, c.soundStart ?? 0), Math.max(0, len - 0.1));
-  const b = Math.max(a + 0.1, len - Math.max(0, c.soundEnd ?? 0));
-  const room = Math.min(len, b) - a;
-  return { a, b: Math.min(len, b), fi: Math.min(Math.max(0, c.fadeIn ?? 0), room), fo: Math.min(Math.max(0, c.fadeOut ?? 0), room) };
+/** Quelle vor dem Ausschnitt-Anfang und hinter seinem Ende, in Filmsekunden (→ plan_schnitt_ausbau Phase 7). */
+export interface SoundReach { before: number; after: number }
+const NO_REACH: SoundReach = { before: Infinity, after: Infinity };
+/** Wie weit der Ton eines Shots über sein Bild hinaus reichen kann: Quelle mit Tempo; rückwärts, Standbild und Lücke haben keinen Ton. */
+export function soundReach(s: { start?: number; end?: number | null; speed?: number; reverse?: boolean; still?: unknown; gap?: unknown }, duration: number): SoundReach {
+  if (s.reverse || s.still || s.gap) return { before: 0, after: 0 };
+  const v = s.speed ?? 1;
+  return { before: Math.max(0, s.start ?? 0) / v, after: Math.max(0, duration - (s.end ?? duration)) / v };
 }
-/** Lautstärke-Faktor des Clip-Tons an Sekunde x im Shot: 0 außerhalb des hörbaren Teils, lineare Blenden darin. */
-export function soundGain(x: number, len: number, c: SoundCut): number {
-  const { a, b, fi, fo } = soundWindow(len, c);
+/** a/b dürfen vor 0 bzw. hinter len liegen (J/L), höchstens um reach; ohne reach unbegrenzt. Werte ≥ 0 rechnen wie vor Phase 7. */
+export function soundWindow(len: number, c: SoundCut, reach: SoundReach = NO_REACH): { a: number; b: number; fi: number; fo: number } {
+  const a = Math.min(Math.max(-reach.before, c.soundStart ?? 0), Math.max(0, len - 0.1));
+  const top = len + Math.max(0, Math.min(reach.after, -(c.soundEnd ?? 0)));
+  const b = Math.min(top, Math.max(a + 0.1, len - Math.max(-reach.after, c.soundEnd ?? 0)));
+  const room = b - a;
+  return { a, b, fi: Math.min(Math.max(0, c.fadeIn ?? 0), room), fo: Math.min(Math.max(0, c.fadeOut ?? 0), room) };
+}
+/** Lautstärke-Faktor des Clip-Tons an Sekunde x im Shot (x < 0 oder > len bei J/L): 0 außerhalb des hörbaren Teils, lineare Blenden darin. */
+export function soundGain(x: number, len: number, c: SoundCut, reach?: SoundReach): number {
+  const { a, b, fi, fo } = soundWindow(len, c, reach);
   if (x < a || x > b) return 0;
-  return Math.max(0, Math.min(1, fi ? (x - a) / fi : 1, fo ? (b - x) / fo : 1));
+  return fadeRamps(x, a, b, fi, fo);
+}
+/** Ein- und Ausblende multipliziert wie zwei afade hintereinander im Server; überlappen sie, wäre min() in der Mitte 6 dB lauter. */
+function fadeRamps(x: number, a: number, b: number, fi: number, fo: number): number {
+  const ramp = (v: number) => Math.min(1, Math.max(0, v));
+  return (fi ? ramp((x - a) / fi) : 1) * (fo ? ramp((b - x) / fo) : 1);
+}
+/** Tonblende mit konstanter Leistung: Einblende-Faktor bei p (0 → 1), die Ausblende ist powerFade(1 − p); Quadratsumme stets 1 (ffmpeg curve=qsin). */
+export function powerFade(p: number): number {
+  return Math.sin(Math.min(1, Math.max(0, p)) * Math.PI / 2);
+}
+/** Ein Shot in der Tonrechnung, alles in Filmsekunden: at/len = Lage des Bilds (Endkarte mitzählen), cut null = ohne Ton (Lücke, Standbild,
+ *  rückwärts, stumm, Endkarte), muted = nur stumm geschaltet; reach aus soundReach, fehlt er, nur bis Filmanfang und -ende. Videos ohne
+ *  Tonspur zählen als Shot mit Ton. Gebaut wird er in soundShot. */
+export interface SoundShot { at: number; len: number; cut: SoundCut | null; muted?: true; reach?: SoundReach }
+interface SoundSource extends SoundCut { start?: number; end?: number | null; speed?: number; reverse?: boolean; still?: unknown; gap?: unknown; mute?: boolean; volume?: number }
+/** Klingt der Shot? none = hat keinen Ton (Lücke, Standbild, rückwärts), muted = stumm oder Pegel 0. Eine Regel für Server, Live und Zeitstrahl. */
+export function clipSound(s: SoundSource): 'on' | 'muted' | 'none' {
+  if (s.gap || s.still || s.reverse) return 'none';
+  return s.mute || s.volume === 0 ? 'muted' : 'on';
+}
+/** Shot für die Tonrechnung; null = Endkarte, ohne duration (Quelle noch unbekannt) kein reach. */
+export function soundShot(s: SoundSource | null | undefined, at: number, len: number, duration?: number | null): SoundShot {
+  const kind = s ? clipSound(s) : 'none';
+  return { at, len, cut: s && kind === 'on' ? s : null, ...(kind === 'muted' ? { muted: true } : {}), ...(s && duration ? { reach: soundReach(s, duration) } : {}) };
+}
+/** Tonblende an einem Schnitt: at = Tonschnitt-Stelle (Mitte), len = Länge (0 = harter Tonschnitt). */
+export interface SoundJoin { at: number; len: number }
+/** Tonblende an einer verschobenen Tonschnitt-Stelle bei hartem Bildschnitt, gegen Knacken. */
+export const SOUND_JOIN_MIN = 0.1;
+function filmWindow(s: SoundShot, cut: SoundCut, total: number): { a: number; b: number; fi: number; fo: number } {
+  const r = s.reach ?? NO_REACH;
+  return soundWindow(s.len, cut, { before: Math.min(r.before, s.at), after: Math.max(0, Math.min(r.after, total - s.at - s.len)) });
+}
+/** Je Schnitt k (zwischen Shot k und k+1) die Tonblende auf der Filmzeit (→ plan_schnitt_ausbau Phase 7); null = Stille dazwischen oder
+ *  kein Ton daneben. Tonblende = Überlappung der beiden Töne (gerollt: so lang wie die Bildblende), verschoben und hart mindestens 0,1 s.
+ *  Treffen sich L und J über Shots ohne Ton hinweg, steht dieselbe Tonblende am Schnitt hinter A und an dem vor B; eine Bildblende dort
+ *  behält ihre Länge. Neben einem stummen Clip blendet die verschobene Tonkante so, als klänge er. */
+export function soundJoins(shots: readonly SoundShot[], total: number): (SoundJoin | null)[] {
+  /** gap = so viel Stille zwischen beiden Tönen zählt noch als Treffen. */
+  const meet = (A: SoundShot, a: SoundCut, B: SoundShot, b: SoundCut, gap: number): (SoundJoin & { moved: boolean }) | null => {
+    const end = A.at + filmWindow(A, a, total).b;
+    const start = B.at + filmWindow(B, b, total).a;
+    if (end - start < -gap) return null;
+    const at = (end + start) / 2;
+    const moved = Math.abs(end - A.at - A.len) > 0.001 || Math.abs(start - B.at) > 0.001;
+    const len = Math.max(0, end - start, moved ? SOUND_JOIN_MIN : 0);
+    return { at, len: Math.min(len, 2 * at, 2 * (total - at)), moved };
+  };
+  const joins = shots.slice(1).map((B, k): SoundJoin | null => {
+    const A = shots[k] as SoundShot;
+    if (A.cut && B.cut) {
+      const m = meet(A, A.cut, B, B.cut, 0.001);
+      return m && { at: m.at, len: m.len };
+    }
+    const d = Math.max(0, A.at + A.len - B.at);
+    // daneben kein Ton: nur eine Kante am Bildrand blendet über die Bildblende aus bzw. ein; J/L in eine Lücke läuft voll hinein
+    const edge = A.cut ? filmWindow(A, A.cut, total).b === A.len : B.cut ? filmWindow(B, B.cut, total).a === 0 : false;
+    return d > 0 && edge ? { at: B.at + d / 2, len: d } : null;
+  });
+  const on = shots.flatMap((s, k) => (s.cut ? [k] : []));
+  on.forEach((k, n) => {
+    const q = on[n + 1];
+    if (q === undefined || q === k + 1) return;
+    const [A, B] = [shots[k], shots[q]] as [SoundShot, SoundShot];
+    // der Server rundet beide Clips für sich aufs Bildraster: was live aufeinandertrifft, liegt dort bis zu ein Bild auseinander
+    const m = meet(A, A.cut as SoundCut, B, B.cut as SoundCut, joins[k] || joins[q - 1] ? 0.001 : SOUND_JOIN_MIN);
+    if (!m?.moved) return;
+    // die längere Bildblende bliebe sonst nur bis zur Berührung stehen und spränge dann auf 0,1 s
+    const keep = (j: SoundJoin | null | undefined): SoundJoin => (j && j.len >= m.len ? j : { at: m.at, len: m.len });
+    [joins[k], joins[q - 1]] = [keep(joins[k]), keep(joins[q - 1])];
+  });
+  // erst nach den Treffen: eine Blende hier senkte sonst deren Toleranz
+  joins.forEach((j, k) => {
+    const [A, B] = [shots[k], shots[k + 1]] as [SoundShot, SoundShot];
+    if (j || !(A.cut ? B.muted : B.cut && A.muted)) return;
+    const d = Math.max(0, A.at + A.len - B.at);
+    const x = A.cut ? filmWindow(A, A.cut, total).b - A.len : filmWindow(B, B.cut as SoundCut, total).a;
+    if (Math.abs(x) <= 0.001) return;
+    const at = A.cut ? A.at + A.len + x - d / 2 : B.at + x + d / 2;
+    joins[k] = { at, len: Math.max(0, Math.min(Math.max(d, SOUND_JOIN_MIN), 2 * at, 2 * (total - at))) };
+  });
+  return joins;
+}
+/** Clip-Ton eines Shots auf der Filmzeit: läuft von from bis to (samt Überstand in Tonblenden), Clip-Blenden linear ab a über fi und bis b
+ *  über fo, Tonblenden head/tail mit konstanter Leistung. Server (afade) und Live (soundLevel) rechnen daraus. */
+export interface ShotSound { from: number; to: number; a: number; b: number; fi: number; fo: number; head: SoundJoin | null; tail: SoundJoin | null }
+export function soundPlan(shots: readonly SoundShot[], total: number): (ShotSound | null)[] {
+  const joins = soundJoins(shots, total);
+  return shots.map((s, k) => {
+    if (!s.cut) return null;
+    const w = filmWindow(s, s.cut, total);
+    const hj = joins[k - 1];
+    const tj = joins[k];
+    const head = hj && hj.len > 0 ? hj : null;
+    const tail = tj && tj.len > 0 ? tj : null;
+    const a = s.at + w.a;
+    const b = s.at + w.b;
+    return { from: head ? Math.min(a, head.at - head.len / 2) : a, to: tail ? Math.max(b, tail.at + tail.len / 2) : b, a, b, fi: w.fi, fo: w.fo, head, tail };
+  });
+}
+/** Faktor des Clip-Tons eines Shots zur Filmzeit t (ohne Lautstärke, Stumm und Absenken unter Musik). */
+export function soundLevel(t: number, s: ShotSound | null): number {
+  if (!s || t < s.from || t > s.to) return 0;
+  let g = fadeRamps(t, s.a, s.b, s.fi, s.fo);
+  if (s.head) g *= powerFade((t - s.head.at + s.head.len / 2) / s.head.len);
+  if (s.tail) g *= powerFade((s.tail.at + s.tail.len / 2 - t) / s.tail.len);
+  return g;
+}
+/** Rollen am Schnitt zwischen A und B: Tonschnitt-Stelle x Sekunden gegen den Bildschnitt (negativ = J, positiv = L), am Anschlag gekappt
+ *  (Quelle, Filmrand, 0,1 s Ton je Seite). Danach gilt A.soundEnd = −x, B.soundStart = x; ohne Ton auf einer Seite 0. */
+export function soundRoll(A: SoundShot, B: SoundShot, x: number, total: number): number {
+  if (!A.cut || !B.cut) return 0;
+  const ra = A.reach ?? NO_REACH;
+  const rb = B.reach ?? NO_REACH;
+  const lo = Math.max(-Math.min(rb.before, B.at), filmWindow(A, A.cut, total).a + 0.1 - A.len);
+  const hi = Math.min(Math.max(0, Math.min(ra.after, total - A.at - A.len)), filmWindow(B, B.cut, total).b - 0.1);
+  return Math.min(hi, Math.max(lo, x));
+}
+/** J/L so, wie der Schnitt sie zulässt (→ plan_schnitt_ausbau Phase 7), Oberfläche (beim Sichern) und Server (vor soundPlan) gleich:
+ *  gerollte Schnitte bleiben gerollt, ein einseitiges J bzw. L am Nachbarn mit Ton wird zum Rollen ergänzt, alles am Anschlag gekappt;
+ *  zwei Töne, die sich dann noch überlappen, treffen sich an der Bildkante (Verlängerungen weichen zuerst). null = Shot ohne Ton. */
+export function fitSoundCuts(shots: readonly SoundShot[], total: number): ({ soundStart: number; soundEnd: number } | null)[] {
+  const cuts = shots.map((s) => (s.cut ? { soundStart: s.cut.soundStart ?? 0, soundEnd: s.cut.soundEnd ?? 0 } : null));
+  const shot = (k: number) => shots[k] as SoundShot;
+  // Bildkanten in der Mitte der Blende zum Nachbarn: gerollt treffen sich dort die Tonkanten (−soundEnd = soundStart)
+  const half = (k: number) => (k + 1 < shots.length ? Math.max(0, shot(k).at + shot(k).len - shot(k + 1).at) / 2 : 0);
+  const edgeL = (k: number) => shot(k).at + (k > 0 ? half(k - 1) : 0);
+  const edgeR = (k: number) => shot(k).at + shot(k).len - half(k);
+  const c = (k: number) => cuts[k] as { soundStart: number; soundEnd: number };
+  const sndL = (k: number) => edgeL(k) + c(k).soundStart;
+  const sndR = (k: number) => edgeR(k) - c(k).soundEnd;
+  const zero = (v: number) => Math.abs(v) < 0.001;
+  const rolls = shots.slice(1).map((_, k) => {
+    if (!cuts[k] || !cuts[k + 1]) return null;
+    if (Math.abs(sndR(k) - sndL(k + 1)) < 0.005) return zero(c(k + 1).soundStart) ? null : c(k + 1).soundStart;
+    if (c(k + 1).soundStart < 0 && zero(c(k).soundEnd)) return c(k + 1).soundStart;
+    return c(k).soundEnd < 0 && zero(c(k + 1).soundStart) ? -c(k).soundEnd : null;
+  });
+  for (const [k, x] of rolls.entries()) {
+    if (x === null) continue;
+    const v = soundRoll({ ...shot(k), cut: { ...c(k), soundEnd: 0 } }, { ...shot(k + 1), cut: { ...c(k + 1), soundStart: 0 } }, x, total);
+    c(k).soundEnd = v ? -v : 0;
+    c(k + 1).soundStart = v;
+  }
+  for (const [k, s] of shots.entries()) {
+    const cut = cuts[k];
+    if (!cut) continue;
+    const w = filmWindow(s, cut, total);
+    if (cut.soundStart < 0 && w.a > cut.soundStart + 1e-6) cut.soundStart = w.a;
+    if (cut.soundEnd < 0 && s.len - w.b > cut.soundEnd + 1e-6) cut.soundEnd = s.len - w.b;
+  }
+  const on = shots.flatMap((_, k) => (cuts[k] ? [k] : []));
+  on.forEach((k, n) => {
+    const q = on[n + 1];
+    if (q === undefined || sndR(k) <= sndL(q) + 0.001) return;
+    const m = Math.min(Math.max((edgeR(k) + edgeL(q)) / 2, sndL(q)), sndR(k));
+    c(k).soundEnd = Math.max(c(k).soundEnd, edgeR(k) - m);
+    c(q).soundStart = Math.max(c(q).soundStart, m - edgeL(q));
+  });
+  return cuts;
 }
 /** Absenken des Clip-Tons nur unter hörbarer Musik (→ plan_abnahme_nacharbeit S-02): Rampe in Sekunden vor Beginn und nach Ende. */
 export const DUCK_RAMP = 0.2;
@@ -766,6 +938,242 @@ export function parseAudio(raw: unknown): CutAudio | null {
     path: o.path, name: typeof o.name === 'string' && o.name ? o.name : o.path.split(/[\\/]/).pop() ?? o.path,
     at: num(o.at, 0, 0, 1e5), start, end, volume: num(o.volume, 1, 0, 2), fadeIn: num(o.fadeIn, 0, 0, 10), fadeOut: num(o.fadeOut, 0, 0, 10),
   };
+}
+
+/** Effekt-Clip auf einer FX-Spur (→ plan_schnitt_ausbau Phase 6): wirkt auf das Filmbild darunter, nicht auf Text und Logo. */
+export const FX_KINDS = ['glitch', 'rgb', 'flicker', 'scanlines', 'shake', 'flash', 'punch', 'blur', 'flare', 'leak'] as const;
+export type FxKind = (typeof FX_KINDS)[number];
+export interface CutEffect {
+  kind: FxKind;
+  /** 0 = FX 1 (wirkt zuerst), 1 = FX 2. */
+  track: 0 | 1;
+  at: number; len: number;
+  /** Sekunden in den Effekt hinein, an denen der Clip beginnt (nach Teilen oder Kürzen links): Zufall und Verlauf laufen weiter wie ungeteilt. */
+  start: number;
+  /** Stärke 0–1; Ein-/Ausblende fahren sie über fadeIn/fadeOut von 0 hoch bzw. auf 0. */
+  strength: number; fadeIn: number; fadeOut: number;
+  /** Zufall (Glitch, Flackern, Wackeln; Flare und Leak Lage und Weg): gleicher Seed = gleiches Bild, live wie im Ergebnis. */
+  seed: number;
+  /** Eigener Regler je Art, 0–1: Glitch Blockgröße, RGB Richtung, Flackern/Wackeln Tempo, Scanlines Dichte, Zoom-Punch Zoom, Unschärfe 0 waagrecht/1 senkrecht, Flare/Leak Farbe (0 warm, 0,5 neutral, 1 kühl). */
+  amount: number;
+  /** Blitz: Farbe (#ffffff oder #000000); sonst ungenutzt. */
+  color: string;
+}
+export const FX_DEFAULTS: Record<FxKind, Omit<CutEffect, 'kind' | 'track' | 'at' | 'seed'>> = {
+  glitch: { start: 0, len: 0.5, strength: 0.6, fadeIn: 0, fadeOut: 0, amount: 0.5, color: '#ffffff' },
+  rgb: { start: 0, len: 1, strength: 0.5, fadeIn: 0.1, fadeOut: 0.1, amount: 0, color: '#ffffff' },
+  flicker: { start: 0, len: 1, strength: 0.5, fadeIn: 0, fadeOut: 0, amount: 0.5, color: '#ffffff' },
+  scanlines: { start: 0, len: 2, strength: 0.4, fadeIn: 0.2, fadeOut: 0.2, amount: 0.5, color: '#ffffff' },
+  shake: { start: 0, len: 1, strength: 0.5, fadeIn: 0.1, fadeOut: 0.2, amount: 0.5, color: '#ffffff' },
+  flash: { start: 0, len: 0.25, strength: 1, fadeIn: 0, fadeOut: 0.2, amount: 0, color: '#ffffff' },
+  punch: { start: 0, len: 0.4, strength: 0.6, fadeIn: 0, fadeOut: 0, amount: 0.5, color: '#ffffff' },
+  blur: { start: 0, len: 0.5, strength: 0.6, fadeIn: 0.1, fadeOut: 0.1, amount: 0, color: '#ffffff' },
+  flare: { start: 0, len: 3, strength: 0.6, fadeIn: 0.6, fadeOut: 0.8, amount: 0, color: '#ffffff' },
+  leak: { start: 0, len: 3, strength: 0.6, fadeIn: 0.8, fadeOut: 1, amount: 0, color: '#ffffff' },
+};
+export function parseEffect(raw: unknown): CutEffect | null {
+  const o = (raw && typeof raw === 'object' ? raw : null) as Record<string, unknown> | null;
+  if (!o || !FX_KINDS.includes(o.kind as FxKind)) return null;
+  const kind = o.kind as FxKind;
+  const d = FX_DEFAULTS[kind];
+  return {
+    kind, track: o.track === 1 ? 1 : 0, at: num(o.at, 0, 0, 1e5), start: num(o.start, 0, 0, 1e5), len: num(o.len, d.len, 0.04, 600),
+    strength: num(o.strength, d.strength, 0, 1), fadeIn: num(o.fadeIn, d.fadeIn, 0, 10), fadeOut: num(o.fadeOut, d.fadeOut, 0, 10),
+    seed: Math.round(num(o.seed, 1, 0, 1e6)), amount: num(o.amount, d.amount, 0, 1),
+    color: o.color === '#000000' ? '#000000' : '#ffffff',
+  };
+}
+/** Werte eines Effekts für ein Filmbild, alle Längen als Anteil der Filmbreite/-höhe: live und Server rechnen daraus (fxFrame). */
+export interface FxFrame {
+  /** Verschiebung und Zoom um die Mitte (Wackeln, Zoom-Punch). */
+  dx: number; dy: number; zoom: number;
+  /** RGB-Versatz: Rot nach (rx, ry), Blau nach (−rx, −ry). */
+  rx: number; ry: number;
+  /** Verrutschte Bänder/Blöcke: Rechteck und sein Versatz. */
+  blocks: { x: number; y: number; w: number; h: number; dx: number; dy: number }[];
+  /** Fläche über dem Bild (Blitz, Flackern). */
+  fill: { color: string; alpha: number } | null;
+  /** Unschärfe in einer Richtung, sigma als Anteil der Breite ('x') bzw. Höhe ('y'). */
+  blur: { sigma: number; dir: 'x' | 'y' } | null;
+  /** Scanlines: Abstand als Anteil der Höhe, Deckkraft der dunklen Linie. */
+  scan: { gap: number; alpha: number } | null;
+  /** Lens Flare und Light Leak: Lichtflecken, mit screen über das Bild gelegt (lightSvg). */
+  light: LightSpot[] | null;
+}
+/** Verlauf eines Lichtflecks von der Mitte zum Rand (Deckkraft): weicher Fleck, heller Kern, Geisterbild mit hellerem Rand, Ring. */
+const LIGHT_SHAPES = {
+  soft: Array.from({ length: 13 }, (_, i) => (Math.exp(-4 * (i / 12) ** 2) - Math.exp(-4)) / (1 - Math.exp(-4))),
+  core: Array.from({ length: 17 }, (_, i) => Math.min(1, 1.25 * (1 - i / 16) ** 2 / (1 + 14 * (i / 16) ** 2))),
+  ghost: [0.45, 0.45, 0.46, 0.48, 0.52, 0.58, 0.66, 0.78, 0.92, 1, 0.72, 0.25, 0],
+  ring: Array.from({ length: 25 }, (_, i) => (i > 14 && i < 24 ? Math.sin(Math.PI * (i - 14) / 10) ** 2 : 0)),
+} as const;
+/** Lichtfleck: Mitte als Anteil von Filmbreite/-höhe, Halbachsen als Anteil der kurzen Filmseite, rot in Grad. */
+export interface LightSpot { x: number; y: number; rx: number; ry: number; rot: number; shape: keyof typeof LIGHT_SHAPES; color: string; alpha: number }
+/** Lichtflecken als SVG für Browser und sharp; id je Ebene eindeutig, Verlaufs-IDs gelten im ganzen Dokument. */
+export function lightSvg(spots: readonly LightSpot[], w: number, h: number, id = 'l'): string {
+  const u = Math.min(w, h);
+  const f = (x: number) => x.toFixed(3);
+  const defs = new Map<string, string>();
+  const body = spots.map((s) => {
+    const key = `${id}-${s.shape}-${s.color.slice(1)}`;
+    const stops = LIGHT_SHAPES[s.shape];
+    if (!defs.has(key)) defs.set(key, `<radialGradient id="${key}">${stops.map((a, i) => `<stop offset="${f(i / (stops.length - 1))}" stop-color="${s.color}" stop-opacity="${a.toFixed(4)}"/>`).join('')}</radialGradient>`);
+    const [x, y] = [f(s.x * w), f(s.y * h)];
+    return `<ellipse cx="${x}" cy="${y}" rx="${f(s.rx * u)}" ry="${f(s.ry * u)}"${s.rot ? ` transform="rotate(${f(s.rot)} ${x} ${y})"` : ''} fill="url(#${key})" fill-opacity="${s.alpha.toFixed(4)}"/>`;
+  }).join('');
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><defs>${[...defs.values()].join('')}</defs><rect width="${w}" height="${h}" fill="#000"/>${body}</svg>`;
+}
+/** Farbe zwischen warm (0), neutral (0,5) und kühl (1). */
+function lightTone(tones: readonly [string, string, string], a: number): string {
+  const [p, q, k] = a < 0.5 ? [tones[0], tones[1], a * 2] : [tones[1], tones[2], a * 2 - 1];
+  return `#${[1, 3, 5].map((i) => {
+    const [x, y] = [parseInt(p.slice(i, i + 2), 16), parseInt(q.slice(i, i + 2), 16)];
+    return Math.round(x + (y - x) * k).toString(16).padStart(2, '0');
+  }).join('')}`;
+}
+/** Lens Flare zur Sekunde t: die Quelle wandert auf einer langsamen Schleife, die Geisterbilder liegen auf der Achse durch die Bildmitte; r = fester Zufall je Kanal. */
+function flareSpots(t: number, s: number, tone: number, r: (k: number) => number): LightSpot[] {
+  const wave = (k: number, period: number) => Math.sin(2 * Math.PI * ((t / period) * (r(k) < 0.5 ? -1 : 1) + r(k + 1)));
+  // nie mittig: die Achse der Geisterbilder läuft sonst senkrecht durchs Bild
+  const x = (r(107) < 0.5 ? 0.24 : 0.76) + 0.15 * wave(100, 16 + 6 * r(102));
+  const y = 0.27 + 0.13 * wave(103, 22 + 8 * r(105));
+  const tint = lightTone(['#ffb27a', '#ffeedd', '#9cc4ff'], tone);
+  const pale = lightTone(['#ffe9cf', '#fffaf2', '#e2efff'], tone);
+  const glow = s * (1 + 0.05 * wave(106, 3.7));
+  const spot = (shape: LightSpot['shape'], rx: number, alpha: number, color: string, more: Partial<LightSpot> = {}): LightSpot => ({ x, y, rx, ry: rx, rot: 0, shape, color, alpha: Math.min(1, alpha), ...more });
+  const out = [spot('soft', 1.25, 0.34 * glow, tint), spot('soft', 0.5, 0.36 * glow, tint), spot('ring', 0.52, 0.05 * glow, lightTone(['#ffc49a', '#ffe6d6', '#b4d2ff'], tone))];
+  // Geisterbilder: Größe, Lage und Ton je Platz aus dem Seed; dort = 1 ist die Bildmitte
+  const ghosts = ['#ffd2a4', '#c6e6c8', '#bcd4ff', '#ffc2b4', '#cfe4f2', '#f2d6ff'];
+  ghosts.forEach((c, i) => {
+    const d = 0.45 + i * 0.36 + 0.2 * r(110 + i);
+    const size = 0.025 + 0.1 * r(120 + i) * (i % 2 ? 1 : 0.55);
+    out.push(spot('ghost', size, (0.06 + 0.08 * r(130 + i)) * glow, c, { x: x + (0.5 - x) * d, y: y + (0.5 - y) * d }));
+  });
+  // Strahlen: sehr flache Ellipsen, drehen sich kaum merklich mit der Lage; einer waagrecht und lang wie bei anamorphen Linsen
+  out.push(spot('soft', 1.2, 0.3 * glow, tint, { ry: 0.014 }));
+  for (let i = 0; i < 7; i++) {
+    out.push(spot('soft', 0.1 + 0.3 * r(140 + i) ** 2, (0.16 + 0.2 * r(150 + i)) * glow, pale, { ry: 0.013, rot: i * (180 / 7) + 16 * r(160 + i) + 14 * (x - 0.5) }));
+  }
+  out.push(spot('soft', 0.2, 0.4 * glow, pale), spot('core', 0.42, 1.1 * glow, pale));
+  return out;
+}
+/** Light Leak zur Sekunde t: ein Saum am Rand und fünf große Flecken, die nacheinander von dort durchs Bild ziehen; am Umbruch ist ihre Deckkraft 0. */
+function leakSpots(t: number, s: number, tone: number, r: (k: number) => number): LightSpot[] {
+  const right = r(200) < 0.5;
+  const side = (x: number) => (right ? 1 - x : x);
+  const tones = [['#f0562e', '#e8a491', '#4678c8'], ['#ff8f4a', '#f2cdb0', '#62a6d8'], ['#e2485a', '#d9a6b6', '#6f68c4'], ['#ffb877', '#fbe6cf', '#a4d6ea'], ['#f5703a', '#ecb8a0', '#5290d0']] as const;
+  const breath = Math.sin(2 * Math.PI * (t / 5.3 + r(201)));
+  const out: LightSpot[] = [{ x: side(-0.06), y: 0.3 + 0.4 * r(202), rx: 0.62, ry: 1.25, rot: 10 * (r(203) - 0.5), shape: 'soft', color: lightTone(tones[0], tone), alpha: s * (0.62 + 0.14 * breath) }];
+  tones.forEach((c, i) => {
+    const p0 = t / 11 + (i + 0.7 * r(210 + i)) / tones.length;
+    const p = p0 - Math.floor(p0);
+    const swell = Math.sin(Math.PI * Math.pow(p, 0.7)) ** 2;
+    out.push({
+      x: side(-0.35 + 1.6 * p), y: 0.1 + 0.8 * r(220 + i) + 0.08 * Math.sin(2 * Math.PI * (t / 13 + r(230 + i))),
+      rx: 0.45 + 0.35 * r(240 + i), ry: 0.6 + 0.5 * r(250 + i), rot: 50 * (r(260 + i) - 0.5), shape: 'soft', color: lightTone(c, tone), alpha: s * swell * (0.5 + 0.3 * r(270 + i)),
+    });
+  });
+  // heller Kern am Saum, wo der Film am stärksten belichtet wäre
+  out.push({ x: side(-0.03), y: 0.25 + 0.5 * r(204), rx: 0.26, ry: 0.7, rot: 0, shape: 'soft', color: lightTone(['#ffd9a8', '#fff3e6', '#d4ecff'], tone), alpha: s * (0.6 + 0.12 * breath) });
+  return out;
+}
+const FX_P = 67108859;
+/** Zufall in [0, 1) aus Bild N, Seed und Kanal k: nur ganze Zahlen unter 2^53 und mod wie ffmpeg, darum dort bitgleich nachrechenbar. */
+export function fxRand(N: number, seed: number, k: number): number {
+  const mod = (a: number) => a - Math.floor(a / FX_P) * FX_P;
+  let x = mod(N * 1103 + seed * 7919 + k * 104729 + 12345);
+  x = mod(x * x + 1013);
+  x = mod(x * x + 7);
+  return x / FX_P;
+}
+/** fxRand als ffmpeg-Ausdruck über Register 0; q ist ein Ausdruck für die ganze Zahl N. */
+export function fxRandExpr(q: string, seed: number, k: number): string {
+  const m = `st(0,ld(0)-floor(ld(0)/${FX_P})*${FX_P})`;
+  return `(st(0,(${q})*1103+${seed * 7919 + k * 104729 + 12345});${m};st(0,ld(0)*ld(0)+1013);${m};st(0,ld(0)*ld(0)+7);${m};ld(0)/${FX_P})`;
+}
+/** Tempo (Flackern, Wackeln): ein Zufallswert alle so viele Bilder, amount 0 ≈ 0,25 s, 1 = jedes Bild. */
+export function fxStep(e: CutEffect, fps: number): number {
+  return Math.max(1, Math.round(fps * (0.25 - 0.21 * e.amount)));
+}
+/** Effekte, die wirken: eine ausgeblendete Spur wirkt weder live noch im Ergebnis, gespeichert bleibt sie. */
+export function fxActive(effects: readonly CutEffect[], mute: { fx1?: boolean; fx2?: boolean }): CutEffect[] {
+  return effects.filter((e) => !(e.track === 0 ? mute.fx1 : mute.fx2));
+}
+/** Scanlines in Filmpixeln: Periode ein Vielfaches von 4, dunkel ist die untere Hälfte (y mod p ≥ p/2) – so liegt jedes 2×2-Farbfeld
+ *  von yuv420p ganz in einer Linie, sonst verschmiert die Farbe zwischen hell und dunkel (gemessen 22.12.2026). */
+export function fxScanPeriod(gap: number, filmH: number): number {
+  return Math.max(4, 4 * Math.round((gap * filmH) / 4));
+}
+/** Zoom-Punch: so lange klingt der Zoom ab. */
+export const FX_PUNCH_S = 0.4;
+/** Bänder und Blöcke des Glitch: so viele Plätze, jeder behält seine Größe über den ganzen Effekt (Server: ein crop je Platz). */
+export const FX_BLOCKS = 8;
+/** Filmbilder eines Effekts: first ≤ N < end; origin = Bild, an dem der ungeteilte Effekt begann (at − start). */
+export function fxSpan(e: CutEffect, fps: number): { first: number; end: number; origin: number } {
+  return { first: Math.ceil(e.at * fps - 1e-6), end: Math.ceil((e.at + e.len) * fps - 1e-6), origin: Math.ceil((e.at - e.start) * fps - 1e-6) };
+}
+/** Stärke zur Sekunde u im Effekt mit Ein- und Ausblende; Server-Ausdrücke rechnen dieselbe Folge (→ plan_schnitt_ausbau Phase 6). */
+export function fxLevel(e: CutEffect, u: number): number {
+  return e.strength * Math.max(0, Math.min(1, e.fadeIn > 0 ? u / e.fadeIn : 1, e.fadeOut > 0 ? (e.len - u) / e.fadeOut : 1));
+}
+/** Werte des Effekts im Filmbild N, null außerhalb; Reihenfolge beim Anwenden: Zoom/Verschieben, Blöcke, RGB, Unschärfe, Fläche, Scanlines, Licht. */
+export function fxFrame(e: CutEffect, N: number, fps: number): FxFrame | null {
+  const { first, end, origin } = fxSpan(e, fps);
+  if (N < first || N >= end) return null;
+  // Zufall und Verlauf zählen ab dem Anfang des ungeteilten Effekts (at − start), die Blenden am sichtbaren Clip
+  const m = N - origin;
+  const uv = N / fps - (e.at - e.start);
+  const s = fxLevel(e, N / fps - e.at);
+  const r = (q: number, k: number) => fxRand(q, e.seed, k);
+  const n = fxStep(e, fps);
+  const f: FxFrame = { dx: 0, dy: 0, zoom: 1, rx: 0, ry: 0, blocks: [], fill: null, blur: null, scan: null, light: null };
+  if (e.kind === 'glitch') {
+    // je Bild neu: Plätze 0–3 volle Bänder, 4–7 Blöcke; Höhe aus amount, ruhende Plätze mit Versatz 0
+    const base = 0.02 + 0.1 * e.amount;
+    for (let i = 0; i < FX_BLOCKS; i++) {
+      const band = i < 4;
+      const h = base * (0.4 + 0.6 * r(0, 60 + i));
+      const w = band ? 1 : Math.min(1, 3 * h);
+      const on = r(m, 10 + i) < 0.25 + 0.5 * s;
+      f.blocks.push({
+        x: band ? 0 : r(m, 20 + i) * (1 - w), y: r(m, 30 + i) * (1 - h), w, h,
+        dx: on ? (r(m, 40 + i) * 2 - 1) * 0.1 * s : 0, dy: on && !band ? (r(m, 50 + i) * 2 - 1) * 0.03 * s : 0,
+      });
+    }
+    f.rx = (r(m, 1) * 2 - 1) * 0.012 * s;
+  } else if (e.kind === 'rgb') {
+    // Richtung als Winkel: amount 0 = Rot nach rechts, 0,5 = nach unten, 1 = nach links
+    const d = 0.01 * s;
+    f.rx = d * Math.cos(e.amount * Math.PI);
+    f.ry = d * Math.sin(e.amount * Math.PI);
+  } else if (e.kind === 'flicker') {
+    f.fill = { color: '#000000', alpha: s * r(Math.floor(m / n), 2) };
+  } else if (e.kind === 'scanlines') {
+    // amount 0 = grob (16 px bei 1080p), 1 = fein (4 px); gezeichnet wird mit fxScanPeriod
+    f.scan = { gap: (4 + 12 * (1 - e.amount)) / 1080, alpha: s };
+  } else if (e.kind === 'shake') {
+    // weich zwischen Zufallswerten alle n Bilder; Zoom 1 + 2,5·A deckt den größten Versatz, es wird nie ein Rand sichtbar
+    const q = Math.floor(m / n);
+    const t = (m - q * n) / n;
+    const sm = t * t * (3 - 2 * t);
+    const noise = (k: number) => (r(q, k) * (1 - sm) + r(q + 1, k) * sm) * 2 - 1;
+    const a = 0.03 * s;
+    f.dx = a * noise(3);
+    f.dy = a * noise(4);
+    f.zoom = 1 + 2.5 * a;
+  } else if (e.kind === 'flash') {
+    f.fill = { color: e.color, alpha: s };
+  } else if (e.kind === 'punch') {
+    // voll im ersten Bild, klingt quadratisch in FX_PUNCH_S ab, unabhängig von der Cliplänge (sonst änderte Teilen den Verlauf); amount = Zoom 5–50 %
+    const p = Math.max(0, 1 - uv / FX_PUNCH_S);
+    f.zoom = 1 + (0.05 + 0.45 * e.amount) * s * p * p;
+  } else if (e.kind === 'flare' || e.kind === 'leak') {
+    // Zufall fest je Effekt, die Bewegung kommt nur aus der Zeit: stetig und unabhängig von der Cliplänge
+    f.light = (e.kind === 'flare' ? flareSpots : leakSpots)(uv, s, e.amount, (k) => r(0, k));
+  } else {
+    f.blur = { sigma: 0.015 * s, dir: e.amount < 0.5 ? 'x' : 'y' };
+  }
+  return f;
 }
 
 /** Text im Schnitt (→ Phase 3): title = Titel (mit bg als Titelkarte), lower = Bauchbinde, sub = Untertitel; size relativ zur kurzen Bildseite, y zur Höhe. */

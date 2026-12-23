@@ -1,7 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import { CLIP_GRADE_KEYS, CUT_ASPECTS, FRAME_ZOOM_MAX, FRAME_ZOOM_MIN, TEXT_ALIGNS, TEXT_FONTS, TEXT_STYLES, GRADE_KEYS, GRADE_LOOKS, gradeMin, MAX_EXTRA_VIEWS, STILL_MAX, STILL_MIN, STILL_MOTIONS, uploadedSheet } from '@brennglas/shared';
+import { CLIP_GRADE_KEYS, CUT_ASPECTS, FRAME_ZOOM_MAX, FRAME_ZOOM_MIN, FX_KINDS, TEXT_ALIGNS, TEXT_FONTS, TEXT_STYLES, GRADE_KEYS, GRADE_LOOKS, gradeMin, MAX_EXTRA_VIEWS, STILL_MAX, STILL_MIN, STILL_MOTIONS, uploadedSheet } from '@brennglas/shared';
 import type { FieldSpec, Grade, GradeLook, Figure, FigureKind, FigureSheetRequest, Generation, ImageSource, ParamValue, WorkflowInfo } from '@brennglas/shared';
 import { z } from 'zod';
 import { BASE, backend, en, licenceBlock, removeReport, galleryVideoFile, resolveEnum, toSource, toVideo, upscaleKind } from './backend.ts';
@@ -29,7 +29,9 @@ Work like a director when asked for a film, spot or sequence:
    video holds a moment (still with at). For social media set aspect 9:16 or 1:1 and move each shot's framing (edits frame) onto
    the subject. Give the whole film one look with grade (or a ready look), not shot by shot in the prompts: the same
    grade over all shots ties them together; logo and end card stay ungraded. A single shot that is brighter, warmer or more
-   saturated than its neighbours gets its own correction in edits (grade per shot), the film grade lies on top. The user can open the result in Brennglas' editor
+   saturated than its neighbours gets its own correction in edits (grade per shot), the film grade lies on top. Effects (effects: glitch,
+   flash, zoom punch, shake …) work best short and on a beat of the music or at a cut, sparingly; a flash or punch exactly on the cut
+   hides it. A lens flare or light leak wants room instead: 2 to 5 s, softly faded, for warmth or over a soft transition. The user can open the result in Brennglas' editor
    (tab "Video editor" / "Schnitt" in the top bar), play it live, trim or split shots, change single transitions, the grading or one
    shot's color and render again.
 Background removal (cut-out with transparency, e.g. a product or person for a montage): generate_media with workflow
@@ -72,7 +74,7 @@ Edit strength (denoise, 0.8 to 1): 1 is the free edit, below that the edit start
 perspective. Around 0.9 turns a 3D render into a photo without rebuilding it; below 0.85 hardly anything changes.
 Call list_models first to see models, fields and option names. Prefer English prompts. Tell the user the gallery ids and links.`;
 
-const server = new McpServer({ name: 'brennglas', version: '0.19.1' }, { instructions: INSTRUCTIONS });
+const server = new McpServer({ name: 'brennglas', version: '0.22.0' }, { instructions: INSTRUCTIONS });
 
 const text = (t: string): CallToolResult => ({ content: [{ type: 'text', text: t }] });
 const fail = (e: unknown): CallToolResult => ({ content: [{ type: 'text', text: (e as Error).message }], isError: true });
@@ -644,6 +646,24 @@ server.registerTool('concat_videos', {
       fade_in: z.number().min(0).max(5).optional(),
       fade_out: z.number().min(0).max(5).optional(),
     })).max(100).optional().describe('Text over the film, sharp and ungraded like the logo'),
+    effects: z.array(z.object({
+      kind: z.enum(FX_KINDS).describe('glitch = torn bands and blocks with RGB split, rgb = calm colour fringe, flicker = random darkening, scanlines, '
+        + 'shake = camera shake, flash = white or black flash, punch = quick zoom that eases out, blur = blur in one direction, '
+        + 'flare = lens flare (light source with rays and ghosts, drifts slowly), leak = light leak (soft patches of light drifting in from one edge); '
+        + 'flare and leak add light, so they show best on darker shots'),
+      track: z.number().int().min(0).max(1).default(0).describe('0 = track FX 1 (applied first), 1 = FX 2 (applied on top of FX 1); effects on one track should not overlap'),
+      at: z.number().min(0).describe('Second of the film where it starts, e.g. on a beat of the music'),
+      len: z.number().min(0.04).max(600).optional().describe('Seconds; default per kind (flash 0.25, punch 0.4, glitch and blur 0.5, rgb/flicker/shake 1, scanlines 2, flare and leak 3)'),
+      start: z.number().min(0).optional().describe('Seconds into the effect where this clip begins, as after splitting one effect in two (default 0)'),
+      strength: z.number().min(0).max(1).optional(),
+      fade_in: z.number().min(0).max(10).optional().describe('Seconds to ramp the strength up from 0'),
+      fade_out: z.number().min(0).max(10).optional().describe('Seconds to ramp it down to 0 at the end'),
+      seed: z.number().int().min(0).max(1e6).optional().describe('Random pattern of glitch, flicker and shake, position and path of flare and leak; the same seed gives the same look; default 1, so vary it per clip'),
+      amount: z.number().min(0).max(1).optional().describe('Own control per kind: glitch block size, rgb direction (0 right, 0.5 down, 1 left), flicker and shake '
+        + 'tempo, scanlines density, punch zoom (5 to 50 %), blur direction (below 0.5 horizontal, else vertical), '
+        + 'flare and leak colour (0 warm, 0.5 neutral, 1 cool)'),
+      color: z.enum(['#ffffff', '#000000']).optional().describe('flash: white or black'),
+    })).max(200).optional().describe('Effect clips on two tracks over the film (shots, gaps, end card), not on texts and logo; picture only'),
     edits: z.array(z.object({
       start: z.number().min(0).optional().describe('Seconds into the source where the shot starts'),
       end: z.number().min(0).optional().describe('Seconds into the source where the shot ends'),
@@ -652,8 +672,12 @@ server.registerTool('concat_videos', {
       volume: z.number().min(0).max(2).optional().describe('Level of this shot\x27s own sound, 0 = muted, 1 = unchanged'),
       fade_in: z.number().min(0).max(10).optional().describe('Fade-in of this shot\x27s own sound in seconds, from where the sound starts'),
       fade_out: z.number().min(0).max(10).optional().describe('Fade-out of this shot\x27s own sound in seconds, ending where the sound ends'),
-      sound_start: z.number().min(0).optional().describe('The shot\x27s own sound starts this many seconds after the picture (silent before); the picture is unchanged'),
-      sound_end: z.number().min(0).optional().describe('The shot\x27s own sound ends this many seconds before the picture (silent after)'),
+      sound_start: z.number().optional().describe('The shot\x27s own sound starts this many seconds after the picture (silent before); the picture is unchanged. '
+        + 'Negative = J-cut: it starts that early under the previous shot, as far as the source reaches before the trimmed start; the previous shot\x27s sound '
+        + 'then ends there (a rolled cut)'),
+      sound_end: z.number().optional().describe('The shot\x27s own sound ends this many seconds before the picture (silent after). Negative = L-cut: it runs on '
+        + 'under the next shot, as far as the source reaches after the trimmed end; the next shot\x27s sound then starts there (a rolled cut). Sounds of '
+        + 'two shots overlap only in a transition: if both sides of a cut reach over it, they meet at the picture cut'),
       still: z.object({
         seconds: z.number().min(STILL_MIN).max(STILL_MAX).describe('How long the still is shown'),
         motion: z.enum(STILL_MOTIONS).default('none').describe('Slow camera move over the still: zoom in/out, pan left/right'),
@@ -674,7 +698,7 @@ server.registerTool('concat_videos', {
         + 'vignette and grain 0 to 1. Subtle values (0.1 to 0.4) look best; grain makes the file 2 to 3 times larger'),
   },
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-}, async ({ ids, aspect, fade, transition, fade_in, fade_out, format, music, music_volume, shot_volume, logo, logo_position, logo_scale, endcard, endcard_seconds, audio, texts, edits, look, grade }) => {
+}, async ({ ids, aspect, fade, transition, fade_in, fade_out, format, music, music_volume, shot_volume, logo, logo_position, logo_scale, endcard, endcard_seconds, audio, texts, effects, edits, look, grade }) => {
   try {
     const join = { duration: fade, type: transition };
     const g = look || grade ? { ...(look ? GRADE_LOOKS[look] : {}), ...Object.fromEntries(Object.entries(grade ?? {}).filter(([, v]) => v !== undefined)) } : null;
@@ -682,6 +706,7 @@ server.registerTool('concat_videos', {
       ids, fade, format, ...(aspect !== 'auto' ? { aspect } : {}), fadeIn: fade_in,
       ...(audio?.length ? { audio: audio.map((a) => ({ path: a.file, at: a.at, start: a.start, end: a.end ?? null, volume: a.volume, fadeIn: a.fade_in, fadeOut: a.fade_out })) } : {}),
       ...(texts?.length ? { texts: texts.map(({ fade_in: fi, fade_out: fo, ...x }) => ({ ...x, ...(fi !== undefined ? { fadeIn: fi } : {}), ...(fo !== undefined ? { fadeOut: fo } : {}) })) } : {}), fadeOut: fade_out, ...(edits ? { edits: edits.map(({ fade_in: fi, fade_out: fo, sound_start: ss, sound_end: se, ...e }) => ({ ...e, ...(fi ? { fadeIn: fi } : {}), ...(fo ? { fadeOut: fo } : {}), ...(ss ? { soundStart: ss } : {}), ...(se ? { soundEnd: se } : {}) })) } : {}), ...(g ? { grade: g } : {}),
+      ...(effects?.length ? { effects: effects.map(({ fade_in: fi, fade_out: fo, ...x }) => ({ ...x, ...(fi !== undefined ? { fadeIn: fi } : {}), ...(fo !== undefined ? { fadeOut: fo } : {}) })) } : {}),
       ...(fade > 0 && transition !== 'fade' ? { joins: ids.slice(1).map(() => join), endJoin: join } : {}),
       musicVolume: music_volume, shotVolume: shot_volume, logoPosition: logo_position, logoScale: logo_scale,
       endcardSeconds: endcard_seconds, ...(music ? { music } : {}), ...(logo ? { logo } : {}), ...(endcard ? { endcard } : {}),

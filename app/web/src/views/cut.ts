@@ -1,4 +1,4 @@
-import { audioName, cutTrimKeep, GAP_MIN, soundWindow, CLIP_GRADE_KEYS, CUT_ASPECTS, FRAME_CENTER, FRAME_ZOOM_MAX, FRAME_ZOOM_MIN, frameFitZoom, parseAudio, parseFrame, parseText, TEXT_ALIGNS, TEXT_DEFAULTS, TEXT_FONTS, TEXT_STYLES, type CutAspect, type CutAudio, type CutFrame, type CutText, type TextAlign, type TextFont, type TextStyle, cutHistory, cutLocate, cutSplit, cutTimeline, cutTrim, GRADE_KEYS, GRADE_LOOKS, gradeActive, gradeMin, NEUTRAL_GRADE, parseClipGrade, parseGrade, STILL_MAX, STILL_MIN, STILL_MOTIONS, type Generation, type StillMotion, type Grade, type GradeLook, type ParamValue } from '@brennglas/shared';
+import { audioName, clipSound, soundShot, cutTrimKeep, fitSoundCuts, GAP_MIN, soundPlan, soundReach, soundRoll, soundWindow, type ShotSound, type SoundReach, type SoundShot, CLIP_GRADE_KEYS, CUT_ASPECTS, FRAME_CENTER, FRAME_ZOOM_MAX, FRAME_ZOOM_MIN, frameFitZoom, cutSize, fxActive, FX_DEFAULTS, FX_KINDS, parseAudio, parseEffect, parseFrame, parseText, TEXT_ALIGNS, TEXT_DEFAULTS, TEXT_FONTS, TEXT_STYLES, type CutAspect, type CutAudio, type CutEffect, type CutFrame, type CutText, type FxKind, type TextAlign, type TextFont, type TextStyle, cutHistory, cutLocate, cutSplit, cutTimeline, cutTrim, GRADE_KEYS, GRADE_LOOKS, gradeActive, gradeMin, NEUTRAL_GRADE, parseClipGrade, parseGrade, STILL_MAX, STILL_MIN, STILL_MOTIONS, type Generation, type StillMotion, type Grade, type GradeLook, type ParamValue } from '@brennglas/shared';
 import { api, frameUrl, GEN_DRAG, imageUrl, videoUrl } from '../api.ts';
 import { h } from '../dom.ts';
 import { lang, t } from '../i18n.ts';
@@ -23,9 +23,18 @@ const FADES = [0, 0.5, 1, 2];
 const CORNERS = ['tl', 'tr', 'bl', 'br'] as const;
 type Corner = (typeof CORNERS)[number];
 const CORNER_KEY = { tl: 'cut.pos.tl', tr: 'cut.pos.tr', bl: 'cut.pos.bl', br: 'cut.pos.br' } as const;
-const TABS = ['clip', 'film', 'sound', 'text', 'logo', 'color'] as const;
+const TABS = ['clip', 'film', 'sound', 'text', 'fx', 'logo', 'color'] as const;
 type Tab = (typeof TABS)[number];
-const TAB_KEY = { clip: 'cut.tab.clip', film: 'cut.tab.film', sound: 'cut.tab.sound', text: 'cut.tab.text', logo: 'cut.tab.logo', color: 'cut.tab.color' } as const;
+const TAB_KEY = { clip: 'cut.tab.clip', film: 'cut.tab.film', sound: 'cut.tab.sound', text: 'cut.tab.text', fx: 'cut.tab.fx', logo: 'cut.tab.logo', color: 'cut.tab.color' } as const;
+/** Effekt-Liste im Reiter „Effekte“ (→ plan_schnitt_ausbau Phase 6). */
+const FX_GROUPS = [['glitch', ['glitch', 'rgb', 'flicker', 'scanlines']], ['action', ['shake', 'flash', 'punch', 'blur']], ['light', ['flare', 'leak']]] as const satisfies readonly (readonly [string, readonly FxKind[]])[];
+/** Effekte mit Zufall: „Neu würfeln“ gibt einen neuen Seed. */
+const FX_SEEDED: readonly FxKind[] = ['glitch', 'flicker', 'shake', 'flare', 'leak'];
+/** Kürzeste Länge eines Effekt-Clips wie parseEffect: ein Bild. */
+const FX_MIN = 0.04;
+/** Effekt aus der Liste in eine FX-Spur ziehen. */
+const FX_DRAG = 'application/x-brennglas-fx';
+const newSeed = () => 1 + Math.floor(Math.random() * 999_999);
 /** Bildrate für Bild zurück/vor; LTX liefert 24 fps. */
 const FRAME = 1 / 24;
 /** Platzhalterlänge im Zeitstrahl, solange die Dauer eines Shots noch geladen wird. */
@@ -52,12 +61,16 @@ const gapShot = (seconds: number): Shot => ({ id: '', duration: null, start: 0, 
 const GAP_URL = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="9"><rect width="16" height="9"/></svg>');
 const MOTION_KEY = { none: 'cut.motion.none', in: 'cut.motion.in', out: 'cut.motion.out', left: 'cut.motion.left', right: 'cut.motion.right' } as const;
 interface Trans { kind: Kind; duration: number }
+/** Freie Spuren: Clips mit eigener Lage, nicht an die Bildspur gebunden. */
+type LaneKind = 'audio' | 'text' | 'fx';
 interface State {
   shots: Shot[];
   /** joins[i] liegt zwischen shots[i] und shots[i + 1]. */
   joins: Trans[];
-  /** Vorgabe für neue Übergänge und den Übergang zur Endkarte. */
+  /** Vorgabe für neue Übergänge. */
   def: Trans;
+  /** Übergang zur Endkarte; bis 0.69.2 war das def, alte Stände beginnen damit. */
+  endJoin: Trans;
   fadeIn: number;
   fadeOut: number;
   /** Audiospur (→ plan_schnitt_ausbau Phase 2); liegt etwas darauf, wird der Ton der Shots auf shotVolume abgesenkt. */
@@ -73,18 +86,21 @@ interface State {
   format: 'mp4' | 'webm';
   grade: Grade;
   aspect: CutAspect;
-  /** Spurköpfe wie in Premiere: M stumm (auch im Ergebnis), S solo (nur beim Anhören). */
-  mute: { clip: boolean; music: boolean };
+  /** Effekt-Clips auf FX 1 und FX 2 (→ Phase 6); in einer Spur überlappen sie nie. */
+  effects: CutEffect[];
+  /** Spurköpfe wie in Premiere: M stumm (auch im Ergebnis), S solo (nur beim Anhören); fx1/fx2 = Auge aus, die Spur wirkt nicht. */
+  mute: { clip: boolean; music: boolean; fx1: boolean; fx2: boolean };
   solo: { clip: boolean; music: boolean };
 }
 
 const fresh = (): State => ({
-  shots: [], joins: [], def: { kind: 'fade', duration: 0.5 }, fadeIn: 0, fadeOut: 0, audio: [], shotVolume: 0.35, texts: [],
+  shots: [], joins: [], def: { kind: 'fade', duration: 0.5 }, endJoin: { kind: 'fade', duration: 0.5 }, fadeIn: 0, fadeOut: 0, audio: [], shotVolume: 0.35, texts: [], effects: [],
   logo: null, logoPosition: 'br', logoScale: 0.12, endcard: null, endcardSeconds: 2, format: 'mp4', grade: { ...NEUTRAL_GRADE }, aspect: 'auto',
-  mute: { clip: false, music: false }, solo: { clip: false, music: false },
+  mute: { clip: false, music: false, fx1: false, fx2: false }, solo: { clip: false, music: false },
 });
 
-/** Fremde Daten aus dem Speicher: jedes Feld prüfen, sonst Vorgabe – ein alter Stand darf die App nie am Start hindern. */
+/** Fremde Daten aus dem Speicher: jedes Feld prüfen, sonst Vorgabe – ein alter Stand darf die App nie am Start hindern.
+ *  Bereiche wie /api/concat und MCP, nicht wie die Regler: sonst bog Rückgängig oder Neuladen einen MCP-Schnitt still um. */
 function sane(raw: unknown): State {
   const f = fresh();
   const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
@@ -92,7 +108,7 @@ function sane(raw: unknown): State {
   const str = (v: unknown) => (typeof v === 'string' && v ? v : null);
   const trans = (v: unknown, d: Trans): Trans => {
     const j = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>;
-    return { kind: KINDS.includes(j.kind as Kind) ? (j.kind as Kind) : d.kind, duration: num(j.duration, d.duration, 0.1, 2) };
+    return { kind: KINDS.includes(j.kind as Kind) ? (j.kind as Kind) : d.kind, duration: num(j.duration, d.duration, 0, 3) };
   };
   const shots = (Array.isArray(o.shots) ? o.shots : []).flatMap((x): Shot[] => {
     const s = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>;
@@ -102,29 +118,31 @@ function sane(raw: unknown): State {
       return [gapShot(num(g.seconds, 1, GAP_MIN, 600))];
     }
     const duration = typeof s.duration === 'number' && s.duration > 0 ? s.duration : null;
-    return [{ id: s.id, duration, start: num(s.start, 0, 0, 1e6), end: typeof s.end === 'number' ? s.end : null, speed: SPEEDS.includes(s.speed as number) ? (s.speed as number) : 1, reverse: s.reverse === true, color: parseClipGrade(s.color), still: parseStill(s.still), frame: parseFrame(s.frame), volume: num(s.volume, 1, 0, 2), mute: s.mute === true, fadeIn: num(s.fadeIn, 0, 0, 10), fadeOut: num(s.fadeOut, 0, 0, 10), soundStart: num(s.soundStart, 0, 0, 1e5), soundEnd: num(s.soundEnd, 0, 0, 1e5) }];
+    return [{ id: s.id, duration, start: num(s.start, 0, 0, 1e6), end: typeof s.end === 'number' ? s.end : null, speed: num(s.speed, 1, 0.5, 2), reverse: s.reverse === true, color: parseClipGrade(s.color), still: parseStill(s.still), frame: parseFrame(s.frame), volume: num(s.volume, 1, 0, 2), mute: s.mute === true, fadeIn: num(s.fadeIn, 0, 0, 10), fadeOut: num(s.fadeOut, 0, 0, 10), soundStart: num(s.soundStart, 0, -1e5, 1e5), soundEnd: num(s.soundEnd, 0, -1e5, 1e5) }];
   });
   const def = trans(o.def, f.def);
   const m = (o.music && typeof o.music === 'object' ? o.music : {}) as Record<string, unknown>;
   return {
     shots, def,
+    endJoin: trans(o.endJoin, def),
     joins: shots.slice(1).map((_, i) => trans((Array.isArray(o.joins) ? o.joins : [])[i], def)),
-    fadeIn: FADES.includes(o.fadeIn as number) ? (o.fadeIn as number) : 0,
-    fadeOut: FADES.includes(o.fadeOut as number) ? (o.fadeOut as number) : 0,
+    fadeIn: num(o.fadeIn, 0, 0, 5),
+    fadeOut: num(o.fadeOut, 0, 0, 5),
     // bis 0.65: eine Musik ab 0 → ein Audioclip mit den Blenden, die der Server damals fest setzte
     audio: Array.isArray(o.audio) ? o.audio.flatMap((a) => parseAudio(a) ?? [])
       : str(m.path) ? [oldMusic(m.path as string, str(m.name), num(o.musicVolume, 0.8, 0, 1.5))] : [],
     shotVolume: num(o.shotVolume, f.shotVolume, 0, 1),
     texts: Array.isArray(o.texts) ? o.texts.flatMap((x) => parseText(x) ?? []) : [],
+    effects: Array.isArray(o.effects) ? o.effects.flatMap((x) => parseEffect(x) ?? []) : [],
     logo: str(o.logo),
     logoPosition: CORNERS.includes(o.logoPosition as Corner) ? (o.logoPosition as Corner) : f.logoPosition,
-    logoScale: num(o.logoScale, f.logoScale, 0.05, 0.3),
+    logoScale: num(o.logoScale, f.logoScale, 0.03, 0.5),
     endcard: str(o.endcard),
-    endcardSeconds: num(o.endcardSeconds, f.endcardSeconds, 1, 5),
+    endcardSeconds: num(o.endcardSeconds, f.endcardSeconds, 0.5, 10),
     format: o.format === 'webm' ? 'webm' : 'mp4',
     grade: parseGrade(o.grade) ?? f.grade,
     aspect: CUT_ASPECTS.includes(o.aspect as CutAspect) ? (o.aspect as CutAspect) : 'auto',
-    mute: flags(o.mute),
+    mute: { ...flags(o.mute), ...fxOff(o.mute) },
     solo: flags(o.solo),
   };
 }
@@ -133,6 +151,11 @@ function sane(raw: unknown): State {
 function flags(raw: unknown): { clip: boolean; music: boolean } {
   const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   return { clip: o.clip === true, music: o.music === true };
+}
+/** Ausgeblendete Effektspuren aus Fremddaten; ältere Stände ohne Feld zeigen beide. */
+function fxOff(raw: unknown): { fx1: boolean; fx2: boolean } {
+  const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  return { fx1: o.fx1 === true, fx2: o.fx2 === true };
 }
 /** Pegel in dB: 0 = stumm (−∞), höchstens +6 dB (Faktor 2). */
 const toDb = (v: number) => (v <= 0.0005 ? -Infinity : 20 * Math.log10(v));
@@ -187,7 +210,7 @@ export interface Cut {
 
 export function cutView(onMarks: () => void): Cut {
   let st = load();
-  let sel: { kind: 'shot' | 'join' | 'audio' | 'text'; i: number } | null = null;
+  let sel: { kind: 'shot' | 'join' | LaneKind; i: number } | null = null;
   /** Stand vor „Im Schnitt öffnen“, zum Zurückholen. */
   let prev: State | null = null;
   const missing = new Set<string>();
@@ -251,6 +274,7 @@ export function cutView(onMarks: () => void): Cut {
   function save(group?: boolean): boolean {
     // Umsortieren und „für alle“ legen sonst Blenden an Lücken oder eine Lücke ans Ende
     normalize();
+    fitSound();
     const changed = hist.commit(stamp(), group ?? (src !== null && src === lastSrc && Date.now() - lastCommit < 700));
     if (changed) {
       lastCommit = Date.now();
@@ -311,7 +335,9 @@ export function cutView(onMarks: () => void): Cut {
   const snapLine = h('span', { class: 'cut-snapline hidden' });
   /** Ton der Clips, eigene Spur unter dem Bild wie A1 in Premiere: groß genug, um daran zu schneiden. */
   const soundTrack = h('div', { class: 'cut-track csnd' });
-  const lanes = h('div', { class: 'cut-lanes' }, ruler, joinRow, strip, soundTrack, musicTrack, textTrack, logoTrack, playhead, snapLine);
+  /** Effektspuren über dem Bild wie V2/V3 in Premiere, Index = track; FX 2 liegt oben. */
+  const fxTracks = [h('div', { class: 'cut-track fx fx1' }), h('div', { class: 'cut-track fx fx2' })] as const;
+  const lanes = h('div', { class: 'cut-lanes' }, ruler, fxTracks[1], fxTracks[0], joinRow, strip, soundTrack, musicTrack, textTrack, logoTrack, playhead, snapLine);
   const scroller = h('div', { class: 'cut-scroll' }, lanes);
   let zoom = 1;
   /** Sichtbare Länge des Zeitstrahls: Clips bleiben gleich breit, egal wie viel drin ist; erst was nicht passt, verlängert ihn. */
@@ -357,33 +383,51 @@ export function cutView(onMarks: () => void): Cut {
     spanInput.value = clockOf(v);
     setSpan(v);
   });
-  // Spurköpfe der Tonspuren wie in Premiere: Klick auf den Namen wechselt klein/groß (gemerkt), M stumm, S solo
+  // Spurköpfe der Ton- und Effektspuren wie in Premiere: Klick auf den Namen wechselt klein/groß (gemerkt), M stumm, S solo, Auge
   const FOLD_STORE = 'brennglas.cut.fold';
   const folded = new Set<string>();
   try {
-    for (const k of JSON.parse(localStorage.getItem(FOLD_STORE) ?? '[]') as unknown[]) if (k === 'csnd' || k === 'music') folded.add(k);
+    for (const k of JSON.parse(localStorage.getItem(FOLD_STORE) ?? '[]') as unknown[]) if (k === 'csnd' || k === 'music' || k === 'fx1' || k === 'fx2') folded.add(k);
   } catch {
     // gesperrt oder kaputt: alles groß
   }
   /** Ist die Spur beim Anhören zu hören (Solo schlägt Stumm)? Im Ergebnis zählt nur M, wie beim Export in Premiere. */
   const heard = (k: 'clip' | 'music') => (st.solo.clip || st.solo.music ? st.solo[k] : !st.mute[k]);
   const heads: (() => void)[] = [];
-  function trackHead(key: 'csnd' | 'music', text: string): HTMLElement {
-    const k = key === 'csnd' ? 'clip' : 'music';
+  function trackHead(key: 'csnd' | 'music' | 'fx1' | 'fx2', text: string): HTMLElement {
     const name = h('span', { class: 'cut-head-name', title: t('cut.fold') }, text);
-    const ms = (which: 'mute' | 'solo', label: string, title: string) => {
-      const b = h('button', { type: 'button', class: `cut-ms ${which}`, title }, label);
-      b.addEventListener('click', () => { st[which][k] = !st[which][k]; save(); });
-      return b;
-    };
-    const m = ms('mute', 'M', t('cut.trackMute'));
-    const so = ms('solo', 'S', t('cut.trackSolo'));
-    const el = h('span', { class: 'cut-head' }, name, m, so);
+    let paint: () => void;
+    let buttons: HTMLElement[];
+    if (key === 'fx1' || key === 'fx2') {
+      // Auge wie „Spurausgabe“ in Premiere: aus = wirkt weder live noch im Ergebnis, die Clips bleiben
+      const eye = h('button', { type: 'button', class: 'cut-ms eye', title: t('cut.fxEye') });
+      eye.addEventListener('click', () => { st.mute[key] = !st.mute[key]; save(); });
+      buttons = [eye];
+      paint = () => {
+        eye.textContent = st.mute[key] ? '○' : '●';
+        eye.classList.toggle('on', st.mute[key]);
+        timeline.classList.toggle(`silent-${key}`, st.mute[key]);
+      };
+    } else {
+      const k = key === 'csnd' ? 'clip' : 'music';
+      const ms = (which: 'mute' | 'solo', label: string, title: string) => {
+        const b = h('button', { type: 'button', class: `cut-ms ${which}`, title }, label);
+        b.addEventListener('click', () => { st[which][k] = !st[which][k]; save(); });
+        return b;
+      };
+      const m = ms('mute', 'M', t('cut.trackMute'));
+      const so = ms('solo', 'S', t('cut.trackSolo'));
+      buttons = [m, so];
+      paint = () => {
+        m.classList.toggle('on', st.mute[k]);
+        so.classList.toggle('on', st.solo[k]);
+        timeline.classList.toggle(`silent-${key}`, !heard(k));
+      };
+    }
+    const el = h('span', { class: 'cut-head' }, name, ...buttons);
     const show = () => {
-      m.classList.toggle('on', st.mute[k]);
-      so.classList.toggle('on', st.solo[k]);
+      paint();
       timeline.classList.toggle(`fold-${key}`, folded.has(key));
-      timeline.classList.toggle(`silent-${key}`, !heard(k));
     };
     name.addEventListener('click', () => {
       if (folded.has(key)) folded.delete(key);
@@ -405,7 +449,7 @@ export function cutView(onMarks: () => void): Cut {
       undoBtn, redoBtn, tbtn('✂', t('cut.split'), () => { if (!splitLane()) split(); }), tbtn('❄', t('cut.freeze'), () => freeze()),
       spanSel, spanInput, tbtn('−', t('cut.zoomOut'), () => zoomBy(1 / 1.5)), tbtn('+', t('cut.zoomIn'), () => zoomBy(1.5))),
     h('div', { class: 'cut-tlbody' },
-      h('div', { class: 'cut-labels' }, h('span', {}), h('span', {}, t('cut.track.trans')), h('span', {}, t('cut.track.video')), trackHead('csnd', t('cut.track.clipSound')), trackHead('music', t('cut.track.music')), h('span', {}, t('cut.track.text')), h('span', {}, t('cut.track.logo'))),
+      h('div', { class: 'cut-labels' }, h('span', {}), trackHead('fx2', 'FX 2'), trackHead('fx1', 'FX 1'), h('span', {}, t('cut.track.trans')), h('span', {}, t('cut.track.video')), trackHead('csnd', t('cut.track.clipSound')), trackHead('music', t('cut.track.music')), h('span', {}, t('cut.track.text')), h('span', {}, t('cut.track.logo'))),
       scroller));
   const stage = h('section', { class: 'result cut-stage hidden' }, h('div', { class: 'cut-head' }, status, undo, clearBtn, total), screen, transport, timeline, error);
 
@@ -494,16 +538,18 @@ export function cutView(onMarks: () => void): Cut {
   const inFilm = (at: number, l: number) => Math.min(l, Math.max(0, geo.total - at));
   const pastEnd = (vis: number, l: number, p: number) => (vis < l - 0.001 ? [h('span', { class: 'cut-past', title: t('cut.pastEnd'), style: `width:${(l - vis) * p}px` })] : []);
   function liveFilm(): LiveFilm {
+    const fv = firstVideo();
     return {
       shots: st.shots.map((s) => (isGap(s)
         ? { url: GAP_URL, start: 0, end: s.still?.seconds ?? 1, speed: 1, reverse: false, color: null, still: 'none' as const, frame: null, volume: 0, gap: true }
         : s.still
         ? { url: s.still.at === null ? imageUrl(s.id, 'full') : frameUrl(s.id, s.still.at), start: 0, end: s.still.seconds, speed: 1, reverse: false, color: s.color, still: s.still.motion, frame: frameOf(s), volume: 0 }
-        : { url: videoUrl(s.id), start: s.start, end: s.end ?? s.duration ?? s.start + UNKNOWN_LEN, speed: s.speed, reverse: s.reverse, color: s.color, still: null, frame: frameOf(s), volume: s.mute || !heard('clip') ? 0 : s.volume, fadeIn: s.fadeIn ?? 0, fadeOut: s.fadeOut ?? 0, soundStart: s.soundStart ?? 0, soundEnd: s.soundEnd ?? 0 })),
-      aspect: st.aspect === 'auto' ? null : (([a, b]) => (a ?? 16) / (b ?? 9))(st.aspect.split(':').map(Number)),
+        : { url: videoUrl(s.id), start: s.start, end: s.end ?? s.duration ?? s.start + UNKNOWN_LEN, speed: s.speed, reverse: s.reverse, color: s.color, still: null, frame: frameOf(s), volume: heard('clip') ? s.volume : 0, mute: s.mute === true, fadeIn: s.fadeIn ?? 0, fadeOut: s.fadeOut ?? 0, soundStart: s.soundStart ?? 0, soundEnd: s.soundEnd ?? 0, ...(s.duration ? { duration: s.duration } : {}) })),
+      // auto: Format des ersten Videos (ohne Video des ersten Bilds) schon, bevor ein Element dafür geladen ist
+      aspect: st.aspect === 'auto' ? (fv ? fv.w / fv.h : null) : (([a, b]) => (a ?? 16) / (b ?? 9))(st.aspect.split(':').map(Number)),
       starts: geo.starts,
       lens: geo.end ? [...geo.lens, st.endcardSeconds] : geo.lens,
-      kinds: [...st.joins.map((j) => j.kind), ...(geo.end ? [st.def.kind] : [])],
+      kinds: [...st.joins.map((j) => j.kind), ...(geo.end ? [st.endJoin.kind] : [])],
       total: geo.total,
       endcard: geo.end && st.endcard ? imageUrl(st.endcard, 'full') : null,
       logo: st.logo ? { url: imageUrl(st.logo, 'full'), position: st.logoPosition, scale: st.logoScale } : null,
@@ -513,10 +559,34 @@ export function cutView(onMarks: () => void): Cut {
       duck: (st.mute.music ? [] : st.audio).map((a) => ({ at: a.at, len: Math.min(alen(a), geo.total - a.at), volume: a.volume })),
       shotVolume: st.shotVolume,
       texts: st.texts,
+      // len ungekürzt: die Ausblende rechnet ab len, der Server kappt nur die Bilder hinter dem Film; FX 1 wirkt zuerst
+      effects: fxActive(st.effects, st.mute).filter((x) => x.at < geo.total - 0.001).sort((a, b) => a.track - b.track || a.at - b.at),
+      fps: fv?.fps ?? 24,
+      height: fv ? cutSize(fv.w, fv.h, st.aspect).h : 1080,
       fadeIn: st.fadeIn,
       fadeOut: st.fadeOut,
       grade: st.grade,
     };
+  }
+  /** Bildrate und Größe des Films wie im Server: erstes Video, ohne Video das erste Bild mit 24 fps; je Quelle einmal erfragt, bis dahin null. */
+  const probes = new Map<string, { fps: number; w: number; h: number } | null>();
+  function firstVideo(): { fps: number; w: number; h: number } | null {
+    const v = st.shots.find((s) => !isGap(s) && !s.still) ?? st.shots.find((s) => !isGap(s));
+    if (!v) return null;
+    // Format des Films ohne geladenes Element, Effekte je Filmbild, Scanlines auf Filmpixeln
+    if (!probes.has(v.id)) {
+      probes.set(v.id, null);
+      // Bild aus der Galerie: der Server kappt es auf das Vierfache von 1920 (capImage), ein eingefrorener Frame hat die Größe seines Videos
+      const size = v.still?.at === null
+        ? api.generation(v.id).then((g) => {
+          const k = Math.min(1, (FRAME_ZOOM_MAX * 1920) / Math.max(g.width ?? 0, g.height ?? 0));
+          return g.width && g.height ? { fps: 24, w: Math.round(g.width * k), h: Math.round(g.height * k) } : null;
+        })
+        : api.videoFrame(v.id, 0, false).then((r) => ({ fps: r.fps, w: r.width, h: r.height }));
+      void size.then((p) => { probes.set(v.id, p); if (showing === 'live') liveView.refresh(); }).catch(() => {});
+    }
+    const p = probes.get(v.id) ?? null;
+    return p && v.still ? { ...p, fps: 24 } : p;
   }
   function togglePlay() {
     if (showing === 'film') return void (player.paused ? player.play().catch(() => {}) : player.pause());
@@ -536,26 +606,34 @@ export function cutView(onMarks: () => void): Cut {
     liveView.seek((geo.starts[i] ?? 0) + Math.min(Math.max(0, localAt(s, src)), Math.max(0, len - 0.01)), i);
   }
 
-  function probe(s: Shot, tries = 2) {
+  /** Dauer eines Galerie-Videos, null erst nach Wiederholungen; wiederholt wird, solange wanted() gilt. */
+  function loadDuration(id: string, wanted: () => boolean = () => true, tries = 2): Promise<number | null> {
+    // Länge der Videospur per ffprobe wie im Server: der Browser meldet den Container, J/L am Anschlag reichte sonst hinter die Quelle
+    return api.videoFrame(id, 0, false)
+      .then((r) => {
+        if (!probes.get(id)) probes.set(id, { fps: r.fps, w: r.width, h: r.height });
+        return r.duration as number | null;
+      })
+      // ein Fehler heißt noch nicht „fehlt“, das entscheidet check() (→ plan_abnahme_nacharbeit T-14)
+      .catch(() => (tries <= 0 ? null : new Promise<number | null>((res) => window.setTimeout(() => res(wanted() ? loadDuration(id, wanted, tries - 1) : null), 800))));
+  }
+  /** Quellen, deren Länge in dieser Sitzung schon gemessen wurde; gespeicherte Längen stammten bis 0.71.0 vom Browser. */
+  const measured = new Set<string>();
+  function probe(s: Shot) {
     if (s.still) return;
-    if (s.duration !== null) return void known.set(s.id, s.duration);
-    const v = h('video', { preload: 'metadata' });
-    v.addEventListener('loadedmetadata', () => {
-      s.duration = v.duration;
-      known.set(s.id, v.duration);
-      // Kürzen ersetzt die Shots durch Kopien: s ist dann nicht mehr im Schnitt
-      for (const x of st.shots) if (x.id === s.id && x.duration === null) x.duration = v.duration;
-      v.removeAttribute('src');
+    if (s.duration !== null) known.set(s.id, s.duration);
+    if (s.duration !== null && measured.has(s.id)) return;
+    measured.add(s.id);
+    const open = () => st.shots.some((x) => x.id === s.id && x.duration === null);
+    void loadDuration(s.id, open).then((d) => {
+      if (d === null) return void (open() && check(s));
+      if (known.get(s.id) === d && !open()) return;
+      known.set(s.id, d);
+      // Kürzen ersetzt die Shots durch Kopien: an alle Shots dieser Quelle schreiben, nicht an s
+      for (const x of st.shots) if (x.id === s.id && !x.still) x.duration = d;
       save();
       if (sel?.kind === 'shot' && st.shots[sel.i]?.id === s.id) drawInspector();
-    }, { once: true });
-    // ein Ladefehler heißt nicht „fehlt“: Live-Player und Wellenform holen dieselbe Datei, das scheiterte sporadisch (→ plan_abnahme_nacharbeit T-14)
-    v.addEventListener('error', () => {
-      v.removeAttribute('src');
-      if (tries <= 0) return check(s);
-      window.setTimeout(() => { if (st.shots.some((x) => x.id === s.id && x.duration === null)) probe(s, tries - 1); }, 800);
-    }, { once: true });
-    v.src = videoUrl(s.id);
+    });
   }
 
   /** Shot oder Übergang wählen; der Reiter springt auf „Clip“. at = Stelle im Quellvideo. */
@@ -563,8 +641,8 @@ export function cutView(onMarks: () => void): Cut {
     sel = { kind, i };
     const s = st.shots[kind === 'shot' ? i : i + 1];
     if (kind === 'shot' && s) showSrc(i, at ?? srcAt(s, 0));
-    // Übergang: vom Beginn der Blende an, Leertaste spielt ihn ab
-    if (kind === 'join' && s) {
+    // Übergang: vom Beginn der Blende an, Leertaste spielt ihn ab; der zur Endkarte hat keinen Shot dahinter
+    if (kind === 'join' && geo.starts[i + 1] !== undefined) {
       enterLive();
       liveView.pause();
       liveView.seek(geo.starts[i + 1] ?? 0);
@@ -583,7 +661,7 @@ export function cutView(onMarks: () => void): Cut {
     const lens = st.shots.map((s) => len(s) ?? UNKNOWN_LEN);
     const blends = st.joins.map(blend);
     const end = !!st.endcard && st.shots.length > 0;
-    const { starts, total: sum } = cutTimeline(end ? [...lens, st.endcardSeconds] : lens, end ? [...blends, blend(st.def)] : blends);
+    const { starts, total: sum } = cutTimeline(end ? [...lens, st.endcardSeconds] : lens, end ? [...blends, blend(st.endJoin)] : blends);
     return { lens, starts, total: sum, end };
   }
   let geo = layout();
@@ -781,10 +859,10 @@ export function cutView(onMarks: () => void): Cut {
     ];
   }
 
-  /** Audio- oder Textclip wählen: Bedienfeld im Reiter Clip, der Player springt an seinen Anfang. */
-  function selectLane(kind: 'audio' | 'text', k: number) {
+  /** Audio-, Text- oder Effekt-Clip wählen: Bedienfeld im Reiter Clip, der Player springt an seinen Anfang. */
+  function selectLane(kind: LaneKind, k: number) {
     sel = { kind, i: k };
-    const at = kind === 'audio' ? st.audio[k]?.at : st.texts[k]?.at;
+    const at = kind === 'audio' ? st.audio[k]?.at : kind === 'text' ? st.texts[k]?.at : st.effects[k]?.at;
     if (at !== undefined && st.shots.length) {
       enterLive();
       liveView.pause();
@@ -795,7 +873,7 @@ export function cutView(onMarks: () => void): Cut {
     drawInspector();
     drawStrip();
   }
-  const removeBtn = (kind: 'audio' | 'text', k: number) => h('div', { class: 'pg-actions' },
+  const removeBtn = (kind: LaneKind, k: number) => h('div', { class: 'pg-actions' },
     h('button', { type: 'button', class: 'button ghost', onclick: () => removeLane(kind, k) }, t('cut.removeLane')));
   function audioFields(a: CutAudio, k: number): HTMLElement[] {
     const l = alen(a);
@@ -847,14 +925,52 @@ export function cutView(onMarks: () => void): Cut {
       removeBtn('text', k),
     ];
   }
+  const sec2 = (x: number) => `${x.toLocaleString(lang, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} s`;
+  function fxFields(x: CutEffect, k: number): HTMLElement[] {
+    const vis = inFilm(x.at, x.len);
+    const kindSel = h('select', {}, ...FX_GROUPS.map(([g, kinds]) => h('optgroup', { label: t(`cut.fxGroup.${g}`) },
+      ...kinds.map((kd) => h('option', { value: kd, selected: kd === x.kind }, t(`cut.fx.${kd}`))))));
+    // Art wechseln: Zeit, Stärke und Blenden bleiben; der eigene Regler bedeutet je Art etwas anderes
+    kindSel.addEventListener('change', () => {
+      const kd = kindSel.value as FxKind;
+      x.kind = kd;
+      x.amount = FX_DEFAULTS[kd].amount;
+      save();
+      drawInspector();
+    });
+    const own = t(`cut.fxAmount.${x.kind}`);
+    const amount = x.kind === 'flash'
+      ? segs(own, ['#ffffff', '#000000'] as const, x.color === '#000000' ? '#000000' : '#ffffff', (c) => t(c === '#000000' ? 'cut.fxBlack' : 'cut.fxWhite'), (c) => { x.color = c; save(); })
+      : x.kind === 'blur'
+        ? segs(own, [0, 1] as const, x.amount >= 0.5 ? 1 : 0, (v) => t(v ? 'cut.frameY' : 'cut.frameX'), (v) => { x.amount = v; save(); })
+      : x.kind === 'flare' || x.kind === 'leak'
+        ? segs(own, [0, 0.5, 1] as const, x.amount < 0.25 ? 0 : x.amount < 0.75 ? 0.5 : 1, (v) => t(v === 0 ? 'cut.fxWarm' : v === 1 ? 'cut.fxCool' : 'cut.fxNeutral'), (v) => { x.amount = v; save(); })
+        // RGB: Richtung als Winkel wie in fxFrame (0° = Rot nach rechts, 90° nach unten)
+        : slider(own, 0, 1, 0.01, x.amount, x.kind === 'rgb' ? (v) => `${Math.round(v * 180)}°` : pct, (v) => { x.amount = v; save(); });
+    return [
+      h('strong', { class: 'cut-inspect-title' }, `✦ ${t(`cut.fx.${x.kind}`)}`),
+      h('p', { class: 'cut-hint' }, `FX ${x.track + 1} · ${t('cut.fxFrom', { a: sec2(x.at) })} · ${sec2(x.len)}`),
+      h('label', {}, h('span', { class: 'lbl' }, t('cut.fxKind')), kindSel),
+      slider(t('cut.fxStrength'), 0, 1, 0.01, x.strength, pct, (v) => { x.strength = v; save(); }),
+      amount,
+      slider(t('cut.fadeInClip'), 0, Math.min(10, vis), 0.05, x.fadeIn, sec2, (v) => { x.fadeIn = v; save(); }),
+      slider(t('cut.fadeOutClip'), 0, Math.min(10, vis), 0.05, x.fadeOut, sec2, (v) => { x.fadeOut = v; save(); }),
+      ...(FX_SEEDED.includes(x.kind) ? [h('div', { class: 'pg-actions' },
+        h('button', { type: 'button', class: 'button ghost', title: t('cut.fxRerollTitle', { n: x.seed }), onclick: () => { x.seed = newSeed(); save(); drawInspector(); } }, t('cut.fxReroll')))] : []),
+      h('p', { class: 'cut-hint' }, t('cut.fxHint')),
+      removeBtn('fx', k),
+    ];
+  }
 
   function drawInspector() {
     const lane = sel?.kind === 'audio' ? st.audio[sel.i] : undefined;
     if (lane && sel) return void inspector.replaceChildren(...audioFields(lane, sel.i));
     const tx = sel?.kind === 'text' ? st.texts[sel.i] : undefined;
     if (tx && sel) return void inspector.replaceChildren(...textFields(tx, sel.i));
+    const fx = sel?.kind === 'fx' ? st.effects[sel.i] : undefined;
+    if (fx && sel) return void inspector.replaceChildren(...fxFields(fx, sel.i));
     const s = sel?.kind === 'shot' ? st.shots[sel.i] : undefined;
-    const j = sel?.kind === 'join' ? st.joins[sel.i] : undefined;
+    const j = sel?.kind === 'join' ? joinBehind(sel.i) : undefined;
     if (s?.still && isGap(s) && sel) {
       const i = sel.i;
       inspector.replaceChildren(
@@ -937,20 +1053,29 @@ export function cutView(onMarks: () => void): Cut {
       return;
     }
     if (j && sel) {
-      inspector.replaceChildren(h('strong', { class: 'cut-inspect-title' }, t('cut.join', { a: sel.i + 1, b: sel.i + 2 })), ...transFields(j, t('cut.kind')));
+      inspector.replaceChildren(h('strong', { class: 'cut-inspect-title' }, j === st.endJoin ? t('cut.endJoin') : t('cut.join', { a: sel.i + 1, b: sel.i + 2 })), ...transFields(j, t('cut.kind')));
       return;
     }
     inspector.replaceChildren(h('p', { class: 'cut-hint' }, t(st.shots.length ? 'cut.hintSelect' : 'cut.hintEmpty')));
   }
 
+  /** Übergang hinter Clip k; hinter dem letzten der zur Endkarte. */
+  function joinBehind(k: number): Trans | undefined {
+    return k >= 0 && k === st.shots.length - 1 && st.endcard ? st.endJoin : st.joins[k];
+  }
+  /** Blende hinter Clip k und der kürzere der beiden Clips daneben; hinter dem letzten ist die Endkarte der Nachbar. */
+  function joinAfter(k: number): { j: Trans; room: number } | null {
+    const a = st.shots[k];
+    const b = st.shots[k + 1];
+    const j = joinBehind(k);
+    const la = a ? len(a) : null;
+    const lb = b ? len(b) : st.endcardSeconds;
+    return j && la !== null && lb !== null ? { j, room: Math.min(la, lb) } : null;
+  }
   /** Blende länger als einer der beiden Shots: ffmpeg lehnte ab, darum vorher markieren. */
   function tooLong(i: number): boolean {
-    const a = st.shots[i];
-    const b = st.shots[i + 1];
-    const j = st.joins[i];
-    const la = a ? len(a) : null;
-    const lb = b ? len(b) : null;
-    return !!j && la !== null && lb !== null && blend(j) >= Math.min(la, lb);
+    const x = joinAfter(i);
+    return !!x && blend(x.j) >= x.room;
   }
 
   let dragFrom: number | null = null;
@@ -958,12 +1083,88 @@ export function cutView(onMarks: () => void): Cut {
   const nr = (i: number) => st.shots.slice(0, i + 1).filter((x) => !isGap(x)).length;
   /** Halbe Blende hinter Clip k: Clips stoßen in der Mitte ihrer Blende aneinander, statt sich zu überdecken. */
   const half = (k: number) => {
-    const j = st.joins[k] ?? (geo.end && k === st.shots.length - 1 ? st.def : undefined);
+    const j = joinBehind(k);
     return j ? blend(j) / 2 : 0;
   };
   const edgeL = (k: number) => (geo.starts[k] ?? 0) + (k > 0 ? half(k - 1) : 0);
   const edgeR = (k: number) => (geo.starts[k] ?? 0) + (k < st.shots.length ? geo.lens[k] ?? 0 : st.endcardSeconds) - half(k);
   const shiftOf = (k: number) => (trim?.edge === 'l' && k >= trim.i ? trim.shift : 0);
+
+  /** Eine Lücke trägt hier ihre leere ID statt gap. */
+  const soundKind = (s: Shot) => clipSound({ ...s, gap: isGap(s) });
+  /** Clip mit eigenem Ton wie im Server: Lücke, Standbild und rückwärts klingen nicht, J/L reicht über sie hinweg (→ plan_schnitt_ausbau Phase 7). */
+  const voiced = (s: Shot | undefined): s is Shot => !!s && soundKind(s) !== 'none';
+  /** Stumm (auch Pegel 0) zählt in der Tonrechnung wie ohne Ton, behält aber sein J/L (fitSound lässt es stehen) und bleibt in der Spur bedienbar. */
+  const sounding = (s: Shot | undefined): s is Shot => !!s && soundKind(s) === 'on';
+  /** Ton aller Shots auf der Filmzeit für die Rechnung in shared (soundPlan, soundRoll); die Endkarte hat keinen. own = auch stumm mitrechnen. */
+  function soundShots(own = -1): SoundShot[] {
+    const out: SoundShot[] = st.shots.map((s, k) => soundShot({ ...s, gap: isGap(s), ...(k === own ? { mute: false, volume: 1 } : {}) }, geo.starts[k] ?? 0, geo.lens[k] ?? 0, s.duration));
+    return geo.end ? [...out, soundShot(null, geo.starts[st.shots.length] ?? 0, st.endcardSeconds)] : out;
+  }
+  /** Ton des stummen Clips k so, wie er nach dem Einschalten klänge – nur zum Zeichnen. */
+  function mutedSound(k: number): ShotSound | null {
+    const shots = soundShots(k);
+    const fit = fitSoundCuts(shots, geo.total);
+    return soundPlan(shots.map((x, n) => (x.cut ? { ...x, cut: { ...x.cut, ...fit[n] } } : x)), geo.total)[k] ?? null;
+  }
+  /** Spielraum des Tons über das Bild hinaus: Quelle (soundReach), nie vor den Film oder hinter sein Ende. */
+  function soundRoom(k: number): SoundReach {
+    const s = st.shots[k];
+    const r = s?.duration != null ? soundReach(s, s.duration) : { before: 0, after: 0 };
+    const at = geo.starts[k] ?? 0;
+    return { before: Math.min(r.before, at), after: Math.max(0, Math.min(r.after, geo.total - at - (geo.lens[k] ?? 0))) };
+  }
+  /** Tonkanten gegen die Bildkante (Mitte der Blende) versetzt, wie die Tonschnitt-Stelle in soundJoins; gerollt treffen sie sich. */
+  const sndL = (k: number) => edgeL(k) + (st.shots[k]?.soundStart ?? 0);
+  const sndR = (k: number) => edgeR(k) - (st.shots[k]?.soundEnd ?? 0);
+  /** Nächster Clip mit Ton ab k in Richtung dir, sonst -1; has = voiced zählt stumme mit. */
+  function voicedFrom(k: number, dir: 1 | -1, has = sounding): number {
+    for (let j = k + dir; j >= 0 && j < st.shots.length; j += dir) if (has(st.shots[j])) return j;
+    return -1;
+  }
+  /** Gerollter Schnitt hinter Clip k: beide Töne treffen sich an derselben Tonschnitt-Stelle. */
+  const rolledAt = (k: number) => sounding(st.shots[k]) && sounding(st.shots[k + 1]) && Math.abs(sndR(k) - sndL(k + 1)) < 0.005;
+  /** Rollen am Schnitt hinter Clip k auf Versatz x (soundRoll kappt am Anschlag); die gerollten Kanten zählen dabei nicht mit. */
+  function rollAt(k: number, x: number, shots = soundShots()): number {
+    const a = st.shots[k] as Shot;
+    const b = st.shots[k + 1] as Shot;
+    const v = soundRoll({ ...(shots[k] as SoundShot), cut: { ...a, soundEnd: 0 } }, { ...(shots[k + 1] as SoundShot), cut: { ...b, soundStart: 0 } }, x, geo.total);
+    a.soundEnd = v ? -v : 0;
+    b.soundStart = v;
+    return v;
+  }
+  /** J/L klemmen, wenn Quelle, Film oder Nachbar es nicht mehr hergeben (Kürzen, Tempo, Verschieben, Lücke schließen); dieselbe Regel
+   *  rechnet der Server vor dem Mischen (fitSoundCuts), sonst klang ein einseitiges J dort und verschwand hier. */
+  function fitSound() {
+    // solange eine Länge fehlt, stimmen die Kanten nicht; J/L ginge beim Laden sonst verloren
+    if (st.shots.some((s) => !isGap(s) && !s.still && s.duration === null)) return;
+    geo = layout();
+    fitSoundCuts(soundShots(), geo.total).forEach((c, k) => {
+      const s = st.shots[k];
+      if (c && s) Object.assign(s, c);
+    });
+  }
+  /** Schnitt hinter Clip k geht auf (Einfügen, Herausnehmen, Einfrieren am Rand): die beim Rollen gekürzte Tonkante gehört zum Partner und
+   *  geht zurück, sonst bliebe dort Stille; Bild an Bild heißt gerollt, dass sich beide Versätze aufheben. */
+  function openCut(k: number) {
+    const a = st.shots[k];
+    const b = st.shots[k + 1];
+    if (!voiced(a) || !voiced(b) || Math.abs((a.soundEnd ?? 0) + (b.soundStart ?? 0)) >= 0.005) return;
+    a.soundEnd = Math.min(0, a.soundEnd ?? 0);
+    b.soundStart = Math.min(0, b.soundStart ?? 0);
+  }
+  /** Verschobener Clip behält sein J/L, der Ton der neuen Nachbarn weicht wie beim Überschreiben in Premiere; den Rest klemmt fitSound. */
+  function soundYield(s: Shot) {
+    const k = st.shots.indexOf(s);
+    if (k < 0 || !sounding(s) || st.shots.some((x) => !isGap(x) && !x.still && x.duration === null)) return;
+    geo = layout();
+    const p = voicedFrom(k, -1);
+    const n = voicedFrom(k, 1);
+    const a = st.shots[p];
+    const b = st.shots[n];
+    if (a && sndR(p) > sndL(k)) a.soundEnd = Math.max(a.soundEnd ?? 0, edgeR(p) - Math.max(sndL(k), sndL(p) + 0.1));
+    if (b && sndL(n) < sndR(k)) b.soundStart = Math.max(b.soundStart ?? 0, Math.min(sndR(k), sndR(n) - 0.1) - edgeL(n));
+  }
 
   /** Länge von s am Rand edge um dx ändern, wie gezogen (links positiv = kürzer). */
   function resize(s: Shot, edge: 'l' | 'r', dx: number) {
@@ -1013,7 +1214,7 @@ export function cutView(onMarks: () => void): Cut {
     return [line, val];
   }
   /** Ziehen an einem Griff: fn bekommt dx in Sekunden und dy in Pixeln; ein Zug ist ein Schritt im Verlauf. */
-  function pull(e: PointerEvent, fn: (dx: number, dy: number, ev: PointerEvent) => void) {
+  function pull(e: PointerEvent, fn: (dx: number, dy: number, ev: PointerEvent) => void, end?: () => void) {
     if (e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
@@ -1032,27 +1233,104 @@ export function cutView(onMarks: () => void): Cut {
       window.removeEventListener('pointercancel', up);
       // der Player zeigte das Bild am Griff, der Abspielkopf bleibt wie in Premiere stehen (→ plan_abnahme_nacharbeit T-05)
       if (head !== null && showing === 'live' && Math.abs(liveView.time() - head) > 0.001) liveView.seek(head);
+      end?.();
       drawInspector();
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
     window.addEventListener('pointercancel', up);
   }
-  /** Ton und Text ab from um d verschieben (Ripple); nie vor floor: was im weggekürzten Stück begann, bleibt am Schnitt. */
+  /** Tonkante ziehen (→ plan_schnitt_ausbau Phase 7): treffen sich die Töne zweier Clips am Schnitt, rollt die Tonschnitt-Stelle (J/L);
+   *  mit Alt, an Lücke, Standbild oder Filmrand nur dieser Clip, nie in den Ton des Nachbarn. x0 = gezeichnete Lage der Kante. */
+  function soundDrag(e: PointerEvent, i: number, side: 'l' | 'r', x0: number) {
+    const s = st.shots[i];
+    if (!voiced(s) || s.duration === null) return;
+    const k = side === 'r' ? i : i - 1;
+    const roll = !e.altKey && rolledAt(k);
+    const shots = soundShots();
+    const l = geo.lens[i] ?? 0;
+    const room = soundRoom(i);
+    // stumm ist die Kante gezeichnet, wie sie eingeschaltet läge (mutedSound): dort beginnt auch der Zug
+    const own = (sounding(s) ? null : fitSoundCuts(soundShots(i), geo.total)[i]) ?? s;
+    const ss0 = own.soundStart ?? 0;
+    const se0 = own.soundEnd ?? 0;
+    const x1 = (st.shots[k + 1] as Shot | undefined)?.soundStart ?? 0;
+    // allein bis an den Ton des nächsten Clips mit Ton; überlappt er schon (Blende), nur zurück
+    const nb = voicedFrom(i, side === 'r' ? 1 : -1);
+    const fence = nb < 0 ? -Infinity : side === 'r' ? Math.min(se0, edgeR(i) - sndL(nb)) : Math.min(ss0, sndR(nb) - edgeL(i));
+    // Einrasten an Bildschnitten, Filmrand und Abspielkopf von vor dem Ziehen; Versatz 0 = zurück auf den Bildschnitt
+    const head = filmTime();
+    const marks = [0, geo.total, ...st.shots.flatMap((_, j) => [edgeL(j), edgeR(j)]), ...(head === null ? [] : [head])];
+    const zero = roll ? -x1 : side === 'r' ? se0 : -ss0;
+    const r2 = (x: number) => Math.round(x * 100) / 100;
+    if (!(sel?.kind === 'shot' && sel.i === i)) {
+      sel = { kind: 'shot', i };
+      drawInspector();
+    }
+    pull(e, (dx, _dy, ev) => {
+      const p = pps();
+      let d = dx;
+      snapAt = null;
+      if (!ev.ctrlKey) {
+        let best = 8 / p;
+        for (const [to, line] of [[zero, side === 'r' ? edgeR(i) : edgeL(i)], ...marks.map((m) => [m - x0, m])] as [number, number][]) {
+          if (Math.abs(dx - to) < best) {
+            best = Math.abs(dx - to);
+            d = to;
+            snapAt = line;
+          }
+        }
+      }
+      let moved: number;
+      if (roll) moved = rollAt(k, r2(x1 + d), shots) - x1;
+      else if (side === 'r') {
+        const se = Math.max(fence, r2(se0 - d));
+        const fit = l - soundWindow(l, { ...s, soundStart: ss0, soundEnd: se }, room).b;
+        // ungekappt den runden Wert, nicht len − b mit Rundungsrest
+        s.soundEnd = Math.abs(fit - se) < 1e-6 ? se : fit;
+        moved = se0 - s.soundEnd;
+      } else {
+        const want = Math.min(Math.max(fence, r2(ss0 + d)), l - se0 - 0.1);
+        s.soundStart = soundWindow(l, { ...s, soundEnd: se0, soundStart: want }, room).a;
+        moved = s.soundStart - ss0;
+      }
+      // am Anschlag bleibt die Kante stehen, die Hilfslinie nur, wo sie wirklich liegt
+      if (snapAt !== null && Math.abs(x0 + moved - snapAt) > 0.006) snapAt = null;
+      enterLive();
+      liveView.pause();
+      liveView.seek(Math.min(Math.max(0, x0 + moved), Math.max(0, geo.total - 0.01)));
+    }, () => {
+      snapAt = null;
+      drawStrip();
+    });
+  }
+  /** Ton, Text und Effekte ab from um d verschieben (Ripple); nie vor floor: was im weggekürzten Stück begann, bleibt am Schnitt. */
   function shiftLanes(from: number, d: number, floor = 0) {
-    for (const x of [...st.audio, ...st.texts]) if (x.at >= from - 0.001) x.at = Math.max(floor, Math.round((x.at + d) * 1000) / 1000);
+    for (const x of [...st.audio, ...st.texts, ...st.effects]) if (x.at >= from - 0.001) x.at = Math.max(floor, Math.round((x.at + d) * 1000) / 1000);
+    // Effekt-Clips einer Spur überlappen nie: was nun auf einem stehengebliebenen läge, rückt dahinter (Reihenfolge bleibt)
+    for (const tr of [0, 1]) {
+      let end = 0;
+      for (const x of st.effects.filter((o) => o.track === tr).sort((a, b) => a.at - b.at)) {
+        if (x.at < end - 0.001) x.at = Math.round(end * 1000) / 1000;
+        end = x.at + x.len;
+      }
+    }
   }
   /** Wo der Film hinter Clip i weitergeht: Anfang des Nachfolgers (auch der Endkarte), sonst sein Ende. */
   const nextAt = (i: number) => geo.starts[i + 1] ?? (geo.starts[i] ?? 0) + (geo.lens[i] ?? 0);
-  /** Blenden an Clip i, die nach dem Nachrücken länger als ein Nachbar wären, kappen wie der Regler rastet; sonst lehnt der Server ab (→ plan_abnahme_nacharbeit T-12). */
+  /** Blende hinter Clip k, die länger als ein Nachbar ist, kappen wie der Regler rastet; sonst lehnt der Server ab (→ plan_abnahme_nacharbeit T-12). */
+  function fitJoin(k: number) {
+    // am letzten Clip die Blende zur Endkarte, sonst färbt endBad sie rot
+    const x = joinAfter(k);
+    if (!x || blend(x.j) < x.room) return;
+    const cap = Math.floor((x.room - 0.05) * 10) / 10;
+    if (cap >= 0.1) x.j.duration = cap;
+    else x.j.kind = 'cut';
+  }
+  /** Blenden an Clip i nach dem Nachrücken kappen. */
   function fitBlends(i: number) {
-    for (const k of [i - 1, i]) {
-      const j = st.joins[k];
-      if (!j || !tooLong(k)) continue;
-      const cap = Math.floor((Math.min(len(st.shots[k] as Shot) ?? 0, len(st.shots[k + 1] as Shot) ?? 0) - 0.05) * 10) / 10;
-      if (cap >= 0.1) j.duration = cap;
-      else j.kind = 'cut';
-    }
+    fitJoin(i - 1);
+    fitJoin(i);
   }
   /** Clip i ändern und nachrücken wie Ziehen mit Alt: Blenden kappen, Ton und Text ab dem alten Rand edge mitnehmen (→ plan_abnahme_nacharbeit T-11, T-13). */
   function rippled(i: number, edge: 'l' | 'r', change: () => void) {
@@ -1064,6 +1342,11 @@ export function cutView(onMarks: () => void): Cut {
     geo = layout();
     shiftLanes(from, nextAt(i) - next0, edge === 'l' ? from : 0);
   }
+  /** Teilstücke first … last eines geteilten Clips: zu lange äußere Blenden kappen, was dadurch später beginnt, rückt samt Ton und Text nach. */
+  function fitParts(first: number, last: number) {
+    rippled(first, 'l', () => {});
+    rippled(last, 'r', () => {});
+  }
 
   /** Rand ziehen: ohne Alt bleibt alles andere stehen (Lücke), mit Alt rückt der Rest samt Ton und Text nach. */
   function startTrim(e: PointerEvent, i: number, edge: 'l' | 'r') {
@@ -1072,7 +1355,7 @@ export function cutView(onMarks: () => void): Cut {
     e.preventDefault();
     e.stopPropagation();
     const ripple = e.altKey;
-    const base = { shots: structuredClone(st.shots), joins: structuredClone(st.joins) };
+    const base = { shots: structuredClone(st.shots), joins: structuredClone(st.joins), endJoin: { ...st.endJoin } };
     const p = pps();
     const x0 = e.clientX;
     const at0 = edge === 'l' ? edgeL(i) : edgeR(i);
@@ -1105,11 +1388,18 @@ export function cutView(onMarks: () => void): Cut {
       // jedes Mal vom Ausgangsstand: Lücken entstehen und vergehen beim Hin- und Herziehen
       st.shots = structuredClone(base.shots);
       st.joins = structuredClone(base.joins);
+      st.endJoin = { ...base.endJoin };
+      // eine während des Ziehens nachgeladene Länge fehlt im Ausgangsstand und ginge sonst wieder verloren
+      for (const x of st.shots) if (!x.still) x.duration = known.get(x.id) ?? x.duration;
       let k = i;
       if (ripple) {
         resize(st.shots[i] as Shot, edge, dx);
         fitBlends(i);
-      } else k = trimFixed(i, edge, dx);
+      } else {
+        k = trimFixed(i, edge, dx);
+        // die Endkarte hängt am letzten Clip und rückt ohnehin mit: nur ihre Blende kappen, sonst bewegte sich der Clip
+        if (k === st.shots.length - 1) fitJoin(k);
+      }
       const s = st.shots[k] as Shot;
       const l = len(s) ?? trim.len0;
       trim.i = k;
@@ -1164,6 +1454,7 @@ export function cutView(onMarks: () => void): Cut {
       error.textContent = '';
       st.shots.splice(loc.i, 1, { ...s, still: { ...s.still, seconds: a } }, { ...s, still: { ...s.still, seconds: b }, color: s.color && { ...s.color }, frame: s.frame && { ...s.frame } });
       st.joins.splice(loc.i, 0, { kind: 'cut', duration: st.def.duration });
+      fitParts(loc.i, loc.i + 1);
       save();
       return select('shot', loc.i + 1, 0);
     }
@@ -1172,18 +1463,24 @@ export function cutView(onMarks: () => void): Cut {
     if (!parts) return void (error.textContent = t('cut.splitTooShort'));
     error.textContent = '';
     const [a, b] = parts;
-    const l = len(s) ?? 0;
-    const cutAt = loc.local;
-    // Blenden gehen mit dem Teil, in dem der Ton beginnt bzw. endet; ein Teil ganz ohne Ton wird stumm (soundWindow ließe 0,1 s hörbar)
-    const from = s.soundStart ?? 0;
-    const to = l - (s.soundEnd ?? 0);
-    const head = { soundStart: Math.min(from, cutAt), soundEnd: Math.max(0, cutAt - to), fadeIn: from < cutAt ? s.fadeIn ?? 0 : 0, fadeOut: to <= cutAt ? s.fadeOut ?? 0 : 0, mute: s.mute === true || from >= cutAt };
-    const tail = { soundStart: Math.max(0, from - cutAt), soundEnd: Math.min(s.soundEnd ?? 0, l - cutAt), fadeIn: from >= cutAt ? s.fadeIn ?? 0 : 0, fadeOut: to > cutAt ? s.fadeOut ?? 0 : 0, mute: s.mute === true || to <= cutAt };
+    const [head, tail] = splitSound(s, loc.local);
     const second: Shot = { ...s, ...b, ...tail, color: s.color && { ...s.color }, frame: s.frame && { ...s.frame } };
     st.shots.splice(loc.i, 1, { ...s, ...a, ...head }, second);
     st.joins.splice(loc.i, 0, { kind: 'cut', duration: st.def.duration });
+    fitParts(loc.i, loc.i + 1);
     save();
     select('shot', loc.i + 1, srcAt(second, 0));
+  }
+  /** Ton der beiden Teile beim Teilen an Sekunde cutAt: J/L bleibt an den äußeren Kanten, innen Versatz 0. Blenden gehen mit dem Teil,
+   *  in dem der Ton beginnt bzw. endet; ein Teil ganz ohne Ton wird stumm (soundWindow ließe 0,1 s hörbar). */
+  function splitSound(s: Shot, cutAt: number) {
+    const from = s.soundStart ?? 0;
+    const l = len(s) ?? 0;
+    const to = l - (s.soundEnd ?? 0);
+    return [
+      { soundStart: Math.min(from, cutAt), soundEnd: Math.max(0, cutAt - to), fadeIn: from < cutAt ? s.fadeIn ?? 0 : 0, fadeOut: to <= cutAt ? s.fadeOut ?? 0 : 0, mute: s.mute === true || from >= cutAt },
+      { soundStart: Math.max(0, from - cutAt), soundEnd: Math.min(s.soundEnd ?? 0, l - cutAt), fadeIn: from >= cutAt ? s.fadeIn ?? 0 : 0, fadeOut: to > cutAt ? s.fadeOut ?? 0 : 0, mute: s.mute === true || to <= cutAt },
+    ] as const;
   }
 
   /** Bild am Abspielkopf einfrieren: der Shot wird dort geteilt, dazwischen steht der Frame als Standbild (harte Schnitte). */
@@ -1201,33 +1498,61 @@ export function cutView(onMarks: () => void): Cut {
     const hold: Shot = { ...s, still: { seconds: 2, motion: 'none', at: Math.max(0, at) }, color: s.color && { ...s.color }, frame: s.frame && { ...s.frame } };
     const hard = (): Trans => ({ kind: 'cut', duration: st.def.duration });
     const parts = cutSplit({ ...s, duration: s.duration }, loc.local);
+    // Ton und Text ab dem Einfügepunkt rücken mit wie beim Ripple an einem Schnitt, Überspannendes bleibt stehen (Premiere)
+    const next0 = nextAt(loc.i);
     let pos: number;
+    let from: number;
     if (parts) {
       const [a, b] = parts;
-      st.shots.splice(loc.i, 1, { ...s, ...a }, hold, { ...s, ...b, color: s.color && { ...s.color }, frame: s.frame && { ...s.frame } });
+      // innen ohne J/L: der Ton liefe sonst unter das Standbild und doppelt
+      const [hs, ts] = splitSound(s, loc.local);
+      from = (geo.starts[loc.i] ?? 0) + loc.local;
+      st.shots.splice(loc.i, 1, { ...s, ...a, ...hs }, hold, { ...s, ...b, ...ts, color: s.color && { ...s.color }, frame: s.frame && { ...s.frame } });
       st.joins.splice(loc.i, 0, hard(), hard());
       pos = loc.i + 1;
     } else {
       // am Rand des Shots: davor bzw. dahinter einfügen
       pos = loc.local < (len(s) ?? 0) / 2 ? loc.i : loc.i + 1;
+      from = pos === loc.i ? edgeL(loc.i) : edgeR(loc.i);
+      openCut(pos - 1);
       st.shots.splice(pos, 0, hold);
       // harter Schnitt zwischen Shot und Standbild; der alte Übergang bleibt zum Nachbarn
       st.joins.splice(loc.i, 0, hard());
     }
+    // am Rand liegt der alte Übergang jetzt am 2-s-Standbild
+    fitBlends(pos);
+    geo = layout();
+    shiftLanes(from, nextAt(loc.i + (parts ? 2 : 1)) - next0);
+    if (parts) fitParts(loc.i, loc.i + 2);
     save();
     select('shot', pos, 0);
   }
 
+  /** Wo das Gewählte nach Rückgängig liegt; kam eins dazu oder fiel eins weg, ist es nicht mehr sicher: null, sonst träfe Entf den Falschen. */
+  function sameItem(old: State, now: State, { kind, i }: { kind: 'shot' | 'join' | LaneKind; i: number }): number | null {
+    // der Übergang zur Endkarte liegt hinter dem letzten Clip
+    const list = (x: State): unknown[] => ({ shot: x.shots, join: x.endcard && x.shots.length ? [...x.joins, x.endJoin] : x.joins, audio: x.audio, text: x.texts, fx: x.effects })[kind];
+    const [a, b] = [list(old), list(now)].map((l) => l.map((x) => JSON.stringify(x))) as [string[], string[]];
+    if (a.length !== b.length || i >= a.length) return null;
+    if (kind === 'join' || a[i] === b[i]) return i;
+    const n = b.indexOf(a[i] as string);
+    if (n >= 0) return n;
+    return kind !== 'shot' || old.shots[i]?.id === now.shots[i]?.id ? i : null;
+  }
   /** Stand aus dem Verlauf; die Dauer der Quellen kommt aus dem Gemerkten statt neu geladen. */
   function restore(snap: string | null) {
     if (snap === null) return;
     // der Verlauf steht schon auf dem Stand, save() sähe keine Änderung
     notify();
     lastCommit = 0;
+    const was = JSON.parse(stamp()) as State;
     st = sane(JSON.parse(snap));
     st.shots.forEach((s) => { s.duration = known.get(s.id) ?? null; probe(s); });
     normalize();
-    if (sel && sel.i >= (sel.kind === 'shot' ? st.shots.length : st.joins.length)) sel = null;
+    if (sel) {
+      const i = sameItem(was, JSON.parse(stamp()) as State, sel);
+      sel = i === null ? null : { kind: sel.kind, i };
+    }
     save();
     drawSettings();
     drawInspector();
@@ -1242,7 +1567,7 @@ export function cutView(onMarks: () => void): Cut {
     if (mod && k === 'z') { e.preventDefault(); return restore(e.shiftKey ? hist.redo() : hist.undo()); }
     if (mod && k === 'y') { e.preventDefault(); return restore(hist.redo()); }
     if (k === 's' && !mod && !e.altKey) { e.preventDefault(); if (!splitLane()) split(); }
-    if ((k === 'delete' || k === 'backspace') && (sel?.kind === 'audio' || sel?.kind === 'text')) { e.preventDefault(); removeLane(sel.kind, sel.i); }
+    if ((k === 'delete' || k === 'backspace') && (sel?.kind === 'audio' || sel?.kind === 'text' || sel?.kind === 'fx')) { e.preventDefault(); removeLane(sel.kind, sel.i); }
     // Entf am Clip wie in Premiere: hinterlässt eine Lücke, an der Lücke schließt sie (→ plan_abnahme_nacharbeit T-01)
     if ((k === 'delete' || k === 'backspace') && sel?.kind === 'shot' && st.shots[sel.i]) { e.preventDefault(); remove(sel.i); }
     if (k === 'f' && !mod && !e.altKey) { e.preventDefault(); freeze(); }
@@ -1252,22 +1577,24 @@ export function cutView(onMarks: () => void): Cut {
     // Der Player selbst schaltet mit Leertaste schon um; sonst liefe es doppelt
     if (k === ' ' && !mod && !e.altKey && e.target !== player) { e.preventDefault(); togglePlay(); }
   });
-  // --- Freie Spuren: Audio und Text (→ plan_schnitt_ausbau Phase 2 und 3) ---
-  /** Kanten zum Einrasten: Schnitte der Bildspur, Abspielkopf, die anderen Clips der Spur (ohne den gezogenen). */
-  function laneTargets(kind: 'audio' | 'text', skip: number): number[] {
-    const own = kind === 'audio' ? st.audio.map((a, k) => (k === skip ? [] : [a.at, a.at + alen(a)])) : st.texts.map((x, k) => (k === skip ? [] : [x.at, x.at + x.len]));
+  // --- Freie Spuren: Audio, Text und Effekte (→ plan_schnitt_ausbau Phase 2, 3 und 6) ---
+  /** Kanten zum Einrasten: Schnitte der Bildspur, Abspielkopf, die anderen Clips der Spur (ohne den gezogenen); Effekte auch auf Taktspitzen. */
+  function laneTargets(kind: LaneKind, skip: number): number[] {
+    const own = kind === 'audio' ? st.audio.map((a, k) => (k === skip ? [] : [a.at, a.at + alen(a)]))
+      : (kind === 'text' ? st.texts : st.effects).map((x, k) => (k === skip ? [] : [x.at, x.at + x.len]));
     const head = filmTime();
-    return [0, ...st.shots.flatMap((_, k) => [edgeL(k), edgeR(k)]), ...(head === null ? [] : [head]), ...own.flat()];
+    return [0, ...st.shots.flatMap((_, k) => [edgeL(k), edgeR(k)]), ...(head === null ? [] : [head]), ...own.flat(), ...(kind === 'fx' ? st.audio.flatMap(beats) : [])];
   }
   /** Taktspitzen des Audioclips in Filmzeit. */
   const beats = (a: CutAudio) => (waves.get(a.path)?.onsets ?? []).filter((o) => o >= a.start && o <= a.start + alen(a)).map((o) => a.at + o - a.start);
   /** Ziehen auf einer freien Spur: apply bekommt dx in Sekunden, schon eingerastet; edges = Kanten, die einrasten sollen (Filmzeit beim Start). */
-  function laneDrag(e: PointerEvent, kind: 'audio' | 'text', k: number, edges: number[], targets: number[], apply: (dx: number) => void) {
+  function laneDrag(e: PointerEvent, kind: LaneKind, k: number, edges: number[], targets: number[], apply: (dx: number, ev: PointerEvent) => void) {
     if (e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
     const p = pps();
     const x0 = e.clientX;
+    const y0 = e.clientY;
     sel = { kind, i: k };
     if (tab !== 'clip') {
       tab = 'clip';
@@ -1276,12 +1603,15 @@ export function cutView(onMarks: () => void): Cut {
     drawInspector();
     let first = true;
     let moved = false;
+    let movedX = false;
     const move = (ev: PointerEvent) => {
       let dx = (ev.clientX - x0) / p;
-      if (!moved && Math.abs(ev.clientX - x0) < 3) return;
+      if (Math.abs(ev.clientX - x0) >= 3) movedX = true;
+      // senkrecht nur bei Effekt-Clips (Spur wechseln), und dann ohne Einrasten: die Zeit bleibt
+      if (!moved && !movedX && (kind !== 'fx' || Math.abs(ev.clientY - y0) < 3)) return;
       moved = true;
       snapAt = null;
-      if (!ev.ctrlKey) {
+      if (!ev.ctrlKey && movedX) {
         let best = 8 / p;
         for (const at of targets) {
           for (const ed of edges) {
@@ -1293,7 +1623,7 @@ export function cutView(onMarks: () => void): Cut {
           }
         }
       }
-      apply(dx);
+      apply(dx, ev);
       if (save(!first)) first = false;
     };
     const up = () => {
@@ -1314,10 +1644,12 @@ export function cutView(onMarks: () => void): Cut {
   /** × am Clip erst ab dieser Breite in px: in schmalen Clips bliebe neben ihm nichts zum Greifen (Entf und „Entfernen“ gehen immer). */
   const ROOM_X = 64;
   /** Ein Clip einer freien Spur: Körper verschiebt, Ränder kürzen, extra = weitere Griffe (Blenden). */
-  function laneBox(kind: 'audio' | 'text', k: number, at: number, length: number, p: number, cls: string, label: string, onBody: (e: PointerEvent) => void,
+  function laneBox(kind: LaneKind, k: number, at: number, length: number, p: number, cls: string, label: string, onBody: (e: PointerEvent) => void,
     onEdge: (e: PointerEvent, edge: 'l' | 'r') => void, ...extra: HTMLElement[]): HTMLElement {
+    // in schmalen Clips (Blitz 0,25 s) schmalere Griffe, sonst bliebe nichts zum Verschieben
+    const gw = length * p < 36 ? `width:${Math.max(3, Math.floor((Math.max(14, length * p)) / 4))}px` : '';
     const edge = (side: 'l' | 'r') => {
-      const g = h('span', { class: `cut-trim ${side}`, title: t('cut.trim') });
+      const g = h('span', { class: `cut-trim ${side}`, title: t('cut.trim'), style: gw });
       g.addEventListener('pointerdown', (e) => {
         // nur bei links: laneDrag bricht sonst ab und nähme die Klasse nie wieder weg
         if (e.button === 0) document.body.classList.add('cut-trimming');
@@ -1344,23 +1676,7 @@ export function cutView(onMarks: () => void): Cut {
     // Zeichenfläche gedeckelt und per CSS gestreckt: über ~32k px bleibt ein Canvas leer (langes Lied, starker Zoom)
     const canvas = h('canvas', { class: 'cut-wave', style: `width:${width}px` });
     if (w) drawWave(canvas, w, a.start, a.start + l, 'rgba(140, 190, 255, .75)', Math.min(width, 4096), 52, a.volume);
-    // Blenden als Rampe, Griffe oben an den Ecken; die Ausblende sitzt am Filmende, wenn der Clip darüber reicht
-    const ramp = (side: 'in' | 'out', d: number) => h('span', { class: `cut-ramp ${side}`, style: `width:${Math.min(vis, d) * p}px${side === 'out' ? `;right:${(l - vis) * p}px` : ''}` });
-    const fadeGrip = (side: 'in' | 'out') => {
-      const fd = Math.min(vis, side === 'in' ? a.fadeIn : a.fadeOut);
-      const g = h('span', { class: `cut-fadegrip ${side}`, title: t('cut.fadeGrip'), style: side === 'in' ? `left:${fd * p}px` : `right:${(l - vis + fd) * p}px` },
-        ...(fd > 0 ? [h('span', { class: 'cut-fade-len' }, sec(fd))] : []));
-      g.addEventListener('click', (e) => e.stopPropagation());
-      g.addEventListener('pointerdown', (e) => {
-        const f0 = side === 'in' ? a.fadeIn : a.fadeOut;
-        laneDrag(e, 'audio', k, [], [], (dx) => {
-          const v = r3(Math.min(vis, Math.max(0, f0 + (side === 'in' ? dx : -dx))));
-          if (side === 'in') a.fadeIn = v;
-          else a.fadeOut = v;
-        });
-      });
-      return g;
-    };
+    const fades = laneFades('audio', k, l, vis, p, a.fadeIn, a.fadeOut, sec, (side, v) => { if (side === 'in') a.fadeIn = v; else a.fadeOut = v; });
     const label = `♪ ${a.name}${a.volume !== 1 ? ` · ${fmtDb(a.volume)}` : ''}`;
     return laneBox('audio', k, a.at, l, p, 'audio', label,
       (e) => {
@@ -1383,7 +1699,77 @@ export function cutView(onMarks: () => void): Cut {
           }
         });
       },
-      canvas, ramp('in', a.fadeIn), ramp('out', a.fadeOut), ...pastEnd(vis, l, p), ...levelLine(a.volume, (v) => { a.volume = v; }), fadeGrip('in'), fadeGrip('out'));
+      canvas, ...fades.ramps, ...pastEnd(vis, l, p), ...levelLine(a.volume, (v) => { a.volume = v; }), ...fades.grips);
+  }
+  /** Blenden eines Clips der freien Spuren als Rampe, Griffe oben an den Ecken; die Ausblende sitzt am Filmende, wenn der Clip darüber reicht. */
+  function laneFades(kind: LaneKind, k: number, l: number, vis: number, p: number, fadeIn: number, fadeOut: number, show: (x: number) => string,
+    set: (side: 'in' | 'out', v: number) => void): { ramps: HTMLElement[]; grips: HTMLElement[] } {
+    const ramp = (side: 'in' | 'out', d: number) => h('span', { class: `cut-ramp ${side}`, style: `width:${Math.min(vis, d) * p}px${side === 'out' ? `;right:${(l - vis) * p}px` : ''}` });
+    const grip = (side: 'in' | 'out') => {
+      const f0 = side === 'in' ? fadeIn : fadeOut;
+      const fd = Math.min(vis, f0);
+      const g = h('span', { class: `cut-fadegrip ${side}`, title: t('cut.fadeGrip'), style: side === 'in' ? `left:${fd * p}px` : `right:${(l - vis + fd) * p}px` },
+        ...(fd > 0 ? [h('span', { class: 'cut-fade-len' }, show(fd))] : []));
+      g.addEventListener('click', (e) => e.stopPropagation());
+      g.addEventListener('pointerdown', (e) => {
+        // höchstens 10 s wie Regler, Speicher und Server (parseAudio, parseEffect)
+        laneDrag(e, kind, k, [], [], (dx) => set(side, r3(Math.min(10, vis, Math.max(0, f0 + (side === 'in' ? dx : -dx))))));
+      });
+      return g;
+    };
+    return { ramps: [ramp('in', fadeIn), ramp('out', fadeOut)], grips: [grip('in'), grip('out')] };
+  }
+  /** Effekt-Clips einer Spur als [Anfang, Ende], ohne den Clip skip. */
+  const fxSpans = (tr: 0 | 1, skip = -1) => st.effects.flatMap((o, k) => (k !== skip && o.track === tr ? [[o.at, o.at + o.len] as const] : []));
+  /** Freie Stelle in Spur tr, die at am nächsten liegt (Clip der Länge l, ohne skip): Effekt-Clips einer Spur überlappen nie. */
+  function fxPlace(tr: 0 | 1, at: number, l: number, skip: number): number {
+    const spans = fxSpans(tr, skip).sort((a, b) => a[0] - b[0]);
+    let from = 0;
+    let pos = at;
+    let best = Infinity;
+    for (const [a, b] of [...spans, [Infinity, Infinity] as const]) {
+      if (a - from >= l - 0.001) {
+        const c = Math.min(Math.max(at, from), a - l);
+        if (Math.abs(c - at) < best) {
+          best = Math.abs(c - at);
+          pos = c;
+        }
+      }
+      from = Math.max(from, b);
+    }
+    return pos;
+  }
+  function fxClip(x: CutEffect, k: number, p: number): HTMLElement {
+    const vis = inFilm(x.at, x.len);
+    const fades = laneFades('fx', k, x.len, vis, p, x.fadeIn, x.fadeOut, sec2, (side, v) => { if (side === 'in') x.fadeIn = Math.min(10, v); else x.fadeOut = Math.min(10, v); });
+    // Blendengriffe erst ab 40 px, in kürzeren Clips deckten sie alles zu (Blenden dann im Bedienfeld)
+    const grips = x.len * p >= 40 ? fades.grips : [];
+    return laneBox('fx', k, x.at, x.len, p, `fx ${x.kind}`, `✦ ${t(`cut.fx.${x.kind}`)}`,
+      (e) => {
+        const at0 = x.at;
+        laneDrag(e, 'fx', k, [at0, at0 + x.len], laneTargets('fx', k), (dx, ev) => {
+          // senkrecht über die andere FX-Spur gezogen: der Clip wechselt dorthin
+          const over = fxTracks.findIndex((el) => { const r = el.getBoundingClientRect(); return ev.clientY >= r.top && ev.clientY < r.bottom; });
+          if (over === 0 || over === 1) x.track = over;
+          x.at = r3(fxPlace(x.track, Math.max(0, at0 + dx), x.len, k));
+        });
+      },
+      (e, side) => {
+        const from = { at: x.at, len: x.len, start: x.start };
+        // Ränder höchstens bis an die Nachbarn in der Spur
+        const others = fxSpans(x.track, k);
+        const lo = Math.max(0, ...others.filter(([, b]) => b <= from.at + 0.001).map(([, b]) => b));
+        const hi = Math.min(from.at + 600, ...others.filter(([a]) => a >= from.at + from.len - 0.001).map(([a]) => a));
+        laneDrag(e, 'fx', k, [side === 'l' ? from.at : from.at + from.len], laneTargets('fx', k), (dx) => {
+          if (side === 'l') {
+            const d = Math.min(Math.max(dx, lo - from.at), from.len - FX_MIN);
+            x.at = r3(from.at + d);
+            x.len = r3(from.len - d);
+            // start wandert mit (der Effekt läuft weiter); über den Anfang hinaus verlängert beginnt er dort neu
+            x.start = r3(Math.max(0, from.start + d));
+          } else x.len = r3(Math.min(hi - from.at, Math.max(FX_MIN, from.len + dx)));
+        });
+      }, ...fades.ramps, ...pastEnd(vis, x.len, p), ...grips);
   }
   function textClip(x: CutText, k: number, p: number): HTMLElement {
     return laneBox('text', k, x.at, x.len, p, `text ${x.style}`, `T ${x.text.split('\n')[0] || '…'}`,
@@ -1402,19 +1788,27 @@ export function cutView(onMarks: () => void): Cut {
         });
       }, ...pastEnd(inFilm(x.at, x.len), x.len, p));
   }
-  function removeLane(kind: 'audio' | 'text', k: number) {
-    if (kind === 'audio') st.audio.splice(k, 1);
-    else st.texts.splice(k, 1);
+  function removeLane(kind: LaneKind, k: number) {
+    (kind === 'audio' ? st.audio : kind === 'text' ? st.texts : st.effects).splice(k, 1);
     if (sel?.kind === kind) sel = null;
     drawInspector();
     save();
   }
-  /** Audio- oder Textclip am Abspielkopf teilen; true, wenn das gewählte so einer war. */
+  /** Audio-, Text- oder Effekt-Clip am Abspielkopf teilen; true, wenn das gewählte so einer war. */
   function splitLane(): boolean {
-    if (sel?.kind !== 'audio' && sel?.kind !== 'text') return false;
+    if (sel?.kind !== 'audio' && sel?.kind !== 'text' && sel?.kind !== 'fx') return false;
     const ft = filmTime();
     const k = sel.i;
-    if (sel.kind === 'audio') {
+    if (sel.kind === 'fx') {
+      const x = st.effects[k];
+      if (!x || ft === null || ft <= x.at + FX_MIN || ft >= x.at + x.len - FX_MIN) {
+        error.textContent = t('cut.splitTooShort');
+        return true;
+      }
+      // Teil 2 läuft ab start + Schnitt weiter: Zufall und Verlauf wie ungeteilt (gleicher Seed)
+      const cut = r3(ft - x.at);
+      st.effects.splice(k, 1, { ...x, len: cut, fadeOut: 0 }, { ...x, at: r3(x.at + cut), start: r3(x.start + cut), len: r3(x.len - cut), fadeIn: 0 });
+    } else if (sel.kind === 'audio') {
       const a = st.audio[k];
       if (!a || ft === null || ft <= a.at + 0.1 || ft >= a.at + alen(a) - 0.1) {
         error.textContent = t('cut.splitTooShort');
@@ -1436,13 +1830,25 @@ export function cutView(onMarks: () => void): Cut {
     drawInspector();
     return true;
   }
-  /** Erste Stelle ab x, an der d Sekunden frei sind, sonst hinter dem letzten Audioclip: nie über einen vorhandenen (→ plan_abnahme_nacharbeit T-07). */
-  function freeAt(x: number, d: number): number {
+  /** Erste Stelle ab x, an der d Sekunden frei sind, sonst hinter dem letzten Clip: nie über einen vorhandenen (→ plan_abnahme_nacharbeit T-07). */
+  function freeAt(x: number, d: number, spans: readonly (readonly [number, number])[] = st.audio.map((o) => [o.at, o.at + alen(o)] as const)): number {
     for (;;) {
-      const hit = st.audio.find((o) => o.at < x + d - 0.001 && o.at + alen(o) > x + 0.001);
+      const hit = spans.find(([a, b]) => a < x + d - 0.001 && b > x + 0.001);
       if (!hit) return x;
-      x = hit.at + alen(hit);
+      x = hit[1];
     }
+  }
+  /** Effekt mit Vorgabe und neuem Seed ab at, in Spur tr an die erste freie Stelle; ohne Spur FX 1, wenn dort Platz ist, sonst FX 2. */
+  function addEffect(kind: FxKind, at: number, tr?: 0 | 1) {
+    const d = FX_DEFAULTS[kind];
+    const x = r3(Math.max(0, at));
+    const track = tr ?? (freeAt(x, d.len, fxSpans(0)) > x + 0.001 && freeAt(x, d.len, fxSpans(1)) <= x + 0.001 ? 1 : 0);
+    st.effects.push({ ...d, kind, track, at: r3(freeAt(x, d.len, fxSpans(track))), seed: newSeed() });
+    sel = { kind: 'fx', i: st.effects.length - 1 };
+    tab = 'clip';
+    save();
+    drawSettings();
+    drawInspector();
   }
   /** Tondateien hochladen und ab at in die Audiospur legen, hintereinander an freie Stellen. */
   function addAudioFiles(files: File[], at: number) {
@@ -1475,6 +1881,17 @@ export function cutView(onMarks: () => void): Cut {
     drawSettings();
     drawInspector();
   }
+  fxTracks.forEach((el, tr) => {
+    el.addEventListener('dragover', (e) => { if (e.dataTransfer?.types.includes(FX_DRAG)) { e.preventDefault(); el.classList.add('over'); } });
+    el.addEventListener('dragleave', () => el.classList.remove('over'));
+    el.addEventListener('drop', (e) => {
+      const kind = e.dataTransfer?.getData(FX_DRAG) as FxKind | undefined;
+      el.classList.remove('over');
+      if (!kind || !FX_KINDS.includes(kind)) return;
+      e.preventDefault();
+      addEffect(kind, xIn(e) / pps(), tr === 1 ? 1 : 0);
+    });
+  });
   musicTrack.addEventListener('dragover', (e) => { if (e.dataTransfer?.types.includes('Files')) { e.preventDefault(); musicTrack.classList.add('over'); } });
   musicTrack.addEventListener('dragleave', () => musicTrack.classList.remove('over'));
   musicTrack.addEventListener('drop', (e) => {
@@ -1532,69 +1949,76 @@ export function cutView(onMarks: () => void): Cut {
       card.addEventListener('dragend', () => { dragFrom = null; });
       items.push(card);
     });
-    // Ton der Clips wie A1 in Premiere: Wellenform des sichtbaren Ausschnitts, Pegel-Linie in dB, Blendengriffe in beiden oberen Ecken
-    soundTrack.replaceChildren(...st.shots.flatMap((s, i) => {
+    // Ton der Clips wie A1 in Premiere: Wellenform, Pegel-Linie in dB, Blendengriffe in beiden oberen Ecken; J/L ragt unter das Nachbarbild
+    const plan = soundPlan(soundShots(), geo.total).map((x, k) => x ?? (voiced(st.shots[k]) ? mutedSound(k) : null));
+    /** Tonkante auf der Filmzeit: die Tonschnitt-Stelle (Mitte der Tonblende), sonst das Ende des hörbaren Teils. */
+    const sndAt = (k: number, side: 'l' | 'r') => {
+      const ps = plan[k];
+      if (!ps) return side === 'l' ? edgeL(k) : edgeR(k);
+      return side === 'l' ? ps.head?.at ?? ps.a : ps.tail?.at ?? ps.b;
+    };
+    /** J/L-Beschriftungen über den Kästen, sonst schnitte der Kasten sie am Rand ab. */
+    const marks: HTMLElement[] = [];
+    const sounds = st.shots.flatMap((s, i) => {
+      const ps = plan[i];
       if (isGap(s) || s.still) return [];
-      const width = Math.max(18, Math.round((edgeR(i) - edgeL(i)) * p));
-      const style = `left:${(edgeL(i) + shiftOf(i)) * p}px;width:${width}px`;
-      if (s.reverse) return [h('div', { class: 'cut-csnd', style }, h('span', { class: 'cut-csnd-note' }, t('cut.reverseNoSound')))];
+      if (s.reverse || !ps) {
+        const style = `left:${(edgeL(i) + shiftOf(i)) * p}px;width:${Math.max(18, Math.round((edgeR(i) - edgeL(i)) * p))}px`;
+        return [h('div', { class: 'cut-csnd', style }, h('span', { class: 'cut-csnd-note' }, t('cut.reverseNoSound')))];
+      }
+      const at = geo.starts[i] ?? 0;
+      const l = geo.lens[i] ?? 0;
+      const sL = sndAt(i, 'l');
+      const sR = sndAt(i, 'r');
+      const pv = voicedFrom(i, -1, voiced);
+      const nx = voicedFrom(i, 1, voiced);
+      // der Kasten reicht über eigenes Bild und eigenen Ton, nie in den Ton der Nachbarn: an der Tonschnitt-Stelle treffen sie sich
+      const L = Math.min(sL, Math.max(edgeL(i), pv < 0 ? -Infinity : sndAt(pv, 'r')));
+      const R = Math.max(sR, Math.min(edgeR(i), nx < 0 ? Infinity : sndAt(nx, 'l')));
+      const width = Math.max(18, Math.round((R - L) * p));
+      const style = `left:${(L + shiftOf(i)) * p}px;width:${width}px`;
       const w = clipWave(s.id);
       const vol = s.mute ? 0 : s.volume;
       const canvas = h('canvas', { class: 'cut-wave' });
-      const t0 = edgeL(i) - (geo.starts[i] ?? 0);
-      if (w) drawWave(canvas, w, srcAt(s, t0), srcAt(s, t0 + edgeR(i) - edgeL(i)), 'rgba(140, 190, 255, .85)', Math.min(width, 4096), 52, vol);
-      const box = h('div', { class: `cut-csnd${sel?.kind === 'shot' && sel.i === i ? ' on' : ''}${s.mute ? ' muted' : ''}`, style }, canvas);
+      if (w) drawWave(canvas, w, srcAt(s, L - at), srcAt(s, R - at), 'rgba(140, 190, 255, .85)', Math.min(width, 4096), 52, vol);
+      const box = h('div', { class: `cut-csnd${sel?.kind === 'shot' && sel.i === i ? ' on' : ''}${sounding(s) ? '' : ' muted'}`, style }, canvas);
       box.addEventListener('click', (e) => {
-        const local = Math.min(Math.max(0, (xIn(e) / p) - (geo.starts[i] ?? 0)), geo.lens[i] ?? 0);
+        const local = Math.min(Math.max(0, (xIn(e) / p) - at), l);
         select('shot', i, srcAt(s, local));
       });
-      if (s.mute) box.append(h('span', { class: 'cut-csnd-note' }, t('cut.muted')));
-      const l = geo.lens[i] ?? 0;
-      // der Kasten zeigt den Clip ohne die halben Blenden: vorn head, hinten tail Sekunden verdeckt
-      const head = t0;
-      const tail = (geo.starts[i] ?? 0) + l - edgeR(i);
-      // hörbarer Teil a–b (Sekunden im Clip) mit Blenden; x im Clip → Pixel im Kasten
-      const sw = soundWindow(l, s);
+      if (!sounding(s)) box.append(h('span', { class: 'cut-csnd-note' }, t('cut.muted')));
+      // hörbarer Teil a–b und Blenden auf der Filmzeit (soundPlan); Filmzeit → Pixel im Kasten
+      const sw = { a: ps.a - at, b: ps.b - at, fi: ps.fi, fo: ps.fo };
       const W = width;
-      const px = (x: number) => (x - head) * p;
+      const px = (x: number) => (x - L) * p;
       const inBox = (v: number, size = 0) => Math.min(Math.max(0, v), Math.max(0, W - size));
-      // Einrasten am Abspielkopf von vor dem Ziehen: der Player folgt dem Griff, sonst rastete er an sich selbst ein
-      const snapTo = (ph: number | null) => (x: number) => {
-        const local = ph === null ? null : ph - (geo.starts[i] ?? 0);
-        return local !== null && Math.abs(x - local) * p <= 8 ? local : x;
-      };
       const r2 = (x: number) => Math.round(x * 100) / 100;
       const label = (text: string) => h('span', { class: 'cut-fade-len' }, text);
-      // Ton-Rand ziehen: der Ton beginnt später bzw. endet früher, das Bild bleibt
+      // J/L (→ plan_schnitt_ausbau Phase 7): Ton vor bzw. hinter dem eigenen Bild abgesetzt, der Versatz steht an der Tonschnitt-Stelle
+      const jl = (side: 'l' | 'r') => {
+        const over = side === 'l' ? -sw.a : sw.b - l;
+        if (over < 0.005) return [];
+        const x = side === 'l' ? sL : sR;
+        const pic = side === 'l' ? edgeL(i) : edgeR(i);
+        marks.push(h('span', { class: `cut-jl ${side === 'l' ? 'j' : 'l'}`, style: `left:${(x + shiftOf(i)) * p}px` }, t(side === 'l' ? 'cut.jCut' : 'cut.lCut', { t: sec(over) })));
+        return [h('span', { class: `cut-snd-over ${side}`, style: `left:${px(Math.min(x, pic))}px;width:${Math.abs(pic - x) * p}px` })];
+      };
+      // Ton-Rand ziehen: am gemeinsamen Schnitt rollt die Tonschnitt-Stelle, sonst bewegt sich nur dieser Ton; das Bild bleibt
       const soundGrip = (side: 'l' | 'r') => {
-        const x = side === 'l' ? sw.a : sw.b;
-        const cut = side === 'l' ? sw.a > 0 : sw.b < l;
+        const x = side === 'l' ? sL : sR;
+        // „Ton ab/bis“ nur bei Stille am eigenen Rand; gerollt nennt J/L den Versatz
+        const cut = side === 'l' ? sw.a > 0.005 && !(ps.head && sounding(st.shots[i - 1])) : sw.b < l - 0.005 && !(ps.tail && sounding(st.shots[i + 1]));
         const g = h('span', { class: `cut-trim snd ${side}`, title: t('cut.soundTrim'), style: side === 'l' ? `left:${inBox(px(x), 8)}px` : `left:${inBox(px(x) - 8, 8)}px` },
           ...(cut ? [label(side === 'l' ? t('cut.soundFrom', { t: sec(sw.a) }) : t('cut.soundTo', { t: sec(sw.b) }))] : []));
         g.addEventListener('click', (e) => e.stopPropagation());
-        g.addEventListener('pointerdown', (e) => {
-          const x0 = side === 'l' ? Math.max(sw.a, head) : Math.min(sw.b, l - tail);
-          const snapAt = snapTo(filmTime());
-          pull(e, (dx) => {
-            const v = snapAt(x0 + dx);
-            if (side === 'l') {
-              const nv = Math.min(Math.max(0, v), sw.b - 0.1);
-              s.soundStart = nv < 0.01 ? 0 : r2(nv);
-              showSrc(i, srcAt(s, nv));
-            } else {
-              const nv = Math.max(Math.min(l, v), sw.a + 0.1);
-              s.soundEnd = l - nv < 0.01 ? 0 : r2(l - nv);
-              showSrc(i, srcAt(s, nv));
-            }
-          });
-        });
+        g.addEventListener('pointerdown', (e) => soundDrag(e, i, side, x));
         return g;
       };
-      // Blende im hörbaren Teil: Griff oben an ihrem Ende, immer im Kasten
+      // Blende im hörbaren Teil: Griff oben an ihrem Ende, immer im Kasten; was vor bzw. hinter dem Kasten liegt, ist verdeckt
       const fadeGrip = (side: 'in' | 'out') => {
         const f = side === 'in' ? sw.fi : sw.fo;
-        const hidden = side === 'in' ? Math.max(0, head - sw.a) : Math.max(0, sw.b - (l - tail));
-        const left = side === 'in' ? inBox(px(sw.a + f), 14) : inBox(px(sw.b - f) - 14, 14);
+        const hidden = side === 'in' ? Math.max(0, L - ps.a) : Math.max(0, ps.b - R);
+        const left = side === 'in' ? inBox(px(ps.a + f), 14) : inBox(px(ps.b - f) - 14, 14);
         const g = h('span', { class: `cut-fadegrip ${side}`, title: t('cut.fadeGrip'), style: `left:${left}px` }, ...(f > 0 ? [label(sec(f))] : []));
         g.addEventListener('click', (e) => e.stopPropagation());
         g.addEventListener('pointerdown', (e) => {
@@ -1610,14 +2034,18 @@ export function cutView(onMarks: () => void): Cut {
         return g;
       };
       box.append(
-        ...(sw.a > 0 ? [h('span', { class: 'cut-snd-off', style: `left:${px(0)}px;width:${sw.a * p}px` })] : []),
-        ...(sw.b < l ? [h('span', { class: 'cut-snd-off', style: `left:${px(sw.b)}px;width:${(l - sw.b) * p}px` })] : []),
-        h('span', { class: 'cut-ramp in', style: `left:${px(sw.a)}px;width:${sw.fi * p}px` }),
-        h('span', { class: 'cut-ramp out', style: `right:auto;left:${px(sw.b - sw.fo)}px;width:${sw.fo * p}px` }),
+        ...(sL > L + 0.005 ? [h('span', { class: 'cut-snd-off', style: `left:0;width:${(sL - L) * p}px` })] : []),
+        ...(R > sR + 0.005 ? [h('span', { class: 'cut-snd-off', style: `left:${px(sR)}px;width:${(R - sR) * p}px` })] : []),
+        ...jl('l'), ...jl('r'),
+        h('span', { class: 'cut-ramp in', style: `left:${px(ps.a)}px;width:${sw.fi * p}px` }),
+        h('span', { class: 'cut-ramp out', style: `right:auto;left:${px(ps.b - sw.fo)}px;width:${sw.fo * p}px` }),
         ...levelLine(vol, (v) => { s.mute = false; s.volume = v; }),
         soundGrip('l'), soundGrip('r'), fadeGrip('in'), fadeGrip('out'));
       return [box];
-    }));
+    });
+    // stumme Clips zuunterst: der Ton eines Nachbarn darf über ihnen liegen
+    const low = (b: HTMLElement) => Number(!b.classList.contains('muted'));
+    soundTrack.replaceChildren(...sounds.sort((a, b) => low(a) - low(b)), ...marks);
     /** Überlappung zweier Clips als Band (harter Schnitt = Strich), Karte mit Name und Dauer mittig darüber in eigener Zeile. */
     const joinAt = (k: number, j: Trans, bad: boolean, room: number, extra: { cls: string; title: string; on?: boolean; pick?: () => void }) => {
       const from = ((geo.starts[k] ?? 0) + shiftOf(k)) * p;
@@ -1631,13 +2059,12 @@ export function cutView(onMarks: () => void): Cut {
       }, text));
     };
     st.joins.forEach((j, i) => joinAt(i + 1, j, tooLong(i), Math.min(geo.lens[i] ?? 0, geo.lens[i + 1] ?? 0), { cls: '', title: '', on: sel?.kind === 'join' && sel.i === i, pick: () => select('join', i) }));
-    const lastLen = st.shots.length ? len(st.shots[st.shots.length - 1] as Shot) : null;
-    const endBad = !!st.endcard && lastLen !== null && blend(st.def) >= Math.min(lastLen, st.endcardSeconds);
+    const endBad = tooLong(st.shots.length - 1);
     if (geo.end && st.endcard) {
       const k = st.shots.length;
       items.push(h('div', { class: 'cut-shot fixed', style: `left:${(edgeL(k) + shiftOf(k)) * p}px;width:${Math.max(18, (edgeR(k) - edgeL(k)) * p)}px`, onclick: () => { tab = 'logo'; drawSettings(); } },
         frames(imageUrl(st.endcard, 'thumb')), h('span', { class: 'cut-len' }, `${t('cut.endcard')} · ${sec(st.endcardSeconds)}`)));
-      joinAt(k, st.def, endBad, Math.min(geo.lens[k - 1] ?? 0, st.endcardSeconds), { cls: 'fixed', title: ` · ${t('cut.endJoin')}` });
+      joinAt(k, st.endJoin, endBad, Math.min(geo.lens[k - 1] ?? 0, st.endcardSeconds), { cls: 'fixed', title: ` · ${t('cut.endJoin')}`, on: sel?.kind === 'join' && sel.i === k - 1, pick: () => select('join', k - 1) });
     }
     if (trim) {
       const l = geo.lens[trim.i] ?? 0;
@@ -1652,6 +2079,7 @@ export function cutView(onMarks: () => void): Cut {
     logoTrack.replaceChildren(...(st.logo && st.shots.length ? [bar('logo', `${t('cut.track.logo')} · ${t(CORNER_KEY[st.logoPosition])} · ${pct(st.logoScale)}`, 'logo')] : []));
     musicTrack.replaceChildren(...st.audio.map((a, k) => audioClip(a, k, p)));
     textTrack.replaceChildren(...st.texts.map((x, k) => textClip(x, k, p)));
+    fxTracks.forEach((el, tr) => el.replaceChildren(...st.effects.flatMap((x, k) => (x.track === tr ? [fxClip(x, k, p)] : []))));
     const snapped = trim?.snap ?? snapAt;
     snapLine.classList.toggle('hidden', snapped === null);
     if (snapped !== null) snapLine.style.left = `${snapped * p + 8}px`;
@@ -1687,7 +2115,9 @@ export function cutView(onMarks: () => void): Cut {
       // auf einen Clip gezogen: davor bzw. dahinter einfügen, je nach Hälfte; sonst ans Ende (→ plan_abnahme_nacharbeit T-08)
       const r = hit?.getBoundingClientRect();
       const before = hit && r ? st.shots[Number(hit.dataset.i) + (e.clientX > r.left + r.width / 2 ? 1 : 0)] : undefined;
-      return void api.generation(id).then((g) => (gapHit ? addInto(g, gapHit) : add(g, before))).catch((err: Error) => { error.textContent = err.message; });
+      if (gapHit) return place(id, gapHit, fillInto);
+      if (before) return place(id, before, insert);
+      return void api.generation(id).then(add).catch((err: Error) => { error.textContent = err.message; });
     }
     if (dragFrom === null) return;
     const from = st.shots[dragFrom];
@@ -1698,6 +2128,7 @@ export function cutView(onMarks: () => void): Cut {
       }
       lift(dragFrom);
       fillGap(st.shots.indexOf(gapHit), from);
+      soundYield(from);
       dragFrom = null;
       sel = null;
       drawInspector();
@@ -1705,8 +2136,17 @@ export function cutView(onMarks: () => void): Cut {
     }
     // Übergänge bleiben an ihrer Stelle im Streifen, nur die Shots wandern
     const to = hit?.dataset.i !== undefined ? Number(hit.dataset.i) : st.shots.length - 1;
+    const away = to !== dragFrom;
+    if (away) {
+      openCut(dragFrom - 1);
+      openCut(dragFrom);
+    }
     const [moved] = st.shots.splice(dragFrom, 1);
-    if (moved) st.shots.splice(to, 0, moved);
+    if (moved) {
+      if (away) openCut(to - 1);
+      st.shots.splice(to, 0, moved);
+      soundYield(moved);
+    }
     dragFrom = null;
     sel = null;
     drawInspector();
@@ -1715,53 +2155,104 @@ export function cutView(onMarks: () => void): Cut {
 
   // Bild aus der Galerie: Standbild, 3 s ohne Bewegung
   const newShot = (g: Generation): Shot => ({ id: g.id, duration: null, start: 0, end: null, speed: 1, reverse: false, color: null, still: g.video ? null : { seconds: 3, motion: 'none', at: null }, frame: null, volume: 1 });
-  /** Galerie-Eintrag ans Ende oder vor den Shot before. */
-  function add(g: Generation, before?: Shot) {
+  /** Galerie-Eintrag ans Ende. */
+  function add(g: Generation) {
     if (g.status !== 'done') return void (error.textContent = t('cut.onlyVideo'));
     error.textContent = '';
-    const s = newShot(g);
-    const k = before ? st.shots.indexOf(before) : -1;
-    if (k < 0) {
-      if (st.shots.length) st.joins.push({ ...st.def });
-      st.shots.push(s);
-    } else {
-      // der Übergang davor bleibt beim Vorgänger, zum alten Shot k kommt die Vorgabe
-      st.shots.splice(k, 0, s);
-      st.joins.splice(k, 0, { ...st.def });
-      if (sel && (sel.kind === 'shot' || sel.kind === 'join') && sel.i >= k) sel = { kind: sel.kind, i: sel.i + 1 };
-    }
+    append(newShot(g));
+  }
+  function append(s: Shot) {
+    if (st.shots.length) st.joins.push({ ...st.def });
+    st.shots.push(s);
     probe(s);
     if (showing === null) enterLive();
     save();
     drawInspector();
   }
 
-  /** Video aus der Galerie in die Lücke target; die Länge muss vorher bekannt sein, sonst passt er nicht hinein. */
-  async function addInto(g: Generation, target: Shot) {
-    if (g.status !== 'done') return void (error.textContent = t('cut.onlyVideo'));
-    error.textContent = '';
-    const c = newShot(g);
-    if (!c.still) {
-      const d = await new Promise<number | null>((res) => {
-        const v = h('video', { preload: 'metadata' });
-        v.addEventListener('loadedmetadata', () => { res(v.duration); v.removeAttribute('src'); }, { once: true });
-        v.addEventListener('error', () => res(null), { once: true });
-        v.src = videoUrl(g.id);
-      });
-      if (d === null) return void (error.textContent = t('cut.onlyVideo'));
-      c.duration = d;
-      known.set(g.id, d);
+  /** Neuer Clip mit schon bekannter Länge; lässt sie sich nicht laden, null mit Meldung. */
+  async function measuredShot(g: Generation): Promise<Shot | null> {
+    if (g.status !== 'done') error.textContent = t('cut.onlyVideo');
+    else {
+      error.textContent = '';
+      const c = newShot(g);
+      if (c.still) return c;
+      c.duration = await loadDuration(g.id);
+      if (c.duration !== null) {
+        known.set(g.id, c.duration);
+        return c;
+      }
+      error.textContent = t('cut.onlyVideo');
     }
-    const gi = st.shots.indexOf(target);
-    if (gi < 0) return add(g);
-    if (!fitsGap(c, target)) return void (error.textContent = t('cut.gapTooShort'));
+    return null;
+  }
+  /** Gedrückte Taste: ein laufender Zug setzt auf seinen Ausgangsstand zurück, was dazwischen eingefügt würde, ginge verloren. */
+  let pressed = false;
+  let onRelease: (() => void)[] = [];
+  const setPressed = (on: boolean) => {
+    pressed = on;
+    // erst nach den Loslassen-Handlern des Zugs
+    if (!on) window.setTimeout(() => { const list = onRelease; onRelease = []; for (const f of list) f(); });
+  };
+  window.addEventListener('pointerdown', (e) => setPressed(e.button === 0), true);
+  for (const ev of ['pointerup', 'pointercancel', 'blur']) window.addEventListener(ev, () => setPressed(false), true);
+  /** Einfügungen aus der Galerie in Klick-Reihenfolge, auch wenn eine Länge länger lädt. */
+  let placing: Promise<void> = Promise.resolve();
+  /** Galerie-Eintrag an die Stelle von target setzen, sobald seine Länge da ist und kein Zug läuft; ist target weg, ans Ende. */
+  function place(id: string, target: Shot, put: (c: Shot, k: number) => void) {
+    const k0 = st.shots.indexOf(target);
+    const film = hist;
+    const loading = api.generation(id).then(measuredShot);
+    loading.catch(() => {});
+    placing = placing.then(async () => {
+      const c = await loading;
+      while (pressed) await new Promise<void>((r) => onRelease.push(r));
+      // inzwischen ein anderer Schnitt geöffnet
+      if (!c || film !== hist) return;
+      const k = st.shots.indexOf(target);
+      // Rückgängig und Kürzen ersetzen die Shots durch Kopien: dann dieselbe Quelle, am nächsten an der alten Stelle
+      const same = st.shots.flatMap((x, n) => (x.id === target.id && (!isGap(x) || n === k0 || x.still?.seconds === target.still?.seconds) ? [n] : []));
+      const at = k >= 0 ? k : same.sort((a, b) => Math.abs(a - k0) - Math.abs(b - k0))[0];
+      if (at === undefined) append(c);
+      else put(c, at);
+    }).catch((err: Error) => { error.textContent = err.message; });
+  }
+  /** Clip c vor Shot k; Ton, Text und Effekte ab dort rücken mit wie „Einfügen“ mit Sync-Lock in Premiere. */
+  function insert(c: Shot, k: number) {
+    const before = st.shots[k] as Shot;
+    openCut(k - 1);
+    geo = layout();
+    const from = edgeL(k);
+    const start0 = geo.starts[k] ?? 0;
+    // der Übergang davor bleibt beim Vorgänger, zum alten Shot k kommt die Vorgabe
+    st.shots.splice(k, 0, c);
+    st.joins.splice(k, 0, { ...st.def });
+    if (sel && (sel.kind === 'shot' || sel.kind === 'join') && sel.i >= k) sel = { kind: sel.kind, i: sel.i + 1 };
+    if (dragFrom !== null && dragFrom >= k) dragFrom++;
+    fitBlends(k);
+    // auch normalize() kappt Blenden (an Lücken) und verschiebt damit den Rest: vor dem Messen
+    normalize();
+    geo = layout();
+    shiftLanes(from, (geo.starts[st.shots.indexOf(before)] ?? start0) - start0);
+    soundYield(c);
+    if (showing === null) enterLive();
+    save();
+    drawInspector();
+  }
+  /** Clip c aus der Galerie in die Lücke gi. */
+  function fillInto(c: Shot, gi: number) {
+    const gap = st.shots[gi] as Shot;
+    if (!isGap(gap) || !fitsGap(c, gap)) return void (error.textContent = t('cut.gapTooShort'));
     fillGap(gi, c);
+    soundYield(c);
     if (showing === null) enterLive();
     save();
     drawInspector();
   }
   /** Clip i herausnehmen: hinterlässt eine Lücke wie in Premiere (am Ende nicht), die Nachbarn verlieren ihre Blende, stehen aber still. */
   function lift(i: number) {
+    openCut(i - 1);
+    openCut(i);
     const s = st.shots[i];
     const prevJ = st.joins[i - 1];
     const nextJ = st.joins[i];
@@ -1896,7 +2387,7 @@ export function cutView(onMarks: () => void): Cut {
         h('p', { class: 'cut-hint' }, t('cut.aspectHint')),
         h('div', { class: 'cut-sep' }),
         ...transFields(st.def, t('cut.defJoin')),
-        h('button', { type: 'button', class: 'button ghost', onclick: () => { st.joins = st.joins.map(() => ({ ...st.def })); save(); drawInspector(); } }, t('cut.applyAll')),
+        h('button', { type: 'button', class: 'button ghost', onclick: () => { st.joins = st.joins.map(() => ({ ...st.def })); st.endJoin = { ...st.def }; save(); drawInspector(); } }, t('cut.applyAll')),
         h('div', { class: 'cut-grid' },
           h('label', {}, h('span', { class: 'lbl' }, t('cut.fadeIn')), fadeSel(st.fadeIn, (v) => { st.fadeIn = v; })),
           h('label', {}, h('span', { class: 'lbl' }, t('cut.fadeOut')), fadeSel(st.fadeOut, (v) => { st.fadeOut = v; }))),
@@ -1918,6 +2409,20 @@ export function cutView(onMarks: () => void): Cut {
         ...st.texts.map((x, k) => h('button', { type: 'button', class: 'bar-tile cut-pick', onclick: () => selectLane('text', k) },
           h('span', { class: 'drop-name' }, `${t(`cut.style.${x.style}`)} · ${sec(x.at)} · ${x.text.split('\n')[0]}`))),
         h('p', { class: 'cut-hint' }, t('cut.textHint')),
+      ];
+    }
+    if (tab === 'fx') {
+      // Klick legt am Abspielkopf an, Ziehen in FX 1 oder FX 2 an die Stelle unter der Maus
+      const item = (kind: FxKind) => {
+        const b = h('button', { type: 'button', class: 'button ghost cut-fxitem', draggable: true, title: t('cut.fxAdd'), onclick: () => addEffect(kind, filmTime() ?? 0) }, `✦ ${t(`cut.fx.${kind}`)}`);
+        b.addEventListener('dragstart', (e) => { e.dataTransfer?.setData(FX_DRAG, kind); if (e.dataTransfer) e.dataTransfer.effectAllowed = 'copy'; });
+        return b;
+      };
+      return [
+        ...FX_GROUPS.map(([g, kinds]) => h('div', { class: 'field' }, h('span', { class: 'lbl' }, t(`cut.fxGroup.${g}`)), h('div', { class: 'cut-fxlist' }, ...kinds.map(item)))),
+        h('p', { class: 'cut-hint' }, t('cut.fxListHint')),
+        ...st.effects.map((x, k) => [x, k] as const).sort(([a], [b]) => a.track - b.track || a.at - b.at).map(([x, k]) => h('button', { type: 'button', class: 'bar-tile cut-pick', onclick: () => selectLane('fx', k) },
+          h('span', { class: 'drop-name' }, `FX ${x.track + 1} · ${sec(x.at)} · ${t(`cut.fx.${x.kind}`)}`))),
       ];
     }
     if (tab === 'logo') {
@@ -1968,7 +2473,7 @@ export function cutView(onMarks: () => void): Cut {
   });
   /** Leerer Schnitt; Übergang, Dateiformat und Seitenverhältnis bleiben. */
   function clearAll() {
-    st = { ...fresh(), def: st.def, format: st.format, aspect: st.aspect };
+    st = { ...fresh(), def: st.def, endJoin: { ...st.def }, format: st.format, aspect: st.aspect };
     prev = null;
     missing.clear();
     error.textContent = '';
@@ -2014,7 +2519,7 @@ export function cutView(onMarks: () => void): Cut {
       ids: st.shots.map((s) => s.id),
       fade: blend(st.def),
       joins: st.joins.map(join),
-      endJoin: join(st.def),
+      endJoin: join(st.endJoin),
       edits: st.shots.map((s) => (isGap(s) ? { gap: s.still?.seconds ?? 1 } : s.still ? { still: { seconds: s.still.seconds, motion: s.still.motion, ...(s.still.at !== null ? { at: s.still.at } : {}) }, ...(s.color ? { grade: s.color } : {}), ...(s.frame ? { frame: s.frame } : {}) } : { ...(s.start > 0 ? { start: s.start } : {}), ...(s.end !== null ? { end: s.end } : {}), ...(s.speed !== 1 ? { speed: s.speed } : {}), ...(s.reverse ? { reverse: true } : {}), ...(s.color ? { grade: s.color } : {}), ...(s.frame ? { frame: s.frame } : {}), ...(s.volume !== 1 ? { volume: s.volume } : {}), ...(s.mute ? { mute: true } : {}), ...(s.fadeIn ? { fadeIn: s.fadeIn } : {}), ...(s.fadeOut ? { fadeOut: s.fadeOut } : {}), ...(s.soundStart ? { soundStart: s.soundStart } : {}), ...(s.soundEnd ? { soundEnd: s.soundEnd } : {}) })),
       ...(st.aspect !== 'auto' ? { aspect: st.aspect } : {}),
       fadeIn: st.fadeIn,
@@ -2023,8 +2528,10 @@ export function cutView(onMarks: () => void): Cut {
       preview,
       // Stumm und M als eigene Felder: der Server rendert stumm und speichert Pegel und Audiospur fürs Wiederöffnen (→ plan_abnahme_nacharbeit T-15)
       ...(st.audio.length ? { audio: st.audio, shotVolume: st.shotVolume } : {}),
-      ...(st.mute.clip || st.mute.music ? { mute: { ...(st.mute.clip ? { clip: true } : {}), ...(st.mute.music ? { music: true } : {}) } } : {}),
+      // ausgeblendete Effektspuren ebenso: sie wirken nicht, bleiben aber im Ergebnis gespeichert
+      ...(st.mute.clip || st.mute.music || st.mute.fx1 || st.mute.fx2 ? { mute: { ...(st.mute.clip ? { clip: true } : {}), ...(st.mute.music ? { music: true } : {}), ...(st.mute.fx1 ? { fx1: true } : {}), ...(st.mute.fx2 ? { fx2: true } : {}) } } : {}),
       ...(st.texts.some((x) => x.text.trim()) ? { texts: st.texts } : {}),
+      ...(st.effects.length ? { effects: st.effects } : {}),
       ...(st.logo ? { logo: st.logo, logoPosition: st.logoPosition, logoScale: st.logoScale } : {}),
       ...(st.endcard ? { endcard: st.endcard, endcardSeconds: st.endcardSeconds } : {}),
       ...(gradeActive(st.grade) ? { grade: st.grade } : {}),
@@ -2087,7 +2594,9 @@ export function cutView(onMarks: () => void): Cut {
     const fade = num(p.fade, 0);
     const end = json<{ duration: number; type?: Kind }>(p.endJoin);
     const asTrans = (j: { duration: number; type?: Kind }): Trans => (j.duration ? { kind: j.type ?? 'fade', duration: j.duration } : { kind: 'cut', duration: 0.5 });
-    const def: Trans = asTrans(end ?? { duration: fade });
+    const endJoin: Trans = asTrans(end ?? { duration: fade });
+    // die Vorgabe steht nur als Dauer im Ergebnis (fade); bis 0.69.2 war sie die End-Blende, deren Art gilt bei gleicher Dauer
+    const def: Trans = blend(endJoin) === fade ? { ...endJoin } : asTrans({ duration: fade });
     // Laufende Arbeit nicht wegwerfen: zurückholbar, bis etwas Neues geöffnet oder geleert wird
     if (st.shots.length) {
       prev = structuredClone(st);
@@ -2096,6 +2605,7 @@ export function cutView(onMarks: () => void): Cut {
     st = {
       ...fresh(),
       def,
+      endJoin,
       shots: ids.map((id, i) => (id === '' ? gapShot(Math.max(GAP_MIN, Number((edits?.[i]?.still as { seconds?: unknown } | undefined)?.seconds) || 1)) : { id, duration: null, start: edits?.[i]?.start ?? 0, end: edits?.[i]?.end ?? null, speed: edits?.[i]?.speed ?? 1, reverse: edits?.[i]?.reverse === true, color: parseClipGrade(edits?.[i]?.grade), still: parseStill(edits?.[i]?.still), frame: parseFrame(edits?.[i]?.frame), volume: edits?.[i]?.volume ?? 1, mute: edits?.[i]?.mute === true, fadeIn: edits?.[i]?.fadeIn ?? 0, fadeOut: edits?.[i]?.fadeOut ?? 0, soundStart: edits?.[i]?.soundStart ?? 0, soundEnd: edits?.[i]?.soundEnd ?? 0 })),
       joins: ids.slice(1).map((_, i) => {
         const j = joins?.[i];
@@ -2109,6 +2619,7 @@ export function cutView(onMarks: () => void): Cut {
       ],
       shotVolume: num(p.shotVolume, 0.35),
       texts: (json<unknown[]>(p.texts) ?? []).flatMap((x) => parseText(x) ?? []),
+      effects: (json<unknown[]>(p.effects) ?? []).flatMap((x) => parseEffect(x) ?? []),
       logo: typeof p.logo === 'string' ? p.logo : null,
       logoPosition: CORNERS.includes(p.logoPosition as Corner) ? (p.logoPosition as Corner) : 'br',
       logoScale: num(p.logoScale, 0.12),
@@ -2118,7 +2629,7 @@ export function cutView(onMarks: () => void): Cut {
       grade: parseGrade(json(p.grade)) ?? { ...NEUTRAL_GRADE },
       aspect: CUT_ASPECTS.includes(p.aspect as CutAspect) ? (p.aspect as CutAspect) : 'auto',
       // bis 0.69.1 ohne: Stumm stand als Lautstärke 0 im Shot, M ließ die Audiospur weg
-      mute: flags(json(p.mute)),
+      mute: { ...flags(json(p.mute)), ...fxOff(json(p.mute)) },
     };
     normalize();
     sel = null;
@@ -2169,7 +2680,7 @@ export function cutView(onMarks: () => void): Cut {
           quiet = false;
         }
       },
-      isEmpty: () => !st.shots.length && !st.audio.length && !st.texts.length,
+      isEmpty: () => !st.shots.length && !st.audio.length && !st.texts.length && !st.effects.length,
       watch: (fn) => { notify = fn; },
       thumbFrom: () => st.shots[0]?.id,
     },

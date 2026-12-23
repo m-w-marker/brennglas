@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, extname, join, sep } from 'node:path';
 import sharp from 'sharp';
@@ -109,8 +109,30 @@ export function exportProject(db: DB, dataDir: string, id: string): { name: stri
   return { name, zip: zipWrite([{ name: 'brennglas.json', data: Buffer.from(JSON.stringify(manifest)) }, ...files], { deflate: true }) };
 }
 
+/** Importe nacheinander: ein zweiter Import derselben Datei scheiterte sonst an denselben Galerie-IDs und nahm beim Zurücknehmen die Bilder des ersten mit. */
+let importing: Promise<unknown> = Promise.resolve();
+/** Datei unter ihrem Inhalts-Hash ablegen; andere Größe heißt halb geschrieben (Abbruch beim Hochladen), sie wird ersetzt. */
+export function storeHashed(file: string, data: Buffer): void {
+  if (existsSync(file) && statSync(file).size === data.length) return;
+  mkdirSync(dirname(file), { recursive: true });
+  try {
+    writeFileSync(`${file}.part`, data);
+    renameSync(`${file}.part`, file);
+  } catch (e) {
+    rmSync(`${file}.part`, { force: true });
+    throw e;
+  }
+}
+export function importProject(db: DB, dataDir: string, zip: Buffer, onGallery: (id: string) => void): Promise<{ id: string; name: string; kind: string }> {
+  const run = importing.then(() => importOne(db, dataDir, zip, onGallery));
+  importing = run.catch(() => {});
+  return run;
+}
+/** Größtes eigenes Ergebnis (Hochskalieren bis 16384²); sharps Vorgabe liegt knapp darunter und lehnte solche Einträge ab. */
+const GALLERY_PIXELS = 16384 * 16384;
+
 /** Neues Projekt aus einer Exportdatei; fehlende Galerie-Einträge und Dateien kommen dazu, vorhandene bleiben unverändert. */
-export async function importProject(db: DB, dataDir: string, zip: Buffer, onGallery: (id: string) => void): Promise<{ id: string; name: string; kind: string }> {
+async function importOne(db: DB, dataDir: string, zip: Buffer, onGallery: (id: string) => void): Promise<{ id: string; name: string; kind: string }> {
   const files = zipRead(zip);
   const raw = files.get('brennglas.json');
   let m: Manifest;
@@ -134,13 +156,14 @@ export async function importProject(db: DB, dataDir: string, zip: Buffer, onGall
     // dieselbe ID wie beim Export, damit der Stand ohne Umschreiben passt
     if (typeof g?.id !== 'string' || !/^[0-9a-f-]{36}$/.test(g.id) || getRow(db, g.id)) continue;
     const data = need(g.file);
-    gallery.push({ g, data, png: g.video ? null : await sharp(data).png().toBuffer() });
+    gallery.push({ g, data, png: g.video ? null : await sharp(data, { limitInputPixels: GALLERY_PIXELS }).png().toBuffer() });
   }
   const inputs: { file: string; data: Buffer; preview: Buffer }[] = [];
   for (const [name, data] of files) {
     const im = /^inputs\/([0-9a-f-]{36,64})\.png$/.exec(name);
     const file = im ? join(dataDir, 'inputs', `${im[1]}.png`) : '';
-    if (file && !existsSync(file)) inputs.push({ file, data, preview: await sharp(data).resize(PREVIEW).webp({ quality: 90 }).toBuffer() });
+    // die Vorschau entsteht zuletzt: fehlt sie, kann das PNG halb sein (Abbruch beim Hochladen oder Import)
+    if (file && !(existsSync(file) && existsSync(file.replace(/\.png$/, '.webp')))) inputs.push({ file, data, preview: await sharp(data).resize(PREVIEW).webp({ quality: 90 }).toBuffer() });
   }
   const audio = (Array.isArray(m.audio) ? m.audio : []).map((a) => ({ a, data: need(a.file) }));
   const layers = [...files].flatMap(([name, data]) => {
@@ -152,8 +175,10 @@ export async function importProject(db: DB, dataDir: string, zip: Buffer, onGall
   const rows: string[] = [];
   const put = (file: string, data: Buffer) => {
     mkdirSync(dirname(file), { recursive: true });
-    made.push(file);
-    writeFileSync(file, data);
+    // über Zwischendatei: ein Abbruch ließe sonst eine halbe Datei, die der nächste Import für vorhanden hält; Vorhandenes räumt undo nicht weg
+    made.push(`${file}.part`, ...(existsSync(file) ? [] : [file]));
+    writeFileSync(`${file}.part`, data);
+    renameSync(`${file}.part`, file);
   };
   // Bricht das Schreiben doch ab (kaputtes Video, volle Platte), geht alles Angelegte wieder weg
   const undo = () => {
@@ -167,7 +192,7 @@ export async function importProject(db: DB, dataDir: string, zip: Buffer, onGall
       const videoPath = g.video ? `videos/${g.id}${extname(g.file).toLowerCase()}` : null;
       if (videoPath) put(join(dataDir, videoPath), data);
       const frame = png ?? await frameAt(join(dataDir, videoPath as string), 0);
-      made.push(...[`images/${g.id}.png`, `previews/${g.id}.webp`, `thumbs/${g.id}.webp`].map((f) => join(dataDir, f)));
+      made.push(...[`images/${g.id}.png`, `previews/${g.id}.webp`, `thumbs/${g.id}.webp`].map((f) => join(dataDir, f)).filter((f) => !existsSync(f)));
       const saved = await saveOutput(dataDir, g.id, frame);
       const params = swapPaths(g.params ?? {}, [[DATA, `${dataDir.replaceAll('\\', '/')}/`]]);
       // Eintrag erst, wenn die Dateien liegen, und ohne await dazwischen: sonst bliebe bei einem Fehler ein ewig wartender Job
@@ -184,7 +209,8 @@ export async function importProject(db: DB, dataDir: string, zip: Buffer, onGall
     const map = new Map<string, string>();
     for (const { a, data } of audio) {
       const target = join(dataDir, 'audio', `${createHash('sha256').update(data).digest('hex').slice(0, 32)}${extname(a.file)}`);
-      if (!existsSync(target)) put(target, data);
+      // Name = Inhalts-Hash: eine andere Größe heißt halb geschrieben (Abbruch beim Hochladen)
+      if (!existsSync(target) || statSync(target).size !== data.length) put(target, data);
       map.set(typeof a.path === 'string' ? a.path : a.file, target);
     }
     for (const l of layers) put(l.file, l.data);

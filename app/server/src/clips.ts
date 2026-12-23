@@ -1,21 +1,26 @@
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, extname, join } from 'node:path';
-import { encodeArgs, frameRate, planConcat, type AudioTrack, type ClipInfo, type ConcatExtras, type ConcatPlan, type CutFormat, type Join, type ShotEdit } from './concat-plan.ts';
+import { readdir, rm, stat } from 'node:fs/promises';
+import { basename, extname, join, resolve } from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { encodeArgs, frameRate, planConcat, type AudioTrack, type ClipInfo, type ConcatExtras, type ConcatPlan, type CutFormat, type Join, type LightInput, type ShotEdit } from './concat-plan.ts';
 import sharp from 'sharp';
-import { FRAME_ZOOM_MAX, textSvg, type CutAspect, type CutText, type Grade } from '@brennglas/shared';
+import { FRAME_ZOOM_MAX, fxFrame, lightSvg, textSvg, type CutAspect, type CutEffect, type CutText, type Grade } from '@brennglas/shared';
 import { missingEncoders, toolPath } from './tools.ts';
 import { frameCount, frameSeconds, loaderSeek } from './video-input.ts';
 
-function run(tool: 'ffmpeg' | 'ffprobe', args: string[]): Promise<string> {
+/** feed: Daten für die Standardeingabe. */
+function run(tool: 'ffmpeg' | 'ffprobe', args: string[], cwd?: string, feed?: AsyncIterable<Buffer>): Promise<string> {
   const cmd = toolPath(tool);
   return new Promise((ok, fail) => {
-    const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(cmd, args, { stdio: [feed ? 'pipe' : 'ignore', 'pipe', 'pipe'], ...(cwd ? { cwd } : {}) });
     let out = '';
     let err = '';
-    child.stdout.on('data', (d: Buffer) => { out += d.toString(); });
-    child.stderr.on('data', (d: Buffer) => { err += d.toString(); });
+    // bricht ffmpeg ab, nennt close den Grund, nicht die gerissene Leitung
+    if (feed && child.stdin) pipeline(feed, child.stdin).catch(() => {});
+    child.stdout?.on('data', (d: Buffer) => { out += d.toString(); });
+    child.stderr?.on('data', (d: Buffer) => { err += d.toString(); });
     child.on('error', (e) => fail(new Error(`${tool}: ${e.message} – install.bat sets it up`)));
     child.on('close', (code) => (code === 0 ? ok(out) : fail(new Error(`${tool} Code ${String(code)}: ${err.trim().slice(-600)}`))));
   });
@@ -38,6 +43,8 @@ export async function probe(file: string): Promise<ClipInfo & { channels: number
 }
 
 const MUXER: Record<string, string> = { '.mp4': 'mp4', '.mov': 'mov', '.webm': 'webm' };
+/** Windows nimmt 32767 Zeichen Kommandozeile; Rand für Programmpfad und Anführungszeichen. */
+const CMD_MAX = 30000;
 
 /** Stereo-Kopie (Bild kopiert) unter inputs/, einmal je Quelle: VHS liest nur Mono/Stereo, 5.1 käme mit „Originalton“ zerhackt an. */
 export async function stereoSource(dataDir: string, rel: string): Promise<string> {
@@ -89,6 +96,8 @@ export interface ConcatOptions {
   format?: CutFormat;
   /** Seitenverhältnis; fehlt es, das des ersten Videos. */
   aspect?: CutAspect;
+  /** Effekt-Clips, die wirken sollen (ausgeblendete Spuren schon weggelassen). */
+  effects?: CutEffect[];
   /** Klein und schnell, zum Ansehen vor dem Rendern. */
   preview?: boolean;
 }
@@ -111,12 +120,33 @@ async function capImage(file: string, cap: number, out: string): Promise<string>
 /** Shots zu einem MP4 (H.264 + AAC) oder WebM (VP9 + Opus); fade in Sekunden, 0 = harter Schnitt; optional Endkarte, Musik, Logo.
  *  Ein Shot mit edits[i].still ist ein Bild (files[i]) oder mit at ein eingefrorener Frame des Videos files[i]. */
 export async function concatClips(files: string[], o: ConcatOptions, out: string): Promise<ConcatPlan> {
-  const tmp = mkdtempSync(join(tmpdir(), 'brennglas-cut-'));
+  const tmp = mkdtempSync(join(tmpdir(), CUT_TMP));
+  // ffmpeg läuft im tmp-Ordner: alles von außen absolut
+  const abs = <T extends { file: string }>(x: T): T => ({ ...x, file: resolve(x.file) });
   try {
-    return await concatIn(tmp, files, o, out);
+    return await concatIn(tmp, files.map((f) => (f ? resolve(f) : f)), {
+      ...o, ...(o.endcard ? { endcard: abs(o.endcard) } : {}), ...(o.music ? { music: abs(o.music) } : {}), ...(o.audio ? { audio: o.audio.map(abs) } : {}), ...(o.logo ? { logo: abs(o.logo) } : {}),
+    }, resolve(out));
   } finally {
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
+}
+
+const CUT_TMP = 'brennglas-cut-';
+/** Render-Ordner, die ein beendetes Backend liegen ließ, löschen; erst nach einem Tag, ein zweites Backend könnte gerade rendern. Wirft nie. */
+export async function cleanCutTemp(dir = tmpdir(), now = Date.now()): Promise<number> {
+  let n = 0;
+  for (const e of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+    if (!e.isDirectory() || !/^brennglas-cut-[A-Za-z0-9]{6}$/.test(e.name)) continue;
+    try {
+      if (now - (await stat(join(dir, e.name))).mtimeMs < 86_400_000) continue;
+      await rm(join(dir, e.name), { recursive: true, force: true });
+      n++;
+    } catch {
+      // gesperrt: beim nächsten Start
+    }
+  }
+  return n;
 }
 
 async function concatIn(tmp: string, files: string[], o: ConcatOptions, out: string): Promise<ConcatPlan> {
@@ -155,6 +185,7 @@ async function concatIn(tmp: string, files: string[], o: ConcatOptions, out: str
   const extras: ConcatExtras = {
     ...(o.fadeIn ? { fadeIn: o.fadeIn } : {}), ...(o.fadeOut ? { fadeOut: o.fadeOut } : {}), ...(o.preview ? { maxHeight: 480 } : {}),
     ...(o.grade ? { grade: o.grade } : {}), ...(o.endcard ? { endcard: true } : {}), ...(o.aspect ? { aspect: o.aspect } : {}),
+    ...(o.effects?.length ? { effects: o.effects } : {}),
   };
   // Eingaben nach den Shots: Audioclips, Logo, Texte; next = Index der nächsten
   let next = clips.length;
@@ -177,6 +208,7 @@ async function concatIn(tmp: string, files: string[], o: ConcatOptions, out: str
   }
   const texts = (o.texts ?? []).filter((x) => x.text.trim());
   extras.texts = texts.map((x) => ({ input: next++, at: x.at, len: x.len, fadeIn: x.fadeIn, fadeOut: x.fadeOut }));
+  extras.lightInput = next;
   const joins: Join[] = [...(o.joins ?? files.slice(1).map(() => ({ duration: o.fade }))), ...(o.endcard ? [o.endJoin ?? { duration: o.fade }] : [])];
   const plan = planConcat(clips, joins, extras, o.edits);
   // Texte erst jetzt: ihre Bilder brauchen die Filmgröße aus dem Plan
@@ -184,11 +216,23 @@ async function concatIn(tmp: string, files: string[], o: ConcatOptions, out: str
     const png = join(tmp, `text${k}.png`);
     await sharp(Buffer.from(textSvg(x, plan.width, plan.height))).png().toFile(png);
     // nie übers Filmende: overlay hielte sonst das letzte Filmbild, solange der Text noch Bilder hat (→ plan_abnahme_nacharbeit S-01)
-    inputs.push('-loop', '1', '-framerate', String(fps), '-t', String(Math.min(Math.round((x.at + x.len) * 1000) / 1000 + 0.1, plan.duration - 0.5 / plan.fps)), '-i', png);
+    inputs.push('-loop', '1', '-framerate', String(fps), '-t', String(Math.min(Math.round((x.at + x.len) * 1000) / 1000 + 0.1, plan.duration - 0.5 / plan.fps)), '-i', basename(png));
+  }
+  // relativ zum tmp-Ordner: 200 absolute Pfade sprengten die Kommandozeile; ein Thread je Licht, sonst öffnete jedes einen je Kern
+  for (const [k, l] of plan.lights.entries()) {
+    await lightVideo(join(tmp, `light${k}.mkv`), l, plan);
+    inputs.push('-threads', '1', '-i', `light${k}.mkv`);
   }
   const enc = encodeArgs(o.format ?? 'mp4', o.preview);
+  for (const [k, t] of plan.fxCmds.entries()) writeFileSync(join(tmp, `fx${k}.cmd`), t);
+  let graph = ['-filter_complex', plan.filter];
+  // Graph aus einer Datei, wenn der Aufruf zu lang würde: 30 Clips mit Film-Look scheiterten an spawn ENAMETOOLONG (ein Wackeln allein hat 5,7 KB)
+  if ([...inputs, plan.filter, ...enc, out].join(' ').length > CMD_MAX) {
+    writeFileSync(join(tmp, 'graph.txt'), plan.filter);
+    graph = ['-/filter_complex', 'graph.txt'];
+  }
   try {
-    await run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...inputs, '-filter_complex', plan.filter, '-map', '[v]', '-map', '[a]', ...enc, out]);
+    await run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...inputs, ...graph, '-map', '[v]', '-map', '[a]', ...enc, out], tmp);
   } catch (e) {
     // fehlt VP9, meldet ffmpeg nur „Unrecognized option 'deadline'“
     const need = enc.filter((a, i) => /^-c:[va]$/.test(enc[i - 1] ?? '') && a.startsWith('lib'));
@@ -197,6 +241,26 @@ async function concatIn(tmp: string, files: string[], o: ConcatOptions, out: str
     throw e;
   }
   return plan;
+}
+
+/** Lens Flare/Light Leak als kleines, fast verlustfreies Zwischenvideo (die Verläufe sind weich, ffmpeg skaliert hoch), Bild 0 = l.first. */
+export async function lightVideo(file: string, l: LightInput, plan: Pick<ConcatPlan, 'width' | 'height' | 'fps'>): Promise<void> {
+  const k = Math.min(1, (l.effect.kind === 'leak' ? 480 : 960) / Math.max(plan.width, plan.height));
+  const w = Math.max(1, Math.round(plan.width * k));
+  const h = Math.max(1, Math.round(plan.height * k));
+  const draw = async (n: number) => sharp(Buffer.from(lightSvg(fxFrame(l.effect, n, plan.fps)?.light ?? [], w, h))).removeAlpha().raw().toBuffer();
+  let bad: unknown;
+  async function* frames() {
+    try {
+      for (let n = l.first; n < l.end; n += 8) yield* await Promise.all(Array.from({ length: Math.min(8, l.end - n) }, (_, j) => draw(n + j)));
+    } catch (e) {
+      bad = e;
+    }
+  }
+  // direkt in ffmpeg statt als PNG je Bild: 10 min Flare waren 3 GB im tmp-Ordner, so rund 0,25 GB
+  await run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${w}x${h}`, '-framerate', String(plan.fps), '-i', '-',
+    '-c:v', 'libx264rgb', '-crf', '8', '-preset', 'veryfast', file], undefined, frames()).catch((e: unknown) => { throw bad ?? e; });
+  if (bad) throw bad;
 }
 
 /** Länge einer Tondatei in Sekunden, null ohne Tonspur. */

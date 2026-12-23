@@ -4,6 +4,7 @@ import { api, GEN_DRAG, imageUrl, inputUrl } from '../api.ts';
 import { fillRange, h } from '../dom.ts';
 import { t } from '../i18n.ts';
 import { ASPECTS } from './input-panel.ts';
+import { serverFiles } from './layer-files.ts';
 
 /** Bildbearbeitung → plan_bildbearbeitung: links Arbeitsfläche, Werkzeug und Ebenen, in der Mitte die Fläche. */
 const OP: Record<BlendMode, GlobalCompositeOperation> = {
@@ -71,6 +72,8 @@ interface Layer {
   adjust: Adjust | null;
   /** Ebenenmaske, Deckkraft = sichtbar; Bildebene in ihren Pixeln, sonst in Größe der Fläche ab x/y. */
   mask: HTMLCanvasElement | null;
+  /** Maske, deren Datei beim Öffnen fehlte: die Ebene zeigt sich ohne sie, der Verweis bleibt im Projekt (wie die Platzhalter-Ebene, P-04). */
+  lostMask: LayerMask | null;
   /** Einstellungsebene wirkt nur auf die Bild- oder Farbebene direkt darunter. */
   clip: boolean;
 }
@@ -156,6 +159,7 @@ export function imageEditView(onToEdit: (g: Generation) => void, cutouts: { name
   /** Wo eine Maske unverändert hochgeladen liegt (am Canvas, damit Rückgängig den Stand mitnimmt) und ihre Pixeländerungen. */
   const maskSaved = new WeakMap<HTMLCanvasElement, LayerMask>();
   const maskPix = new WeakMap<HTMLCanvasElement, number>();
+  const onServer = serverFiles();
 
   // --- Mitte ---
   const status = h('div', { class: 'status' });
@@ -179,7 +183,8 @@ export function imageEditView(onToEdit: (g: Generation) => void, cutouts: { name
 
   // --- Verlauf ---
   const metaOf = (l: Layer): Meta => ({
-    kind: l.kind, name: l.name, visible: l.visible, opacity: l.opacity, blend: l.blend, x: l.x, y: l.y, scale: l.scale, flip: l.flip, color: l.color, adjust: l.adjust, mask: l.mask, clip: l.clip,
+    kind: l.kind, name: l.name, visible: l.visible, opacity: l.opacity, blend: l.blend, x: l.x, y: l.y, scale: l.scale, flip: l.flip, color: l.color, adjust: l.adjust, mask: l.mask,
+    lostMask: l.lostMask, clip: l.clip,
   });
   const snap = (): Snap => ({ w: docW, h: docH, layers: [...layers], meta: layers.map(metaOf), active });
   function restore(s: Snap) {
@@ -781,7 +786,7 @@ export function imageEditView(onToEdit: (g: Generation) => void, cutouts: { name
     active = l;
   }
   const layerOf = (kind: Layer['kind'], name: string, extra: Partial<Layer> = {}): Layer => ({
-    kind, name, visible: true, opacity: 1, blend: 'normal', x: 0, y: 0, scale: 1, flip: false, color: '#ffffff', canvas: null, src: null, adjust: null, mask: null, clip: false, ...extra,
+    kind, name, visible: true, opacity: 1, blend: 'normal', x: 0, y: 0, scale: 1, flip: false, color: '#ffffff', canvas: null, src: null, adjust: null, mask: null, lostMask: null, clip: false, ...extra,
   });
   /** Bild als Ebene: auf eine leere Fläche in Originalgröße, sonst eingepasst und mittig. */
   function placeImage(canvas: HTMLCanvasElement, name: string, src: LayerSource | null) {
@@ -848,7 +853,8 @@ export function imageEditView(onToEdit: (g: Generation) => void, cutouts: { name
     x.closePath();
   }
   function addMask(l: Layer, fromSel: boolean) {
-    change(() => { l.mask = maskFor(l, fromSel); });
+    // eine neue Maske ersetzt auch eine fehlende
+    change(() => { l.mask = maskFor(l, fromSel); l.lostMask = null; });
     onMask = true;
     if (fromSel) sel = null;
     drawPanel();
@@ -950,7 +956,8 @@ export function imageEditView(onToEdit: (g: Generation) => void, cutouts: { name
         blob: l.kind === 'image' && l.canvas && !src ? toBlob(l.canvas) : null,
         mask: l.mask, maskPix: l.mask ? maskPix.get(l.mask) ?? 0 : 0,
         maskBlob: l.mask && !maskKeep ? toBlob(l.mask) : null,
-        maskId: maskKeep,
+        // fehlende Maske: im Projekt mit Verweis, im Galerie-Bild wirkt sie nicht und fehlt darum
+        maskId: maskKeep ?? (holes && !l.mask ? l.lostMask : null),
         meta: savedMeta(l),
       };
     });
@@ -977,10 +984,17 @@ export function imageEditView(onToEdit: (g: Generation) => void, cutouts: { name
   function urgent(): { state: unknown } | null {
     if (!docW || !layers.length) return null;
     const inline = (c: HTMLCanvasElement) => ({ kind: 'inline', data: c.toDataURL('image/png') });
-    return {
-      state: { width: docW, height: docH, layers: layers.map((l) => entry(savedMeta(l), l.src ?? (l.kind === 'image' && l.canvas ? inline(l.canvas) : null),
-        l.mask ? maskSaved.get(l.mask) ?? inline(l.mask) : null)) },
+    // ein Verweis nur auf Dateien, die der Server sicher hat: Rückgängig über ein Sichern hinweg nennt sonst eine gelöschte
+    const used: string[] = [];
+    const ref = <R extends LayerSource | LayerMask>(r: R | null | undefined) => {
+      const s = onServer.ref(r);
+      if (s?.kind === 'project') used.push(s.id);
+      return s;
     };
+    const state = { width: docW, height: docH, layers: layers.map((l) => entry(savedMeta(l), l.canvas ? ref(l.src) ?? inline(l.canvas) : l.src,
+      l.mask ? ref(maskSaved.get(l.mask)) ?? inline(l.mask) : l.lostMask)) };
+    onServer.only(used);
+    return { state };
   }
   async function saveNow(): Promise<Generation> {
     status.textContent = t('ie.saving');
@@ -1013,14 +1027,21 @@ export function imageEditView(onToEdit: (g: Generation) => void, cutouts: { name
     const small = canvasOf(Math.max(1, Math.round(docW * s)), Math.max(1, Math.round(docH * s)));
     compose(ctx2d(small), s);
     const thumb = small.toDataURL('image/jpeg', 0.85);
-    const state = await pack(async (b) => ({ kind: 'project', id: await up(b) }), () => true, true);
+    const state = await pack(async (b) => {
+      const id = await up(b);
+      onServer.add(id);
+      return { kind: 'project', id };
+    }, () => true, true);
+    // dieser Stand geht gleich hinaus, das Aufräumen danach löscht, was er nicht nennt
+    onServer.only(state.layers.flatMap((l) => [l.kind === 'image' ? l.src : undefined, l.mask]).flatMap((r) => (r?.kind === 'project' ? [r.id] : [])));
     return { state, thumb };
   }
   /** Der Server fand genannte Ebenen-Dateien nicht (z. B. nach Rückgängig über ein Speichern hinweg): beim nächsten Mal neu hochladen. */
   function missingFiles(names: string[]): boolean {
+    onServer.drop(names);
     let again = false;
     for (const l of layers) {
-      // ein Platzhalter hat keine Pixel zum Nachladen: seine Quelle bleibt genannt, sonst fiele er beim Laden weg
+      // ein Platzhalter (Ebene oder lostMask) hat keine Pixel zum Nachladen: sein Verweis bleibt genannt, sonst fiele er beim Laden weg
       if (l.canvas && l.src?.kind === 'project' && names.includes(l.src.id)) {
         l.src = null;
         again = true;
@@ -1056,32 +1077,37 @@ export function imageEditView(onToEdit: (g: Generation) => void, cutouts: { name
       const loaded: Layer[] = [];
       const lost: string[] = [];
       const kept: string[] = [];
+      const found: string[] = [];
       for (const { mask: ms, ...l } of p.layers) {
-        // Fehlt die Maske, bleibt die Ebene ungemaskt und wird gemeldet
+        // Fehlt die Maske, zeigt sich die Ebene ohne sie und es kommt eine Meldung; der Verweis bleibt und wird so gesichert (wie P-04)
         let mask: HTMLCanvasElement | null = null;
+        let lostMask: LayerMask | null = null;
         if (ms) {
           try {
             mask = await bitmap(ms.kind === 'project' ? fileUrl(ms.id) : inputUrl(ms.id));
             maskSaved.set(mask, ms);
+            if (ms.kind === 'project') found.push(ms.id);
           } catch {
-            lost.push(`${l.name || '?'} (${t('ie.mask')})`);
+            lostMask = ms;
+            lost.push(l.name || '?');
           }
         }
         if (l.kind === 'adjust') {
-          loaded.push(layerOf('adjust', l.name, { ...l, color: '#ffffff', adjust: l.adjust ?? null, mask, clip: l.clip === true }));
+          loaded.push(layerOf('adjust', l.name, { ...l, color: '#ffffff', adjust: l.adjust ?? null, mask, lostMask, clip: l.clip === true }));
           continue;
         }
         if (l.kind === 'fill') {
-          loaded.push(layerOf('fill', l.name, { ...l, color: l.color ?? '#ffffff', mask }));
+          loaded.push(layerOf('fill', l.name, { ...l, color: l.color ?? '#ffffff', mask, lostMask }));
           continue;
         }
         const src = l.src as LayerSource;
         try {
           const canvas = await bitmap(src.kind === 'output' ? imageUrl(src.id, 'full') : src.kind === 'project' ? fileUrl(src.id) : inputUrl(src.id));
-          loaded.push(layerOf('image', l.name, { ...l, canvas, src, mask }));
+          loaded.push(layerOf('image', l.name, { ...l, canvas, src, mask, lostMask }));
+          if (src.kind === 'project') found.push(src.id);
         } catch {
           // Quelle, Lage und Einstellungen bleiben und werden so gesichert, sonst wäre die Ebene beim nächsten Sichern endgültig weg (→ P-04)
-          loaded.push(layerOf('image', l.name, { ...l, canvas: null, src, mask }));
+          loaded.push(layerOf('image', l.name, { ...l, canvas: null, src, mask, lostMask }));
           kept.push(l.name || '?');
         }
       }
@@ -1098,6 +1124,8 @@ export function imageEditView(onToEdit: (g: Generation) => void, cutouts: { name
       } finally {
         quiet = false;
       }
+      onServer.only([]);
+      found.forEach(onServer.add);
       dirty = false;
       lastSaved = g;
       error.textContent = [kept.length ? t('ie.placeholder', { names: kept.join(', ') }) : '', lost.length ? t('ie.lost', { names: lost.join(', ') }) : ''].filter(Boolean).join(' · ');
@@ -1113,6 +1141,7 @@ export function imageEditView(onToEdit: (g: Generation) => void, cutouts: { name
     docH = 0;
     layers = [];
     active = null;
+    onServer.only([]);
     past.length = 0;
     future.length = 0;
     dirty = false;
@@ -1319,6 +1348,13 @@ export function imageEditView(onToEdit: (g: Generation) => void, cutouts: { name
           drawPanel();
         } }, '×');
         maskPic = h('span', { class: 'ie-maskbox' }, mp, del);
+      } else if (l.lostMask) {
+        // Platzhalter der fehlenden Maske; × gibt ihren Verweis auf
+        const del = h('button', { type: 'button', class: 'ie-maskdel', title: t('ie.maskRemove'), 'aria-label': t('ie.maskRemove'), onclick: (e: Event) => {
+          e.stopPropagation();
+          change(() => { l.lostMask = null; });
+        } }, '×');
+        maskPic = h('span', { class: 'ie-maskbox' }, h('span', { class: 'ie-thumb ie-thumb-icon', title: t('ie.maskLostTitle') }, '?'), del);
       }
       const info = editing ? t('ie.maskEditing') : [l.blend === 'normal' ? '' : t(BLEND_KEY[l.blend]), l.opacity < 1 ? pct(l.opacity) : ''].filter(Boolean).join(' · ');
       const clipped = l.clip && clipBase(i);
@@ -1384,7 +1420,7 @@ export function imageEditView(onToEdit: (g: Generation) => void, cutouts: { name
       x.fillRect(0, 0, m.width, m.height);
       // Ebene inzwischen gelöscht oder die Fläche neu: nichts überschreiben
       if (!layers.includes(l) || l.canvas !== c) return void (status.textContent = '');
-      change(() => { l.mask = m; });
+      change(() => { l.mask = m; l.lostMask = null; });
       status.textContent = t('ie.cutoutDone');
     } catch (e) {
       status.textContent = '';

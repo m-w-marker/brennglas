@@ -462,6 +462,8 @@ label:has(> .row > input[type='range']) + label:has(> .row > input[type='range']
 /* Rand des Filmbilds gestrichelt: zeigt, was Bild ist und was nur Fläche drumherum */
 .cut-liveframe::after { content: ''; position: absolute; inset: 0; z-index: 7; border: 1px dashed rgba(255, 255, 255, .45); pointer-events: none; }
 .cut-livepics { position: absolute; inset: 0; z-index: 0; }
+.cut-light { position: absolute; inset: 0; mix-blend-mode: screen; }
+.cut-light svg { display: block; width: 100%; height: 100%; }
 .cut-livepics video, .cut-livepics img, .cut-card { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; opacity: 0; }
 .cut-black { position: absolute; inset: 0; opacity: 0; pointer-events: none; }
 /* über der Endkarte, die im Übergang z-index 1/2 bekommt: Text, Logo, Abblende, Schild wie im Server über allem */
@@ -499,13 +501,29 @@ label:has(> .row > input[type='range']) + label:has(> .row > input[type='range']
 .cut-labels { flex: none; width: 118px; display: flex; flex-direction: column; border-right: 1px solid var(--line); font-size: 11px; color: var(--muted); }
 .cut-labels > span { display: flex; align-items: center; padding-left: 8px; white-space: nowrap; overflow: hidden; }
 .cut-labels > span:nth-child(1), .cut-ruler { height: 20px; }
-.cut-labels > span:nth-child(2), .cut-joins { height: 26px; }
-.cut-labels > span:nth-child(3), .cut-strip { height: 76px; }
-.cut-labels > span:nth-child(6), .cut-labels > span:nth-child(7), .cut-track { height: 28px; }
-.cut-labels > span:nth-child(4), .cut-track.csnd { height: 56px; }
-.cut-labels > span:nth-child(5), .cut-track.music { height: 56px; }
-.cut-tl.fold-csnd .cut-labels > span:nth-child(4), .cut-tl.fold-csnd .cut-track.csnd { height: 26px; }
-.cut-tl.fold-music .cut-labels > span:nth-child(5), .cut-tl.fold-music .cut-track.music { height: 26px; }
+.cut-labels > span:nth-child(4), .cut-joins { height: 26px; }
+.cut-labels > span:nth-child(5), .cut-strip { height: 76px; }
+.cut-labels > span:nth-child(8), .cut-labels > span:nth-child(9), .cut-track { height: 28px; }
+.cut-labels > span:nth-child(6), .cut-track.csnd { height: 56px; }
+.cut-labels > span:nth-child(7), .cut-track.music { height: 56px; }
+.cut-tl.fold-csnd .cut-labels > span:nth-child(6), .cut-tl.fold-csnd .cut-track.csnd { height: 26px; }
+.cut-tl.fold-music .cut-labels > span:nth-child(7), .cut-tl.fold-music .cut-track.music { height: 26px; }
+/* Effektspuren FX 2 (oben) und FX 1 über dem Bild → plan_schnitt_ausbau Phase 6 */
+.cut-labels > span:nth-child(2), .cut-labels > span:nth-child(3), .cut-track.fx { height: 32px; }
+.cut-tl.fold-fx2 .cut-labels > span:nth-child(2), .cut-tl.fold-fx2 .cut-track.fx2, .cut-tl.fold-fx1 .cut-labels > span:nth-child(3), .cut-tl.fold-fx1 .cut-track.fx1 { height: 20px; }
+.cut-track.fx { border-bottom: 1px solid var(--line); box-sizing: border-box; }
+.cut-track.fx.over { outline: 1px dashed var(--accent); outline-offset: -1px; }
+.cut-lane.fx { background: #2e2618; border-color: #5a4a2a; }
+.cut-lane.fx.on { border-color: var(--accent); }
+.cut-tl.fold-fx1 .cut-track.fx1 .cut-lane, .cut-tl.fold-fx2 .cut-track.fx2 .cut-lane { top: 1px; bottom: 1px; }
+.cut-tl.fold-fx1 .cut-track.fx1 .cut-fadegrip, .cut-tl.fold-fx2 .cut-track.fx2 .cut-fadegrip, .cut-tl.fold-fx1 .cut-track.fx1 .cut-lane-name, .cut-tl.fold-fx2 .cut-track.fx2 .cut-lane-name { display: none; }
+.cut-tl.silent-fx1 .cut-track.fx1, .cut-tl.silent-fx2 .cut-track.fx2 { opacity: .4; }
+/* × in der niedrigen Effektspur klein: groß deckte es den halben Clip, ein Griff zum Verschieben traf es */
+.cut-lane.fx .drop-clear { padding: 0 3px; font-size: 12px; line-height: 13px; }
+.cut-ms.eye { font-size: 11px; }
+.cut-ms.eye.on { color: var(--faint); }
+.cut-fxlist { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.cut-fxitem { padding: 6px 6px; font-size: 12px; letter-spacing: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: grab; }
 .cut-span-own { width: 64px; font: 12px var(--mono); }
 /* Spurkopf: Name (Doppelklick klein/groß), M stumm, S solo */
 .cut-labels > span.cut-head { gap: 3px; padding-right: 4px; }
@@ -519,6 +537,8 @@ label:has(> .row > input[type='range']) + label:has(> .row > input[type='range']
 /* Clip-Ton je Clip */
 .cut-csnd { position: absolute; top: 2px; bottom: 2px; box-sizing: border-box; overflow: hidden; border: 1px solid #2f3a48; border-radius: 3px; background: #131b26; cursor: pointer; }
 .cut-csnd.on { border-color: var(--accent); }
+/* eigene Ebene: sonst lägen seine Griffe über dem J/L-Ton eines Nachbarn */
+.cut-csnd.muted { z-index: 0; }
 .cut-csnd.muted .cut-wave { opacity: .3; }
 .cut-csnd .cut-wave, .cut-lane.audio .cut-wave { left: 0; right: 0; top: 2px; bottom: 2px; width: 100%; height: calc(100% - 4px); }
 .cut-snd-off { position: absolute; top: 0; bottom: 0; background: repeating-linear-gradient(135deg, rgba(12, 13, 15, .75) 0 4px, rgba(12, 13, 15, .55) 4px 8px); pointer-events: none; z-index: 1; }
@@ -527,11 +547,19 @@ label:has(> .row > input[type='range']) + label:has(> .row > input[type='range']
 .cut-csnd:hover .cut-trim.snd::after { opacity: 1; }
 .cut-csnd .cut-trim.snd .cut-fade-len { top: auto; bottom: 2px; }
 /* Zeitangaben nur beim Darüberfahren, sonst drängen sie sich im Clip */
-.cut-csnd .cut-fade-len, .cut-lane.audio .cut-fade-len { opacity: 0; transition: opacity .1s; }
-.cut-csnd:hover .cut-fade-len, .cut-lane.audio:hover .cut-fade-len { opacity: 1; }
+.cut-csnd .cut-fade-len, .cut-lane.audio .cut-fade-len, .cut-lane.fx .cut-fade-len { opacity: 0; transition: opacity .1s; }
+.cut-csnd:hover .cut-fade-len, .cut-lane.audio:hover .cut-fade-len, .cut-lane.fx:hover .cut-fade-len { opacity: 1; }
 .cut-csnd .cut-trim.snd.l .cut-fade-len { left: 10px; }
 .cut-csnd .cut-trim.snd.r .cut-fade-len { right: 10px; }
 .cut-tl.fold-csnd .cut-csnd .cut-trim.snd { display: none; }
+/* J/L: der Teil unter dem Nachbarbild abgesetzt, die eigene Bildkante gestrichelt, Versatz unten auf der Tonschnitt-Stelle (→ plan_schnitt_ausbau Phase 7) */
+.cut-snd-over { position: absolute; top: 0; bottom: 0; background: rgba(140, 190, 255, .14); pointer-events: none; z-index: 1; }
+.cut-snd-over.l { border-right: 1px dashed rgba(140, 190, 255, .9); }
+.cut-snd-over.r { border-left: 1px dashed rgba(140, 190, 255, .9); }
+/* J zeigt von der Tonschnitt-Stelle nach rechts, L nach links: auch eng beieinander überdecken sie sich nicht */
+.cut-jl { position: absolute; bottom: 4px; z-index: 4; margin-left: 3px; padding: 0 3px; border-radius: 2px; background: #8cbfff; color: #0c0d0f; font: 600 10px/12px var(--mono); white-space: nowrap; pointer-events: none; }
+.cut-jl.l { margin-left: -3px; transform: translateX(-100%); }
+.cut-tl.fold-csnd .cut-jl { bottom: 3px; }
 .cut-csnd-note { position: absolute; left: 6px; bottom: 2px; font: 10px var(--mono); color: var(--muted); pointer-events: none; }
 /* Pegel-Linie über die ganze Breite, Wert in dB beim Darüberfahren und am gewählten Clip */
 .cut-level { position: absolute; left: 0; right: 0; height: 11px; margin-top: -5px; cursor: ns-resize; touch-action: none; z-index: 2; }
@@ -614,7 +642,7 @@ body.cut-trimming, body.cut-trimming * { cursor: ew-resize !important; user-sele
 .cut-blend.bad { border-color: var(--warn); background: repeating-linear-gradient(135deg, rgba(230, 180, 60, .55) 0 2px, rgba(0, 0, 0, .25) 2px 6px); }
 .cut-join.on { border-color: var(--accent); color: var(--text); }
 .cut-join.bad { border-color: var(--warn); color: var(--warn); }
-.cut-join.fixed { border-style: dashed; cursor: default; }
+.cut-join.fixed { border-style: dashed; }
 .cut-shot.fixed { cursor: pointer; border-style: dashed; }
 .cut-drop { min-height: 72px; }
 .tile .cut-mark {

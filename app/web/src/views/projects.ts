@@ -7,6 +7,8 @@ import { lang, t } from '../i18n.ts';
 export const SAVE_TIMEOUT = 15000;
 /** Höchstwartezeit ab der ersten ungesicherten Änderung: Striche im Takt unter der Wartezeit schoben das Sichern sonst endlos auf (→ P-01). */
 const MAX_WAIT = 1000;
+/** Eintrag im Browser statt einer ID: der offene Stand gehört zu einem gelöschten Projekt und wird beim Neuladen keins. */
+const LOOSE = '-';
 
 /** Projektleiste für Schnitt und Bildbearbeitung (→ plan_projekte Phase 1): Name, Neu, Öffnen, Speichern, Speichern unter, automatisch sichern. */
 export interface ProjectHost {
@@ -59,9 +61,22 @@ export function projectBar(host: ProjectHost): ProjectBar {
   let tries = 0;
   /** Speichern unter: Ebenen-Pixel liegen im Ordner dieses Projekts, der Server kopiert die genannten herüber. */
   let copyFrom: string | undefined;
+  /** Offenes Projekt gelöscht: der Stand bleibt sichtbar, gesichert wird erst nach einer Änderung oder ausdrücklich, als neues Projekt. */
+  let loose = false;
+  /** Nummern der Stände vom Verlassen: nennt der Server eine davon als neuer, hat er diesen Stand schon; jede andere kam aus einem anderen Tab. */
+  const left = new Set<number>();
+  let leaving: Promise<unknown> = Promise.resolve();
+  /** DELETE des offenen Projekts unterwegs: seine Ebenen-Dateien sind gleich weg. */
+  let removing = false;
+  /** Laden läuft: die Fläche ist leer oder halb, ihr Stand geht nicht zum Server. */
+  let loading = false;
   const dirty = () => rev !== savedRev;
   /** Stand, bei dem die letzte Meldung kam: sie bleibt bis zum Sichern einer späteren Änderung. */
   let noteRev = 0;
+  /** Jede Sicherung trägt den Zeitpunkt ihrer Aufnahme, der Server nimmt keinen älteren an (ein langsames PUT kam sonst nach dem vom
+   *  Verlassen an); nie unter dem geladenen oder gemeldeten Stand, falls die Uhr zurückgestellt wurde. */
+  let seq = 0;
+  const stamp = () => (seq = Math.max(Math.floor(performance.timeOrigin + performance.now()), seq + 1));
 
   const nameBtn = h('button', { type: 'button', class: 'proj-name', title: t('proj.rename') });
   const state = h('span', { class: 'proj-state' });
@@ -106,6 +121,40 @@ export function projectBar(host: ProjectHost): ProjectBar {
       // nur Bequemlichkeit
     }
   };
+  const last = () => {
+    try {
+      return localStorage.getItem(LAST);
+    } catch {
+      return null;
+    }
+  };
+  /** Ungesicherter Stand je Projekt im Browser, falls das Backend weg ist und die Seite zugeht (→ P-02); Bilder sind dafür zu groß. */
+  const BACKUP = host.kind === 'cut';
+  const backupKey = (id: string) => `${LAST}.${id}`;
+  function backup() {
+    if (!BACKUP || !cur?.stored) return;
+    try {
+      localStorage.setItem(backupKey(cur.id), JSON.stringify({ seq: stamp(), state: host.urgent?.()?.state ?? null }));
+    } catch {
+      // voll oder gesperrt: dann bleibt nur das Sichern auf dem Server
+    }
+  }
+  function dropBackup(id: string) {
+    try {
+      localStorage.removeItem(backupKey(id));
+    } catch {
+      // schadet nicht, ein alter Stand verliert gegen die Nummer auf dem Server
+    }
+  }
+  function readBackup(id: string): { seq: number; state: unknown } | null {
+    try {
+      const b = BACKUP ? (JSON.parse(localStorage.getItem(backupKey(id)) ?? 'null') as { seq?: unknown; state?: unknown } | null) : null;
+      return typeof b?.seq === 'number' && b.state !== undefined ? { seq: b.seq, state: b.state } : null;
+    } catch {
+      return null;
+    }
+  }
+  const why = (e: Error) => (e.name === 'TimeoutError' ? t('proj.noAnswer') : e.message);
   const note = (text: string) => {
     err.textContent = text;
     noteRev = rev;
@@ -113,9 +162,15 @@ export function projectBar(host: ProjectHost): ProjectBar {
   const time = (ms: number) => new Date(ms).toLocaleString(lang, { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
   function mark() {
     nameBtn.textContent = cur?.name ?? t('proj.untitled');
-    state.textContent = dirty() ? '●' : savedAt ? t('proj.saved', { t: time(savedAt) }) : '';
+    state.textContent = loose ? t('proj.unsaved') : dirty() ? '●' : savedAt ? t('proj.saved', { t: time(savedAt) }) : '';
     state.title = dirty() ? t('proj.unsaved') : '';
-    state.classList.toggle('dirty', dirty());
+    state.classList.toggle('dirty', loose || dirty());
+  }
+  /** Ab jetzt wird der Stand eines gelöschten Projekts wieder gesichert. */
+  function keep() {
+    if (!loose) return;
+    loose = false;
+    if (last() === LOOSE) remember('');
   }
   /** Was jetzt offen ist, gilt als gesichert (geladen, neu, gelöst). */
   function settle() {
@@ -126,10 +181,11 @@ export function projectBar(host: ProjectHost): ProjectBar {
     failed = false;
     tries = 0;
     copyFrom = undefined;
+    loose = false;
   }
 
   async function saveNow(): Promise<void> {
-    if (!dirty() && cur?.stored) return;
+    if (loose || (!dirty() && cur?.stored)) return;
     if (!cur && host.isEmpty()) {
       savedRev = rev;
       return mark();
@@ -137,6 +193,7 @@ export function projectBar(host: ProjectHost): ProjectBar {
     const target = cur ?? (cur = { id: crypto.randomUUID(), name: host.defaultName(), stored: false });
     // der Stand wird im selben Takt festgehalten (snapshot liest synchron bis zum ersten await)
     const at = rev;
+    const n = stamp();
     firstAt = 0;
     try {
       const snap = await host.snapshot(target.id);
@@ -146,27 +203,36 @@ export function projectBar(host: ProjectHost): ProjectBar {
         savedRev = Math.max(savedRev, at);
         return mark();
       }
+      // während des Hochladens gelöscht: gar nicht erst senden
+      if (cur !== target) return mark();
       const name = target.name;
       const r = await api.saveProject(target.id, {
-        kind: host.kind, name, state: snap.state, ...(snap.thumb ? { thumb: snap.thumb } : {}), ...(snap.thumbFrom ? { thumbFrom: snap.thumbFrom } : {}),
+        kind: host.kind, name, state: snap.state, seq: n, ...(snap.thumb ? { thumb: snap.thumb } : {}), ...(snap.thumbFrom ? { thumbFrom: snap.thumbFrom } : {}),
         ...(copyFrom ? { from: copyFrom } : {}),
       }, { signal: AbortSignal.timeout(SAVE_TIMEOUT) });
+      if (r.newer !== undefined) seq = Math.max(seq, r.newer);
       target.stored = true;
+      // inzwischen gelöscht: das Ergebnis geht den offenen Stand nichts mehr an
+      if (cur !== target) return mark();
       // ein neues Projekt bekommt vom Server „(2)“, wenn der Name schon vergeben ist; inzwischen umbenannt gilt der neue
       if (target.name === name) target.name = r.name;
+      // abgelehnt wegen eines anderen Tabs: gleich noch einmal mit höherer Nummer; endet, weil jede Ablehnung ein neues fremdes Sichern braucht
+      if (r.newer !== undefined && !left.has(r.newer)) return await saveNow();
       copyFrom = undefined;
       savedRev = Math.max(savedRev, at);
       savedAt = r.updated;
       if (failed || at > noteRev) err.textContent = '';
       failed = false;
       tries = 0;
-      if (cur === target) remember(target.id);
+      remember(target.id);
+      if (dirty()) backup();
+      else dropBackup(target.id);
       if (r.missing.length && host.missing?.(r.missing)) changed();
     } catch (e) {
+      if (cur !== target) return mark();
       // nichts verloren: der Stand bleibt offen und ungesichert, neuer Versuch mit wachsendem Abstand, bis der Server antwortet
       failed = true;
-      const x = e as Error;
-      err.textContent = t('proj.saveFail', { e: x.name === 'TimeoutError' ? t('proj.noAnswer') : x.message });
+      err.textContent = t('proj.saveFail', { e: why(e as Error) });
       clearTimeout(timer);
       timer = window.setTimeout(() => void flush(), Math.min(10000, 1000 * 2 ** tries++));
     }
@@ -176,7 +242,12 @@ export function projectBar(host: ProjectHost): ProjectBar {
   function flush(force = false): Promise<void> {
     clearTimeout(timer);
     timer = undefined;
-    if (force && cur) rev++;
+    // zählt als Änderung, auch ohne Projekt: sonst gälte der Stand schon beim Senden als gesichert
+    if (force && (cur || !host.isEmpty())) rev++;
+    if (force) {
+      keep();
+      mark();
+    }
     if (!queued) {
       queued = true;
       const run = () => {
@@ -188,7 +259,9 @@ export function projectBar(host: ProjectHost): ProjectBar {
     return chain;
   }
   function changed() {
+    keep();
     rev++;
+    backup();
     const now = Date.now();
     if (!firstAt) firstAt = now;
     mark();
@@ -198,9 +271,56 @@ export function projectBar(host: ProjectHost): ProjectBar {
     timer = window.setTimeout(() => void flush(), Math.max(0, Math.min(host.delay, firstAt + MAX_WAIT - now)));
   }
 
+  /** Sichern, bis nichts mehr offen ist: bei langsamem Server arbeitet man währenddessen weiter. false = es schlug fehl. */
+  async function clean(): Promise<boolean> {
+    do await flush();
+    while (dirty() && !failed);
+    return !failed;
+  }
+  /** Projekt vom Server laden, in der Sicherungskette: ein Sichern mittendrin schriebe die halb geladene Fläche ins alte Projekt.
+   *  false = nicht geladen, weil Ungesichertes offen ist. */
+  async function load(id: string, first = false): Promise<boolean> {
+    for (;;) {
+      if (!first && !(await clean())) return false;
+      const full = await api.project(id);
+      const step = chain.then(async () => {
+        if (dirty() || (first && cur)) return false;
+        // zuletzt ohne Server weitergearbeitet: dieser Stand gilt, solange keiner danach gesichert hat
+        const own = readBackup(id);
+        const mine = own && own.seq > (full.seq ?? full.updated) ? own : null;
+        loading = true;
+        try {
+          if (mine && mine.state === null) host.reset();
+          else await host.load(full.id, mine ? mine.state : full.state);
+          cur = { id: full.id, name: full.name, stored: true };
+          seq = Math.max(seq, full.seq ?? 0, mine?.seq ?? 0);
+          settle();
+          savedAt = full.updated;
+          remember(full.id);
+        } catch (e) {
+          // schon geleert: die leere Fläche gehört nicht mehr zum bisherigen Projekt, sonst überschriebe sie es
+          if (host.isEmpty()) {
+            cur = null;
+            settle();
+            savedAt = 0;
+            remember('');
+          }
+          throw e;
+        } finally {
+          loading = false;
+        }
+        if (mine) changed();
+        else dropBackup(id);
+        return true;
+      });
+      chain = step.then(() => {}, () => {});
+      if (await step) return true;
+      if (first) return false;
+    }
+  }
+
   async function newProject() {
-    await flush();
-    if (failed) return;
+    if (!(await clean())) return;
     host.reset();
     cur = null;
     settle();
@@ -219,19 +339,51 @@ export function projectBar(host: ProjectHost): ProjectBar {
     rename();
   }
 
+  /** Die Ebenen-Dateien gehen mit dem gelöschten Projekt: neu hochladen, sonst zeigte das neue auf gelöschte. */
+  function forget() {
+    const text = JSON.stringify(host.missing ? host.urgent?.()?.state ?? null : null);
+    host.missing?.([...text.matchAll(/"kind":"project","id":"([0-9a-f]{64})"/g)].map((m) => m[1] as string));
+  }
+  /** Offenes Projekt löschen: sofort lösen, das DELETE hinter jedes laufende Sichern, dessen PUT legte es sonst wieder an. */
+  function removeOpen(id: string): Promise<void> {
+    const was = cur;
+    const before = { dirty: dirty(), savedAt };
+    const noted = last() === id;
+    removing = true;
+    dropBackup(id);
+    cur = null;
+    settle();
+    savedAt = 0;
+    err.textContent = '';
+    loose = !host.isEmpty();
+    // der Eintrag gilt für alle Tabs: nennt er das Projekt eines anderen, bleibt er
+    if (noted) remember(loose ? LOOSE : '');
+    mark();
+    const run = chain.then(() => Promise.race([leaving, new Promise((r) => setTimeout(r, SAVE_TIMEOUT))])).then(() => api.deleteProject(id, AbortSignal.timeout(SAVE_TIMEOUT))).then(() => {
+      forget();
+      removing = false;
+    }, (e: Error) => {
+      removing = false;
+      // nicht gelöscht: das Projekt ist wieder das offene, außer es gibt schon ein neues
+      if (!cur) {
+        cur = was;
+        loose = false;
+        savedAt = before.savedAt;
+        if (noted) remember(id);
+        if (before.dirty) changed();
+        mark();
+      }
+      throw e;
+    });
+    chain = run.catch(() => {});
+    return run;
+  }
+
   async function open(p: ProjectInfo) {
     panel.classList.add('hidden');
     if (p.broken) return void note(t('proj.broken'));
-    await flush();
-    if (failed) return;
     try {
-      const full = await api.project(p.id);
-      await host.load(full.id, full.state);
-      cur = { id: full.id, name: full.name, stored: true };
-      settle();
-      savedAt = full.updated;
-      remember(full.id);
-      err.textContent = '';
+      if (await load(p.id)) err.textContent = '';
     } catch (e) {
       note((e as Error).message);
     }
@@ -240,6 +392,7 @@ export function projectBar(host: ProjectHost): ProjectBar {
 
   function rename() {
     const input = h('input', { type: 'text', class: 'proj-input', value: cur?.name ?? host.defaultName() });
+    const shown = input.value;
     nameBtn.replaceWith(input);
     input.focus();
     input.select();
@@ -249,11 +402,14 @@ export function projectBar(host: ProjectHost): ProjectBar {
       done = true;
       input.replaceWith(nameBtn);
       const name = input.value.trim().slice(0, 120);
-      if (!keep || !name) return mark();
+      // unverändert: nur hineingeklickt, das ist keine Änderung (legte ein gelöschtes Projekt wieder an)
+      if (!keep || !name || input.value === shown) return mark();
       if (!cur) cur = { id: crypto.randomUUID(), name, stored: false };
       cur.name = name;
       mark();
-      if (cur.stored) void api.renameProject(cur.id, name).catch((e: Error) => note(e.message));
+      // hinter ein laufendes Sichern: dessen PUT trüge sonst danach den alten Namen ein
+      const id = cur.id;
+      if (cur.stored) chain = chain.then(() => api.renameProject(id, name, AbortSignal.timeout(SAVE_TIMEOUT))).then(() => {}, (e: Error) => note(why(e)));
       else if (!host.isEmpty()) changed();
     };
     input.addEventListener('keydown', (e) => {
@@ -293,17 +449,14 @@ export function projectBar(host: ProjectHost): ProjectBar {
           return;
         }
         clearTimeout(armed);
-        void api.deleteProject(p.id).then(() => {
+        del.disabled = true;
+        void (cur?.id === p.id ? removeOpen(p.id) : api.deleteProject(p.id, AbortSignal.timeout(SAVE_TIMEOUT))).then(() => {
+          dropBackup(p.id);
           row.remove();
-          // das offene Projekt gelöscht: der Stand bleibt sichtbar und wird beim nächsten Ändern ein neues
-          if (cur?.id === p.id) {
-            cur = null;
-            settle();
-            savedAt = 0;
-            remember('');
-            mark();
-          }
-        }, (x: Error) => note(x.message));
+        }, (x: Error) => {
+          del.disabled = false;
+          note(why(x));
+        });
       });
       const row = h('button', { type: 'button', class: `proj-row${cur?.id === p.id ? ' on' : ''}${p.broken ? ' broken' : ''}`, onclick: () => void open(p) },
         p.thumb ? h('img', { src: projectThumbUrl(p.id, p.updated), alt: '' }) : h('span', { class: 'proj-nothumb' }),
@@ -353,31 +506,25 @@ export function projectBar(host: ProjectHost): ProjectBar {
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && dirty()) void flush(); });
 
   async function start() {
-    let id: string | null = null;
+    let id = last();
     let fail = '';
-    try {
-      id = localStorage.getItem(LAST);
-    } catch {
-      // gesperrt: wie geleert
-    }
+    const off = id === LOOSE;
+    if (off) id = '';
     // Cache geleert: das zuletzt geänderte Projekt dieses Arbeitsplatzes (→ P-03)
     if (id === null && host.isEmpty()) id = (await api.projects(host.kind).catch(() => [])).find((p) => !p.broken)?.id ?? '';
     if (id) {
       try {
-        const full = await api.project(id);
-        await host.load(full.id, full.state);
-        cur = { id: full.id, name: full.name, stored: true };
-        settle();
-        savedAt = full.updated;
-        remember(full.id);
+        await load(id, true);
       } catch (e) {
         // beschädigt oder weg: sagen statt still neu anfangen, die Datei bleibt in der Liste (→ P-09)
         fail = t('proj.startFail', { e: (e as Error).message });
         remember('');
       }
     }
+    if (off && !host.isEmpty() && !dirty()) loose = true;
+    else if (off) remember('');
     // Stand ohne Projekt (z. B. der Schnitt von vor den Projekten): wird jetzt eins
-    if (!cur && !host.isEmpty()) changed();
+    if (!cur && !loose && !host.isEmpty()) changed();
     // erst danach: das Sichern dieses Stands soll die Meldung nicht gleich wieder löschen
     if (fail) note(fail);
     mark();
@@ -387,20 +534,22 @@ export function projectBar(host: ProjectHost): ProjectBar {
   return {
     el, changed, start, flush: () => flush(), dirty,
     leave() {
-      if (!dirty()) return false;
+      if (loading || !dirty()) return false;
+      if (removing) forget();
       const snap = host.urgent?.();
       if (snap) {
         const target = cur ?? (cur = { id: crypto.randomUUID(), name: host.defaultName(), stored: false });
         remember(target.id);
         // geht noch vor der Rückfrage hinaus; bleibt man, holt das normale Sichern unten den Rest nach
-        void api.saveProject(target.id, { kind: host.kind, name: target.name, state: snap.state, ...(copyFrom ? { from: copyFrom } : {}) }, { leaving: true }).catch(() => {});
+        const n = stamp();
+        left.add(n);
+        leaving = api.saveProject(target.id, { kind: host.kind, name: target.name, state: snap.state, seq: n, ...(copyFrom ? { from: copyFrom } : {}) }, { leaving: true }).catch(() => {});
       }
       void flush();
       return true;
     },
     async detach() {
-      await flush();
-      if (failed) return false;
+      if (!(await clean())) return false;
       cur = null;
       settle();
       savedAt = 0;

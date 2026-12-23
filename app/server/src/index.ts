@@ -2,6 +2,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import Fastify from 'fastify';
 import { config } from './config.ts';
+import { cleanCutTemp } from './clips.ts';
 import { ComfyClient } from './comfy/client.ts';
 import { loadLoras, loadWorkflow, type Workflow } from './comfy/workflow.ts';
 import { adoptLegacyDb, licenseAcked, openDb } from './db.ts';
@@ -55,6 +56,8 @@ registerApi(app, { db, jobs, video, workflows, models, loras: loraLib, listFolde
 comfy.connect();
 await app.listen({ host: config.host, port: config.port });
 console.log(`Brennglas-Backend auf http://${config.host}:${config.port} · ComfyUI ${config.comfyUrl} · Workflows: ${[...workflows.keys()].join(', ')}`);
+
+void cleanCutTemp();
 
 const stop = async () => {
   comfy.close();

@@ -1,4 +1,4 @@
-// Installer: die Seite im Browser wählt, dieses Skript arbeitet (→ docs/plan/plan_installer.md Phase 5).
+// Installer: die Seite im Browser wählt, dieses Skript arbeitet (→ docs/erledigt/plan_installer.md Phase 5).
 // Start über install.bat in der Wurzel; jeder Lauf prüft den Stand und ergänzt nur, was fehlt.
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
