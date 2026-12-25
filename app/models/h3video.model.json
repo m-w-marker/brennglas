@@ -2,6 +2,10 @@
   "id": "h3video",
   "name": "MiniMax H3 Video",
   "short": "H3 Video",
+  "brief": {
+    "de": "Mit Stereo-Ton · 4–8 s · rund 1 MP",
+    "en": "With stereo sound · 4–8 s · about 1 MP"
+  },
   "vendor": "MiniMax",
   "order": 6.5,
   "recommended": false,
@@ -9,6 +13,10 @@
     "t2v": "h3video-t2v",
     "i2v": "h3video-i2v",
     "flf2v": "h3video-flf2v"
+  },
+  "clip": {
+    "fps": 24,
+    "mp": 1.03
   },
   "license": {
     "name": "MiniMax H3 Community License",

@@ -5,11 +5,19 @@
     "en": "MiniMax H3 Video to Video"
   },
   "short": "H3 V2V",
+  "brief": {
+    "de": "Übernimmt die Bewegung eines Videos · 4–8 s · rund 1 MP",
+    "en": "Keeps the motion of a video · 4–8 s · about 1 MP"
+  },
   "vendor": "MiniMax",
   "order": 8.5,
   "recommended": false,
   "modes": {
     "v2v": "h3v2v-v2v"
+  },
+  "clip": {
+    "fps": 24,
+    "mp": 1.03
   },
   "license": {
     "name": "MiniMax H3 Community License",

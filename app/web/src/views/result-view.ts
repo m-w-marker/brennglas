@@ -3,6 +3,7 @@ import { api, imageUrl, videoUrl } from '../api.ts';
 import { copyText, h } from '../dom.ts';
 import { lang, t } from '../i18n.ts';
 import { clock, eta, type Tick } from '../progress.ts';
+import { afterLine } from './after-line.ts';
 import { viewer } from './viewer.ts';
 
 const STAGES: Record<string, Parameters<typeof t>[0]> = {
@@ -18,6 +19,9 @@ const STAGES: Record<string, Parameters<typeof t>[0]> = {
   SaveVideo: 'stage.saveVideo',
   LTXVPreprocess: 'stage.image',
   LTXVImgToVideoInplace: 'stage.image',
+  LoadVideo: 'stage.image',
+  GetVideoComponents: 'stage.image',
+  LTXVAudioVAEEncode: 'stage.image',
   LTXVAddGuide: 'stage.image',
   WanCameraImageToVideo: 'stage.image',
   VAEEncodeTiled: 'stage.image',
@@ -62,16 +66,20 @@ interface Callbacks {
   onFigure?: (g: Generation) => void;
   /** Fehlt, wenn kein Modell Bild → Video kann. */
   onVideo?: (g: Generation) => void;
+  /** Fehlt, wenn kein Modell ein Video weiterführen kann. */
+  onExtend?: (g: Generation) => void;
   /** Video-Shots: Ergebnis liegt im Zielordner, die Vorschau ist nur der letzte Frame. */
   isVideo?: (g: Generation) => boolean;
   isCutout?: (g: Generation) => boolean;
+  /** Anzeigename des Modells hinter einem Workflow. */
+  workflowName?: (workflow: string) => string;
   /** Schnittplatz: Video hineinlegen, fertigen Schnitt wieder öffnen. */
   onAddCut?: (g: Generation) => void;
   onOpenCut?: (g: Generation) => void;
   onImageEdit?: (g: Generation) => void;
 }
 
-export function resultView({ onChange, onContinue, onRemix, onUpscale, onCutout, onReference, onFigure, onVideo, targetName, isVideo, isCutout, onAddCut, onOpenCut, onImageEdit }: Callbacks): ResultView {
+export function resultView({ onChange, onContinue, onRemix, onUpscale, onCutout, onReference, onFigure, onVideo, onExtend, targetName, isVideo, isCutout, workflowName, onAddCut, onOpenCut, onImageEdit }: Callbacks): ResultView {
   let current: string | null = null;
   let shown: Generation | null = null;
   let lastEventAt = 0;
@@ -109,6 +117,7 @@ export function resultView({ onChange, onContinue, onRemix, onUpscale, onCutout,
   const meta = h('div', { class: 'meta' });
   const actions = h('div', { class: 'actions' });
   const chain = h('div', { class: 'chain hidden' });
+  const then = afterLine((wf) => workflowName?.(wf) ?? wf, (g) => show(g));
 
   setInterval(() => {
     const waiting = current !== null && !progress.classList.contains('hidden');
@@ -141,6 +150,7 @@ export function resultView({ onChange, onContinue, onRemix, onUpscale, onCutout,
 
   function follow(id: string) {
     setCurrent(id);
+    then.show(null);
     setPlayer(null);
     lastEventAt = Date.now();
     status.textContent = base = t('res.queued');
@@ -168,7 +178,10 @@ export function resultView({ onChange, onContinue, onRemix, onUpscale, onCutout,
   function catchUp(id: string) {
     void api.generation(id).then((g) => {
       const waiting = current === id && !progress.classList.contains('hidden');
-      if (waiting && g.status !== 'queued' && g.status !== 'running') show(g);
+      if (!waiting) return;
+      if (g.status === 'running' && base === t('res.queued')) status.textContent = base = t('res.running');
+      if (g.status === 'queued' || g.status === 'running') then.show(g, true);
+      else show(g);
     }).catch(() => {});
   }
 
@@ -203,6 +216,7 @@ export function resultView({ onChange, onContinue, onRemix, onUpscale, onCutout,
     progress.classList.add('hidden');
     hint.classList.add('hidden');
     if (g.status === 'queued' || g.status === 'running') return follow(g.id);
+    then.show(g);
     hideLive();
     if (g.status !== 'done') {
       setPlayer(null);
@@ -211,7 +225,10 @@ export function resultView({ onChange, onContinue, onRemix, onUpscale, onCutout,
       view.clear();
       caption.classList.add('hidden');
       meta.textContent = g.prompt;
-      actions.replaceChildren(h('button', { type: 'button', class: 'button ghost', onclick: () => onRemix(g) }, t('res.remix')));
+      // Ein Schnitt hat keinen Workflow zum Remixen; im Schnitt lässt er sich aus seinen Clips retten
+      actions.replaceChildren(g.workflow === 'concat' && onOpenCut
+        ? h('button', { type: 'button', class: 'button ghost', onclick: () => onOpenCut(g) }, t('cut.openIn'))
+        : h('button', { type: 'button', class: 'button ghost', onclick: () => onRemix(g) }, t('res.remix')));
       chain.classList.add('hidden');
       return;
     }
@@ -250,6 +267,7 @@ export function resultView({ onChange, onContinue, onRemix, onUpscale, onCutout,
         : h('button', { type: 'button', class: 'button ghost', title: t('res.remixTitle'), onclick: () => onRemix(g) }, t('res.remix'));
       return actions.replaceChildren(starButton(g), again,
         ...(onAddCut ? [h('button', { type: 'button', class: 'button ghost', onclick: () => onAddCut(g) }, t('cut.addTo'))] : []),
+        ...(onExtend ? [h('button', { type: 'button', class: 'button ghost', title: t('res.extendTitle'), onclick: () => onExtend(g) }, ...to(t('res.extend'), 'extend'))] : []),
         // Hochskalierter Shot: das Video in der Galerie ist eine Kopie, Frames und Original liegen im Zielordner
         ...(isVideo?.(g) ? [h('button', { type: 'button', class: 'button ghost', onclick: () => void api.openFolder(g.id).catch(() => {}) }, t('res.openTarget'))] : []),
         h('a', { class: 'button', href: videoUrl(g.id), download: `brennglas-${g.id.slice(0, 8)}.${ext}` }, t('res.downloadVideo', { fmt: ext.toUpperCase() })));
@@ -282,8 +300,9 @@ export function resultView({ onChange, onContinue, onRemix, onUpscale, onCutout,
 
   function onEvent(ev: SseEvent) {
     const id = ev.type === 'done' ? ev.generation.id : 'id' in ev ? ev.id : null;
-    if (!id || id !== current) return;
+    if (then.onEvent(ev) || !id || id !== current) return;
     if (ev.type === 'deleted') {
+      then.show(null);
       setCurrent(null);
       setPlayer(null);
       hideLive();
@@ -323,7 +342,7 @@ export function resultView({ onChange, onContinue, onRemix, onUpscale, onCutout,
       ticking = true;
       // TextGenerate meldet Tokens bis zum Maximum 8192, endet aber weit davor – kein echter Balken.
       if (ev.stage === 'video') {
-        base = t('res.frames', { v: ev.value, max: ev.max });
+        base = t('res.frames', { v: ev.value, max: ev.max }) + pass;
         setProgress(ev.value, ev.max, true);
       } else if (ev.stage === 'upscaleStage1') {
         hadStage1 = true;
@@ -366,6 +385,6 @@ export function resultView({ onChange, onContinue, onRemix, onUpscale, onCutout,
   }
 
   const el = h('section', { class: 'panel result' },
-    status, progress, hint, live, view.el, player, h('div', { class: 'footer' }, caption, meta, actions), chain);
-  return { el, current: () => current, follow, show, onEvent, refreshActions, resync: () => { if (current) catchUp(current); } };
+    status, progress, hint, then.el, live, view.el, player, h('div', { class: 'footer' }, caption, meta, actions), chain);
+  return { el, current: () => current, follow, show, onEvent, refreshActions, resync: () => { if (current) catchUp(current); then.resync(); } };
 }

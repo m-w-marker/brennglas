@@ -1,0 +1,300 @@
+{
+  "name": "h3ref-r2v",
+  "label": {
+    "de": "Referenz zu Video",
+    "en": "Reference to video"
+  },
+  "submit": {
+    "de": "Video erzeugen",
+    "en": "Generate video"
+  },
+  "inputs": {
+    "image": {
+      "node": "IN_IMAGE",
+      "field": "image",
+      "type": "image",
+      "label": {
+        "de": "Referenzbilder",
+        "en": "Reference pictures"
+      },
+      "hint": {
+        "de": "Figuren, Gegenstände oder Orte, bis 9 Bilder. Im Prompt heißen sie <Subject 1>, <Subject 2> … in der Reihenfolge hier.",
+        "en": "Characters, objects or places, up to 9 pictures. In the prompt they are <Subject 1>, <Subject 2> … in this order."
+      }
+    },
+    "video": {
+      "node": "IN_VIDEO",
+      "field": "file",
+      "type": "video",
+      "optional": true,
+      "head": "duration",
+      "cover": {
+        "audioIf": "keepAudio"
+      },
+      "label": {
+        "de": "Video als Referenz (optional)",
+        "en": "Reference video (optional)"
+      },
+      "hint": {
+        "de": "Ab dem Anfang, so lang wie das Ergebnis; mindestens 2 s. Im Prompt heißt es <Video 1>.",
+        "en": "From its beginning, as long as the result; at least 2 s. In the prompt it is <Video 1>."
+      }
+    },
+    "hasVideo": {
+      "node": "IN_HAS_VIDEO",
+      "field": "value",
+      "type": "bool",
+      "default": false,
+      "hidden": true,
+      "givenOf": "video"
+    },
+    "role": {
+      "node": "IN_ROLE",
+      "field": "value",
+      "type": "enum",
+      "default": "edit",
+      "showIf": "video",
+      "options": [
+        "edit",
+        "motion"
+      ],
+      "label": {
+        "de": "Was das Video vorgibt",
+        "en": "What the video provides"
+      },
+      "optionLabels": {
+        "edit": {
+          "de": "Alles: nur Genanntes ändern",
+          "en": "Everything: change only what you name"
+        },
+        "motion": {
+          "de": "Nur Bewegung und Kamera",
+          "en": "Motion and camera only"
+        }
+      },
+      "optionHints": {
+        "edit": {
+          "de": "Zum Tauschen einer Figur oder eines Gegenstands. Format wie beim Video wählen und die Länge rund 1 s kürzer als das Video, sonst erfindet H3 das Ende.",
+          "en": "For swapping a character or an object. Pick the same format as the video and a length about 1 s shorter than it, otherwise H3 makes up the end."
+        },
+        "motion": {
+          "de": "Die Referenzbilder bewegen sich wie im Video, an einem neuen Ort.",
+          "en": "The reference pictures move as in the video, in a new place."
+        }
+      }
+    },
+    "keepAudio": {
+      "node": "IN_KEEP_AUDIO",
+      "field": "value",
+      "type": "bool",
+      "default": false,
+      "showIf": "video",
+      "label": {
+        "de": "Originalton übernehmen",
+        "en": "Keep original audio"
+      },
+      "hint": {
+        "de": "Ohne erzeugt H3 neuen Ton. Das Video braucht dafür eine Tonspur.",
+        "en": "Without it H3 makes new sound. Needs a video with sound."
+      }
+    },
+    "prompt": {
+      "node": "IN_PROMPT",
+      "field": "value",
+      "type": "string",
+      "label": {
+        "de": "Was passiert",
+        "en": "What happens"
+      },
+      "placeholder": {
+        "de": "Handlung und Kamera der Reihe nach. Die Bilder heißen <Subject 1>, <Subject 2> … – englisch wirkt am besten",
+        "en": "Action and camera in order. The pictures are <Subject 1>, <Subject 2> …"
+      },
+      "templates": [
+        {
+          "label": {
+            "de": "Figur in neuer Szene",
+            "en": "Character in a new scene"
+          },
+          "hint": {
+            "de": "Bild 1 ist die Figur. Ohne Video, der Ort steht im Text.",
+            "en": "Picture 1 is the character. No video, the place is described in the text."
+          },
+          "text": "Live-action, cinematic, a medium shot shows <Subject 1> [place, e.g. on a rainy street at night, neon signs reflected on the wet ground]. [What happens, e.g. <Subject 1> walks towards the camera, stops, looks up and smiles]. The camera pulls out with small amplitude at slow speed.",
+          "sound": "[Sounds, e.g. Rain patters on the pavement, footsteps splash softly, distant traffic hums]."
+        },
+        {
+          "label": {
+            "de": "Figur im Video tauschen",
+            "en": "Swap a character in a video"
+          },
+          "hint": {
+            "de": "Bild 1 ist die neue Figur, das Video der fertige Shot; „Alles: nur Genanntes ändern“.",
+            "en": "Picture 1 is the new character, the video the finished shot; “Everything: change only what you name”."
+          },
+          "text": "[The person to replace, e.g. The man in the navy wool coat] is replaced by <Subject 1>, who has the same place, pose and movement.",
+          "sound": "[Sounds, e.g. Quiet room tone, soft footsteps and the clink of glasses]."
+        },
+        {
+          "label": {
+            "de": "Bewegung übernehmen",
+            "en": "Transfer the motion"
+          },
+          "hint": {
+            "de": "Bild 1 ist die Figur, das Video gibt die Bewegung vor; „Nur Bewegung und Kamera“.",
+            "en": "Picture 1 is the character, the video provides the motion; “Motion and camera only”."
+          },
+          "text": "Live-action, cinematic, <Subject 1> performs the movement of the person in <Video 1> [place, e.g. on a wooden stage with warm spotlights].",
+          "sound": "[Sounds, e.g. Shoes tap on the wooden floor, fabric rustles]."
+        }
+      ]
+    },
+    "sound": {
+      "node": "IN_SOUND",
+      "field": "value",
+      "type": "string",
+      "optional": true,
+      "label": {
+        "de": "Ton",
+        "en": "Sound"
+      },
+      "placeholder": {
+        "de": "Geräusche im Bild, z. B. Schritte, Wind, leise Stimmen – leer = Stille",
+        "en": "Sounds in the scene, e.g. footsteps, wind, quiet voices – empty = silence"
+      }
+    },
+    "music": {
+      "node": "IN_MUSIC",
+      "field": "value",
+      "type": "string",
+      "optional": true,
+      "label": {
+        "de": "Musik",
+        "en": "Music"
+      },
+      "placeholder": {
+        "de": "Hintergrundmusik, z. B. ruhiges Klavier – leer = keine",
+        "en": "Background music, e.g. calm piano – empty = none"
+      },
+      "hint": {
+        "de": "Leer = keine Hintergrundmusik. Musik über mehrere Shots besser im Schnitt als durchgehende Spur hinzufügen.",
+        "en": "Empty = no background music. For music across several shots, add one continuous track in the editor instead."
+      },
+      "advanced": true
+    },
+    "aspect": {
+      "node": "IN_ASPECT",
+      "field": "aspect_ratio",
+      "type": "enum",
+      "default": "16:9 (Widescreen)",
+      "label": {
+        "de": "Format",
+        "en": "Aspect ratio"
+      },
+      "options": [
+        "16:9 (Widescreen)",
+        "9:16 (Portrait Widescreen)",
+        "1:1 (Square)",
+        "4:3 (Standard)",
+        "3:4 (Portrait Standard)"
+      ]
+    },
+    "duration": {
+      "node": "IN_DURATION",
+      "field": "value",
+      "type": "int",
+      "default": 5,
+      "min": 4,
+      "max": 8,
+      "label": {
+        "de": "Länge",
+        "en": "Length"
+      },
+      "presets": [
+        {
+          "label": "4 s",
+          "value": 4
+        },
+        {
+          "label": "5 s",
+          "value": 5
+        },
+        {
+          "label": "8 s",
+          "value": 8
+        }
+      ]
+    },
+    "loraStrength": {
+      "node": "IN_LORA_STRENGTH",
+      "field": "value",
+      "type": "float",
+      "default": 1,
+      "min": 0.5,
+      "max": 1,
+      "step": 0.05,
+      "advanced": true,
+      "label": {
+        "de": "Turbo-Stärke",
+        "en": "Turbo strength"
+      },
+      "hint": {
+        "de": "Unter 1 dämpft den Kontrast, kostet etwas Schärfe.",
+        "en": "Below 1 softens the contrast at some cost of sharpness."
+      }
+    },
+    "seed": {
+      "node": "IN_SEED",
+      "field": "noise_seed",
+      "type": "int",
+      "random": true,
+      "min": 0,
+      "max": 4294967295,
+      "label": "Seed",
+      "advanced": true
+    },
+    "size": {
+      "node": "IN_ASPECT",
+      "field": "megapixels",
+      "type": "float",
+      "default": 1,
+      "min": 0.1,
+      "max": 1,
+      "hidden": true,
+      "fit": {
+        "from": "aspect",
+        "area": 1032192
+      }
+    }
+  },
+  "refs": {
+    "max": 8,
+    "token": "<Subject {n}>",
+    "maxPixels": 2000000,
+    "targets": [
+      {
+        "node": "IN_GEN",
+        "prefix": "ref_images.ref_image_",
+        "start": 1
+      }
+    ],
+    "lines": [
+      {
+        "node": "IN_SUBJECTS",
+        "text": "<Subject {n}> is the main subject of <Picture {n}>, with all its visible features."
+      },
+      {
+        "node": "IN_RETAIN",
+        "text": "<Subject {n}> (appears in [Shot 1]): fully_preserved - appearance, clothing, shape, colours and materials are retained."
+      }
+    ]
+  },
+  "outputs": {
+    "image": {
+      "node": "OUT_IMAGE"
+    },
+    "video": {
+      "node": "OUT_VIDEO"
+    }
+  }
+}

@@ -2,18 +2,21 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import sharp from 'sharp';
-import type { GenerateRequest, Health, ImageSource, InputSpec, MemoryStats, ParamValue, QueueItem } from '@brennglas/shared';
-import { probe, sourceFrame, stereoSource } from './clips.ts';
+import { afterSize, CHAIN_MAX } from '@brennglas/shared';
+import type { After, ChainRequest, GenerateRequest, Health, ImageSource, InputSpec, MemoryStats, ParamValue, QueueItem } from '@brennglas/shared';
+import { headClip, probe, sourceFrame, stereoSource, tailClip } from './clips.ts';
 import type { ComfyClient, ComfyMessage } from './comfy/client.ts';
-import { addRefs, applyLora, applyParams, defaultTrigger, dropInput, findNodeId, isSampler, samplerCount, type ApiNode, type Workflow } from './comfy/workflow.ts';
+import { addRefs, applyLora, applyParams, defaultTrigger, dropInput, findNodeId, isSampler, refLines, samplerCount, type ApiNode, type Workflow } from './comfy/workflow.ts';
 import { fitParams } from './fit-size.ts';
 import { gpuLoad } from './gpu.ts';
 import {
-  finishDone, finishError, getFigure, getRow, insertGeneration, listUnfinished, refsOf, setComfyId, setStatus, toApi, type DB,
+  finishDone, finishError, getFigure, getRow, insertGeneration, listUnfinished, refsOf, setComfyId, setStatus, toApi, type DB, type GenRow,
 } from './db.ts';
+import type { Join, ShotEdit } from './concat-plan.ts';
 import { broadcast } from './events.ts';
+import { CHAIN_FADE, dropCut, extendFilm, filmMeta, filmShots, renderCut } from './film.ts';
 import { blankPng, finishSheet, scenePrompt } from './figures.ts';
-import { contentHash, inputPaths, refForComfy, refPixels, saveInput, saveOutput } from './images.ts';
+import { contentHash, cropTo, inputPaths, refForComfy, refPixels, saveInput, saveOutput } from './images.ts';
 import { blendTile, limitFor, marginBox, queueTotal, stage1For, TILE_MARGIN, tileGrid } from './upscale-plan.ts';
 import { videoFitError, videoInputPath } from './video-input.ts';
 
@@ -21,6 +24,9 @@ export class BadRequest extends Error {}
 
 /** Name nach Inhalt: dasselbe Bild in zehn Jobs liegt in ComfyUIs input-Ordner nur einmal. */
 const comfyName = (data: Buffer) => `brennglas_${contentHash(data).slice(0, 20)}.png`;
+
+/** Kürzestes Referenzvideo in s, laut Node ist H3 auf 2–15 s trainiert. */
+const REF_MIN = 2;
 
 interface Active {
   id: string;
@@ -59,12 +65,18 @@ export class Jobs {
   /** prompt_id des zuletzt gemeldeten Schritts – Vorschaubilder tragen keine eigene. */
   private livePid: string | null = null;
   private readonly submitting = new Set<string>();
+  /** Filme, an denen ffmpeg gerade arbeitet, mit ihren Clips – auch noch nach dem Abbrechen. */
+  private readonly joining = new Map<string, string[]>();
+  /** Ketten, die gerade eingereiht werden: ein laufendes Stück bricht erst nach seinem Schritt ab, bis dahin kämen die übrigen hinterher. */
+  private readonly chains = new Map<string, { stopped: boolean }>();
   private readonly tiled = new Map<string, TiledRun>();
   /** Kachel-Jobs nacheinander: jeder hält ein Ergebnis bis 16k im Speicher. */
   private tileChain: Promise<void> = Promise.resolve();
   /** Weitere Backend-Warteschlangen (Video), die nur ihren laufenden Prompt in ComfyUI haben. */
   private readonly ownQueues: Array<() => { jobs: number; pids: string[] }> = [];
   private queueSeq = 0;
+  /** „Danach“ an einem Video rechnet die Video-Strecke (video.ts). */
+  private videoAfter: ((id: string, sourceId: string, after: After) => void) | null = null;
   private readonly db: DB;
   private readonly comfy: ComfyClient;
   private readonly workflows: Map<string, Workflow>;
@@ -98,13 +110,14 @@ export class Jobs {
   }
 
   /** meta: Angaben nur für die Galerie und das Nachbearbeiten (Figurenblatt), nicht für den Graphen. */
-  async create(req: GenerateRequest, meta: Record<string, ParamValue> = {}): Promise<string> {
+  async create(req: GenerateRequest, meta: Record<string, ParamValue> = {}, id: string = randomUUID()): Promise<string> {
     const wf = this.workflows.get(req.workflow);
     if (!wf) throw new BadRequest(`Unknown workflow ${req.workflow}`);
     if (wf.map.kind === 'video') throw new BadRequest(`${req.workflow} runs as a video job`);
     if (wf.map.kind === 'text') throw new BadRequest(`${req.workflow} returns text, use /api/enhance`);
     const block = this.licenseBlock(req.workflow);
     if (block) throw new BadRequest(block);
+    if (req.after) meta = { ...meta, ...this.afterMeta(wf, req.after) };
     const imageKey = Object.entries(wf.map.inputs).find(([, s]) => s.type === 'image')?.[0];
     const prompt = req.prompt?.trim() ?? '';
     const params: Record<string, ParamValue> = { ...req.params };
@@ -124,10 +137,12 @@ export class Jobs {
     if (!imageKey && sources.length > 0) throw new BadRequest(`${req.workflow} takes no images`);
     const [input, ...refs] = sources.map((s, i) => this.resolveSource(s, i === 0));
     // Video-Felder (Layout zu Video): Wert bleibt die ID, ComfyUI bekommt die Datei
-    const videos = Object.entries(wf.map.inputs).filter(([, s]) => s.type === 'video').map(([key]) => {
+    const videoFields = Object.entries(wf.map.inputs).filter(([, s]) => s.type === 'video');
+    const absent = videoFields.filter(([key, s]) => s.optional && !params[key]);
+    const videos = videoFields.filter((f) => !absent.includes(f)).map(([key]) => {
       try {
         const rel = videoInputPath(params[key], (vid) => getRow(this.db, vid)?.video_path ?? null, (r) => existsSync(join(this.dataDir, r)));
-        return { key, value: String(params[key]), rel };
+        return { key, value: String(params[key]), rel, clip: null as (() => Promise<Buffer>) | null };
       } catch (e) {
         throw new BadRequest(`${key}: ${(e as Error).message}`);
       }
@@ -138,10 +153,23 @@ export class Jobs {
       const info = await probe(join(this.dataDir, v.rel)).catch((e: Error) => { throw new BadRequest(`${v.key}: ${e.message}`); });
       // Start-Frames zählen in der Bildrate der Quelle; der Graph rechnet daraus die Sekunde für den Loader
       for (const k of fpsKeys) params[k] = info.fps;
+      for (const [k, s] of Object.entries(wf.map.inputs)) if (s.soundOf === v.key) params[k] = info.channels > 0;
+      const file = join(this.dataDir, v.rel);
+      const { tail, head } = wf.map.inputs[v.key] ?? {};
+      if (tail) {
+        if (Math.round(info.duration * 24) < tail) throw new BadRequest(`${v.key}: the video is too short to continue, it needs at least ${(tail / 24).toFixed(1)} s`);
+        v.clip = () => tailClip(file, tail, info);
+        continue;
+      }
       const why = cover ? videoFitError(v.key, cover, (k) => params[k] ?? wf.map.inputs[k]?.default, info) : null;
       if (why) throw new BadRequest(why);
-      if (info.channels > 2) v.rel = await stereoSource(this.dataDir, v.rel).catch((e: Error) => { throw new BadRequest(`${v.key}: ${e.message}`); });
+      if (head) {
+        if (info.duration < REF_MIN) throw new BadRequest(`${v.key}: a reference video needs at least ${REF_MIN} s`);
+        v.clip = () => headClip(file, Number(params[head] ?? wf.map.inputs[head]?.default), info);
+      } else if (info.channels > 2) v.rel = await stereoSource(this.dataDir, v.rel).catch((e: Error) => { throw new BadRequest(`${v.key}: ${e.message}`); });
     }
+    for (const [key] of absent) params[key] = 'fehlt.mp4'; // fällt gleich samt Node wieder heraus
+    for (const [k, s] of Object.entries(wf.map.inputs)) if (s.givenOf) params[k] = videos.some((v) => v.key === s.givenOf);
     const min = wf.map.refs?.min ?? 0;
     if (refs.length < min) throw new BadRequest(min === 1 ? 'Second image missing' : `At least ${min + 1} images needed`);
     if (imageKey) params[imageKey] = 'pruefung.png';
@@ -176,14 +204,13 @@ export class Jobs {
       else if (Number(params[sizeKey]) > limit) throw new BadRequest(`At most ${limit} px for this image (${spec.maxFactor}× its long edge)`);
     }
 
-    const id = randomUUID();
     if (imageKey && input) {
       const main = readFileSync(join(this.dataDir, input.path));
       params[imageKey] = await this.comfy.uploadImage(main, comfyName(main));
     }
     for (const v of videos) {
-      const data = readFileSync(join(this.dataDir, v.rel));
-      params[v.key] = await this.comfy.uploadImage(data, `brennglas_${contentHash(data).slice(0, 20)}${extname(v.rel)}`);
+      const data = v.clip ? await v.clip() : readFileSync(join(this.dataDir, v.rel));
+      params[v.key] = await this.comfy.uploadImage(data, `brennglas_${contentHash(data).slice(0, 20)}${v.clip ? '.mkv' : extname(v.rel)}`);
     }
     const refNames: string[] = [];
     const perRef = refPixels(wf.map.refs, refs.length);
@@ -193,12 +220,20 @@ export class Jobs {
     }
     const applied = applyParams(wf, params);
     addRefs(applied.graph, wf.map, refNames);
+    refLines(applied.graph, wf.map, sources.length);
+    for (const [key, s] of absent) { dropInput(applied.graph, s.node); delete applied.values[key]; }
+    // Weiterführen aus der Galerie: Video und Fortsetzung werden ein Film; ein hochgeladenes Video hat keinen Eintrag, den der Schnitt öffnen könnte
+    const before = videos.filter((v) => wf.map.inputs[v.key]?.tail).map((v) => getRow(this.db, v.value))[0];
+    if (before) {
+      const film = extendFilm(toApi(before), id, (x) => getRow(this.db, x)?.status === 'done');
+      meta = { ...meta, ...filmMeta(randomUUID(), film.shots, film.edits, film.joins) };
+    }
     applyLora(applied.graph);
     insertGeneration(this.db, {
       id, workflow: req.workflow, prompt,
       params: { ...(scene ? { ...applied.values, ...scene.params } : applied.values), ...Object.fromEntries(videos.map((v) => [v.key, v.value])), ...meta },
       // Szene: Bild 1 ist nur die leere Fläche – kein Vorher-Bild, keine Kette
-      parentId: scene ? null : input?.parentId ?? null,
+      parentId: scene ? null : input?.parentId ?? before?.id ?? null,
       inputPath: scene ? null : input?.path ?? null, inputPreviewPath: scene ? null : input?.preview ?? null,
       refs: refs.map(({ path, preview }) => ({ path, preview })),
       series: series ? { id: series.id, index: series.index, size: series.size } : null,
@@ -212,6 +247,7 @@ export class Jobs {
     this.submitting.add(id);
     try {
       const pid = await this.comfy.queuePrompt(applied.graph, true);
+      if (this.gone(id)) { await this.takeBack(pid); return id; } // abgebrochen, während der Auftrag unterwegs war
       setComfyId(this.db, id, pid);
       this.active.set(pid, { id, workflow: req.workflow, startedAt: Date.now(), running: false, stage: null, pass: 0 });
       // Ein komplett gecachter Graph ist fertig, bevor wir die prompt_id kennen – einmal nachsehen.
@@ -226,6 +262,177 @@ export class Jobs {
     }
     broadcast({ type: 'status', id, status: 'queued' });
     return id;
+  }
+
+  /** Bilderkette: je Bildpaar ein Auftrag mit Start- und Endbild. Alles wird geprüft, bevor der erste in die Warteschlange geht. */
+  async createChain({ workflow, images: raw, clips, params = {}, after }: ChainRequest): Promise<{ ids: string[]; filmId: string | null }> {
+    const wf = this.workflows.get(workflow);
+    if (!wf?.map.outputs.video || wf.map.refs?.min !== 1 || wf.map.refs.max !== 1) throw new BadRequest(`${workflow} does not take a first and a last frame`);
+    if (raw.length < 2 || raw.length > CHAIN_MAX) throw new BadRequest(`An image chain needs 2 to ${CHAIN_MAX} images`);
+    if (clips.length !== raw.length - 1) throw new BadRequest(`clips needs ${raw.length - 1} entries, one per pair of images`);
+    const images = await this.materialize(raw);
+    const files = images.map((s) => join(this.dataDir, this.resolveSource(s, false).path));
+    const imageKey = Object.entries(wf.map.inputs).find(([, s]) => s.type === 'image')?.[0] ?? 'image';
+    const jobs = clips.map(({ prompt, duration }, i) => {
+      if (!prompt.trim()) throw new BadRequest(`Prompt missing for images ${i + 1} and ${i + 2}`);
+      const own = { ...params, ...(duration === undefined ? {} : { duration }) };
+      try {
+        applyParams(wf, { ...own, prompt, [imageKey]: 'pruefung.png' });
+      } catch (e) {
+        throw new BadRequest(`Images ${i + 1} and ${i + 2}: ${(e as Error).message}`);
+      }
+      return { workflow, prompt, params: own };
+    });
+    if (!(Number(params.aspect) > 0)) await this.sameShape(images, files);
+    const [first] = jobs;
+    if (first && jobs.length === 1) return { ids: [await this.create({ ...first, images, ...(after ? { after } : {}) })], filmId: null };
+    const ids = jobs.map(() => randomUUID());
+    const filmId = randomUUID();
+    const meta = { ...(after ? this.afterMeta(wf, after) : {}), ...filmMeta(filmId, ids, ids.map(() => ({})), ids.slice(1).map(() => ({ duration: CHAIN_FADE }))) };
+    const chain = { stopped: false };
+    this.chains.set(filmId, chain);
+    try {
+      for (const [i, job] of jobs.entries()) {
+        try {
+          await this.create({ ...job, images: images.slice(i, i + 2), series: { id: filmId, index: i + 1, size: ids.length } }, meta, ids[i]);
+        } catch (e) {
+          if (i) await this.cancel(ids[i - 1] as string).catch(() => {});
+          throw e;
+        }
+        // Abgebrochen, während die übrigen noch hochgeladen wurden: ohne dieses Stück gäbe es keinen Film mehr
+        if (chain.stopped || ids.slice(0, i + 1).some((x) => this.gone(x))) {
+          await this.cancel(ids[i] as string).catch(() => {});
+          return { ids: ids.slice(0, i + 1), filmId: null };
+        }
+      }
+    } finally {
+      this.chains.delete(filmId);
+    }
+    return { ids, filmId };
+  }
+
+  private gone(id: string): boolean {
+    const status = getRow(this.db, id)?.status;
+    return status === undefined || status === 'cancelled';
+  }
+
+  private async takeBack(pid: string): Promise<void> {
+    const q = await this.comfy.queue();
+    if (q.running.includes(pid)) await this.comfy.interrupt(pid);
+    else await this.comfy.deleteFromQueue(pid);
+  }
+
+  /** Ohne festes Format gilt das des ersten Bilds für alle, sonst wechselte der Film mit jedem Stück die Form. */
+  private async sameShape(images: ImageSource[], files: string[]): Promise<void> {
+    const sizes = await Promise.all(files.map(async (f) => { const m = await sharp(f, { limitInputPixels: false }).metadata(); return { w: m.width ?? 0, h: m.height ?? 0 }; }));
+    const a = sizes[0] as { w: number; h: number };
+    for (const [i, b] of sizes.entries()) {
+      if (a.w * b.h !== a.h * b.w) images[i] = { kind: 'upload', id: (await saveInput(this.dataDir, await cropTo(files[i] as string, a.w, a.h))).inputId };
+    }
+  }
+
+  /** Letztes Stück fertig: Film als Schnitt in die Galerie, dort lässt er sich im Schnitt öffnen. Fehlt ein Stück, bleibt es bei den Stücken. */
+  private startFilm(row: GenRow): void {
+    const { filmId: id, filmEdits, filmJoins, afterId, afterUpscale, afterInterp, ...params } = toApi(row).params;
+    const shots = filmShots(params);
+    if (typeof id !== 'string' || getRow(this.db, id) || shots.some((x) => getRow(this.db, x)?.status !== 'done')) return;
+    insertGeneration(this.db, {
+      id, workflow: 'concat', prompt: `Schnitt aus ${shots.length} Shots`, parentId: shots[0] ?? null,
+      params: {
+        shots: shots.join(','), fade: 0, format: 'mp4', edits: String(filmEdits), joins: String(filmJoins), film: true,
+        ...(afterId === undefined ? {} : { afterId }), ...(afterUpscale === undefined ? {} : { afterUpscale }), ...(afterInterp === undefined ? {} : { afterInterp }),
+      },
+    });
+    void this.renderFilm(id);
+  }
+
+  private async renderFilm(id: string): Promise<void> {
+    const row = getRow(this.db, id);
+    // recover() arbeitet eine ältere Liste ab: ein inzwischen fertiger Film darf nicht noch einmal anlaufen
+    if (!row || (row.status !== 'queued' && row.status !== 'running') || this.joining.has(id)) return;
+    this.joining.set(id, String(toApi(row).params.shots).split(','));
+    const started = Date.now();
+    try {
+      setStatus(this.db, id, 'running');
+      broadcast({ type: 'status', id, status: 'running' });
+      const p = toApi(row).params;
+      const files = String(p.shots).split(',').map((x) => {
+        const rel = getRow(this.db, x)?.video_path;
+        if (!rel || !existsSync(join(this.dataDir, rel))) throw new Error('A clip of this film no longer exists');
+        return join(this.dataDir, rel);
+      });
+      const saved = await renderCut(this.dataDir, id, files, {
+        fade: 0, format: 'mp4', edits: JSON.parse(String(p.edits)) as ShotEdit[], joins: JSON.parse(String(p.joins)) as Join[],
+      });
+      if (getRow(this.db, id)?.status !== 'running') return dropCut(this.dataDir, id); // inzwischen abgebrochen
+      finishDone(this.db, id, { ...saved, expandedPrompt: null, durationMs: Date.now() - started });
+      const done = getRow(this.db, id);
+      if (!done) return;
+      broadcast({ type: 'done', generation: toApi(done) });
+      void this.startAfter(done);
+    } catch (e) {
+      dropCut(this.dataDir, id);
+      const error = (e as Error).message;
+      finishError(this.db, id, error);
+      broadcast({ type: 'error', id, error });
+      broadcast({ type: 'status', id, status: 'error' });
+    } finally {
+      this.joining.delete(id);
+    }
+  }
+
+  /** Ein Film braucht dieses Video noch: er wird gerade gefügt, oder ein Stück davon rechnet noch. */
+  uses(id: string): boolean {
+    const open = listUnfinished(this.db).map((r) => { const p = toApi(r).params; return r.workflow === 'concat' ? String(p.shots).split(',') : filmShots(p); });
+    return [...open, ...this.joining.values()].some((shots) => shots.includes(id));
+  }
+
+  /** „Danach“ schon beim Absenden prüfen, nicht erst nach Minuten. Die ID des Folge-Jobs steht fest: so entsteht er genau einmal, und die Oberfläche kennt ihn. */
+  private afterMeta(wf: Workflow, { upscale, interp }: After): Record<string, ParamValue> {
+    if (!upscale && !interp) return {};
+    const video = !!wf.map.outputs.video;
+    const map = (name: string) => this.workflows.get(name)?.map;
+    // Ein Hochskalierer selbst: in Kacheln endet er nicht über finish(), der Folge-Job käme nie
+    if (wf.map.scale || (!video && !wf.map.outputs.image)) throw new BadRequest(`${wf.map.name} has no result to work on afterwards`);
+    if (upscale && !(map(upscale)?.scale && (map(upscale)?.kind === 'video') === video)) throw new BadRequest(`after.upscale: ${upscale} does not upscale ${video ? 'videos' : 'images'}`);
+    if (interp && !(video && map(interp)?.kind === 'video' && map(interp)?.inputs.multiplier)) throw new BadRequest(`after.interp: ${interp} cannot interpolate this result`);
+    for (const name of [upscale, interp]) {
+      const block = name ? this.licenseBlock(name) : null;
+      if (block) throw new BadRequest(block);
+    }
+    return { afterId: randomUUID(), ...(upscale ? { afterUpscale: upscale } : {}), ...(interp ? { afterInterp: interp } : {}) };
+  }
+
+  onVideoAfter(fn: (id: string, sourceId: string, after: After) => void): void {
+    this.videoAfter = fn;
+  }
+
+  /** „Danach“ anstoßen, im Server: der Tab kann längst zu sein. Ein Fehler wird ein gescheiterter Eintrag, das Original bleibt fertig. */
+  private async startAfter(row: GenRow): Promise<void> {
+    const { afterId: id, afterUpscale, afterInterp } = toApi(row).params;
+    const upscale = typeof afterUpscale === 'string' ? afterUpscale : undefined;
+    const interp = typeof afterInterp === 'string' ? afterInterp : undefined;
+    if (typeof id !== 'string' || getRow(this.db, id)) return;
+    try {
+      if (row.video_path) {
+        if (!this.videoAfter) throw new Error('No video workflows loaded');
+        return this.videoAfter(id, row.id, { ...(upscale ? { upscale } : {}), ...(interp ? { interp } : {}) });
+      }
+      const map = this.workflows.get(upscale ?? '')?.map;
+      if (!upscale || !map) throw new Error(`Workflow ${String(upscale)} no longer exists`);
+      const spec = map.inputs.target;
+      const edge = Math.max(row.width ?? 0, row.height ?? 0);
+      const target: Record<string, ParamValue> = spec ? { target: afterSize(edge, map.scale ?? 1, { default: Number(spec.default), max: spec.max ?? Infinity }) } : {};
+      await this.create({ workflow: upscale, params: target, images: [{ kind: 'output', id: row.id }] }, {}, id);
+    } catch (e) {
+      const error = (e as Error).message;
+      // create hat den Fehler schon eingetragen und gemeldet, oder das Original ist inzwischen gelöscht
+      if (getRow(this.db, id) || !getRow(this.db, row.id)) return;
+      insertGeneration(this.db, { id, workflow: upscale ?? interp ?? row.workflow, prompt: row.prompt, params: {}, parentId: row.id });
+      finishError(this.db, id, error);
+      broadcast({ type: 'error', id, error });
+      broadcast({ type: 'status', id, status: 'error' });
+    }
   }
 
   /** Datei zu einer Bildquelle. Die Kette (parentId) zählt nur für das Hauptbild, nicht für Referenzen. */
@@ -370,8 +577,21 @@ export class Jobs {
     return id;
   }
 
-  /** Wartend: aus der ComfyUI-Queue nehmen. Laufend: unterbrechen, execution_interrupted schließt ab. */
+  /** Bilderkette: ohne dieses Stück gibt es keinen Film, die übrigen offenen fallen mit weg. Wartende zuerst, sonst liefe gleich das nächste an. */
   async cancel(id: string): Promise<void> {
+    const row = getRow(this.db, id);
+    const open = (r: GenRow | undefined): r is GenRow => r?.status === 'queued' || r?.status === 'running';
+    const chain = this.chains.get(String(row && toApi(row).params.filmId));
+    if (chain) chain.stopped = true;
+    const others = row ? filmShots(toApi(row).params).filter((x) => x !== id).map((x) => getRow(this.db, x)).filter(open) : [];
+    if (!open(row)) return this.cancelOne(id);
+    for (const r of [...others, row].sort((a, b) => Number(a.status === 'running') - Number(b.status === 'running'))) {
+      await this.cancelOne(r.id).catch((e: unknown) => { if (r.id === id) throw e; }); // ein Nachbar kann inzwischen fertig sein
+    }
+  }
+
+  /** Wartend: aus der ComfyUI-Queue nehmen. Laufend: unterbrechen, execution_interrupted schließt ab. */
+  private async cancelOne(id: string): Promise<void> {
     const row = getRow(this.db, id);
     if (!row) throw new BadRequest('Not found');
     if (row.status !== 'queued' && row.status !== 'running') throw new BadRequest('Job is no longer running');
@@ -701,10 +921,17 @@ export class Jobs {
       const saved = await saveOutput(this.dataDir, job.id, await this.sheetOutput(job.id, await this.comfy.view(img)));
       const cap = wf.map.outputs.expandedPrompt;
       const text = cap ? entry.outputs[findNodeId(wf.api, cap.node)]?.text?.[0] : undefined;
+      // Abgebrochen, während das Ergebnis geholt wurde: sonst wäre es doch fertig, und „Danach“ liefe an
+      if (!this.active.has(pid)) return dropCut(this.dataDir, job.id, videoPath ? extname(videoPath).slice(1) : undefined);
       finishDone(this.db, job.id, { ...saved, videoPath, expandedPrompt: text ?? null, durationMs: Date.now() - job.startedAt });
       this.active.delete(pid);
       const row = getRow(this.db, job.id);
-      if (row) broadcast({ type: 'done', generation: toApi(row) });
+      if (row) {
+        broadcast({ type: 'done', generation: toApi(row) });
+        // grenze: endet das Backend genau hier, entfällt der Folge-Job; beim Start nachholen, falls das vorkommt
+        if (toApi(row).params.filmId === undefined) void this.startAfter(row);
+        else this.startFilm(row);
+      }
     } catch (e) {
       this.fail(pid, `Result not saved: ${(e as Error).message}`);
     } finally {
@@ -741,7 +968,12 @@ export class Jobs {
     const q = await this.comfy.queue();
     const queued = new Set([...q.running, ...q.pending]);
     for (const r of listUnfinished(this.db)) {
-      if (this.submitting.has(r.id) || this.tiled.has(r.id) || this.workflows.get(r.workflow)?.map.kind === 'video') continue;
+      if (this.submitting.has(r.id) || this.joining.has(r.id) || this.tiled.has(r.id) || this.workflows.get(r.workflow)?.map.kind === 'video') continue;
+      if (r.workflow === 'concat') {
+        // Film aus Stücken, beim Beenden des Backends unterbrochen: die Clips liegen alle da
+        void this.renderFilm(r.id);
+        continue;
+      }
       if (!r.comfy_prompt_id && this.workflows.get(r.workflow)?.map.tiles) {
         // Kachel-Job aus einem früheren Backend-Lauf: die Zwischenstände lagen nur im Speicher
         finishError(this.db, r.id, 'Interrupted – start the upscale again');

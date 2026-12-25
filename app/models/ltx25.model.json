@@ -2,13 +2,18 @@
   "id": "ltx25",
   "name": "LTX-2.5 22B",
   "short": "LTX 2.5",
+  "brief": {
+    "de": "Mit Ton · 3–10 s · bis 1080p",
+    "en": "With sound · 3–10 s · up to 1080p"
+  },
   "vendor": "Lightricks",
   "order": 6,
   "recommended": true,
   "modes": {
     "t2v": "ltx25-t2v",
     "i2v": "ltx25-i2v",
-    "flf2v": "ltx25-flf2v"
+    "flf2v": "ltx25-flf2v",
+    "extend": "ltx25-extend"
   },
   "license": {
     "name": "LTX-2.x Community License",
@@ -22,7 +27,8 @@
   "bench": {
     "stage": "720p·5s",
     "speed": {
-      "i2v": 4.3
+      "i2v": 4.3,
+      "flf2v": 5.9
     },
     "basis": {
       "de": "720p, 5 s; 1080p ~2 min",

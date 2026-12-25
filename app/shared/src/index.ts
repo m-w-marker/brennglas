@@ -37,7 +37,7 @@ export interface FieldSpec {
   loras?: string;
   /** Trigger-Wort je Option; das Backend hängt es an den Prompt, solange die LoRA an ist. */
   triggers?: Record<string, string>;
-  /** Nur sichtbar, solange dieses Bool-Feld an ist. */
+  /** Nur sichtbar, solange dieses Bool-Feld an ist bzw. dieses Video-Feld ein Video hat. */
   showIf?: string;
   /** Wird beim Wechsel dieses Felds (einer LoRA-Auswahl) mit deren Trigger vorbelegt. */
   fillFrom?: string;
@@ -50,6 +50,14 @@ export interface FieldSpec {
   frameTo?: string;
   /** Verborgen: Bildrate dieses Video-Felds, setzt das Backend vor dem Rechnen. */
   fpsOf?: string;
+  /** Nur an Video-Feldern: in den Graphen geht nur das Ende, so viele Bilder in 24 fps samt Ton (Weiterführen). */
+  tail?: number;
+  /** Nur an Video-Feldern: in den Graphen geht der Anfang, so lang wie dieses Feld (Sekunden) samt Reserve, in 24 fps (Referenz). */
+  head?: string;
+  /** Verborgen: hat dieses Video-Feld Ton? Setzt das Backend vor dem Rechnen. */
+  soundOf?: string;
+  /** Verborgen: ist dieses optionale Video-Feld belegt? Setzt das Backend. */
+  givenOf?: string;
   /** Verborgen: Megapixel des Größen-Nodes, setzt das Backend (→ fit-size.ts). */
   fit?: SizeFit;
 }
@@ -106,6 +114,8 @@ export interface RefSpec {
   maxPixels?: number;
   /** Alle Referenzen zusammen höchstens so viele Pixel; viele Referenzen werden je kleiner (KV-Cache wächst mit der Summe). */
   totalPixels?: number;
+  /** Textzeile je Bild ({n} ab 1, das Hauptbild zählt mit), das Backend schreibt sie in diese Nodes. */
+  lines?: { node: string; text: string }[];
   /** Je Ziel-Node: Feld = prefix + (start + i), z. B. images.image_2 – oder ein festes Feld bei max 1. */
   targets: ({ node: string; prefix: string; start: number } | { node: string; field: string })[];
 }
@@ -126,9 +136,12 @@ export interface WorkflowMap {
   blocks?: { budget: number; context: number; step?: number };
   /** Bild-Hochskalieren: Ziel über `above` px läuft zweistufig in Kacheln (→ plan_upscaler_neu Phase 4). */
   tiles?: { above: number };
+  /** Nur Hochskalierer: Vergrößerung, die das Modell selbst leistet; macht den Workflow unter „Danach“ wählbar (→ plan_video_workflows Phase 1). */
+  scale?: number;
 }
 
-export type Mode = 't2i' | 'edit' | 'upscale' | 'video' | 't2v' | 'i2v' | 'flf2v' | 'l2v' | 'v2v' | 'prompt' | 'cutout' | 'interp';
+/** chain (Bilderkette) steht in keiner Modell-Datei: sie ergibt sich aus flf2v, je Bildpaar ein Auftrag. */
+export type Mode = 't2i' | 'edit' | 'upscale' | 'video' | 't2v' | 'i2v' | 'flf2v' | 'chain' | 'extend' | 'l2v' | 'v2v' | 'r2v' | 'prompt' | 'cutout' | 'interp';
 
 export interface ModelLicense {
   name: string;
@@ -155,6 +168,12 @@ export interface ModelSpec {
   modes: Partial<Record<Mode, string>>;
   /** In Klammern hinter dem Namen im Dropdown: was das Modell ist, ein bis zwei Wörter. */
   hint?: Text;
+  /** Steckbrief auf der Karte im Menü: was es kann, in wenigen Worten; fehlt er, stehen dort hint und note. */
+  brief?: Text;
+  /** Ein Satz unter der Auswahl des Hochskalierers: worauf man achten muss. */
+  note?: Text;
+  /** Nur Videomodelle: Bildrate und Fläche (MP) der Clips, wo das Formular sie nicht nennt; sonst 24 fps und die gewählte Größe. */
+  clip?: { fps?: number; mp?: number };
   /** Erkennung eigener LoRAs: ein Schlüssel passt auf key (RegExp), seine lora_A/down-Matrix ist width breit. */
   lora?: { key: string; width: number };
   license: ModelLicense;
@@ -196,6 +215,8 @@ export interface ModelBench {
   stage?: string;
   /** Woran der Faktor gemessen ist, wenn nicht 2 MP (Video: Auflösung, Länge). */
   basis?: Text;
+  /** Video-Jobs: Frames und Quellfläche (MP), für die speed gilt; die Zeit wächst mit beiden. */
+  clip?: { frames: number; mp: number };
   /** Empfohlener Arbeitsspeicher für 12–16-GB-Karten. */
   ramGB: number;
   /** Aus gemessener RAM-Belegung abgeleitet (plan_installer.md Phase 4); fehlt = Schätzung ohne Messung. */
@@ -243,6 +264,8 @@ export interface WorkflowInfo {
   /** Höchstzahl der Referenzbilder zusätzlich zum Hauptbild. */
   refs: number;
   refToken?: string;
+  /** Nur Hochskalierer, s. WorkflowMap.scale. */
+  scale?: number;
 }
 
 export type GenStatus = 'queued' | 'running' | 'done' | 'error' | 'cancelled';
@@ -293,6 +316,48 @@ export interface GenerateRequest {
   figures?: string[];
   /** Seitenverhältnis der Szene (Breite/Höhe), nur mit figures; Standard 16:9. */
   aspect?: number;
+  after?: After;
+}
+
+/** „Danach“: Workflows, die der Server am fertigen Ergebnis rechnet – erst hochskalieren, dann Zwischenbilder (nur Video).
+ *  Ein eigener Galerie-Eintrag, das Original bleibt; dessen params nennen ihn als afterId. → plan_video_workflows Phase 1 */
+export interface After {
+  upscale?: string;
+  interp?: string;
+}
+
+/** Bilderkette: je Bildpaar ein Stück mit Start- und Endbild, am Ende fügt der Server sie zu einem Film. → plan_video_workflows Phase 3 */
+export interface ChainRequest {
+  /** Workflow mit Start- und Endbild. */
+  workflow: string;
+  images: ImageSource[];
+  /** Ein Eintrag je Bildpaar, in der Reihenfolge der Bilder. */
+  clips: { prompt: string; duration?: number }[];
+  /** Für alle Stücke gleich. */
+  params?: Record<string, ParamValue>;
+  /** Gilt für den Film, nicht für jedes Stück. */
+  after?: After;
+}
+
+export const CHAIN_MAX = 12;
+
+/** Prompt eines Stücks: erst, was dort passiert, dann was für alle gilt (Ort, Licht, Stil). */
+export function chainPrompt(own: string, common: string): string {
+  const [a, b] = [own.trim(), common.trim()];
+  return a && b ? `${/[.!?…]$/.test(a) ? a : `${a}.`} ${b}` : a || b;
+}
+
+/** Bildrate, auf die „Danach“ kommt, und längste Kante eines so hochskalierten Videos. */
+export const AFTER_FPS = 48;
+export const AFTER_EDGE = 3840;
+
+/** Faktor der Bildrate (24 → 2, 16 → 3); 1 = schon flüssig genug. */
+export const afterFactor = (fps: number): number => Math.min(8, Math.max(1, Math.round(AFTER_FPS / fps)));
+
+/** Lange Kante der Fassung, nie über das hinaus, was das Modell selbst vergrößert. image: Vorgabe und Grenze des Bild-Hochskalierers, große Bilder 2×. */
+export function afterSize(edge: number, scale: number, image?: { default: number; max: number }): number {
+  const most = Math.round(edge * scale);
+  return image ? Math.min(most, image.max, Math.max(image.default, 2 * edge)) : Math.max(edge, Math.min(most, AFTER_EDGE));
 }
 
 /** upload: POST /api/upload · output: Ergebnis eines Jobs (Kette), bei einem Video Frame `frame` (Standard 0, gezählt wie Start bei Video zu Video) ·

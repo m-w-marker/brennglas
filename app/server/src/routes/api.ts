@@ -7,12 +7,13 @@ import { pipeline } from 'node:stream/promises';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import sharp from 'sharp';
 import { AUDIO_NAME, CUT_ASPECTS, FX_KINDS, fxActive, GAP_MIN, PROJECT_KINDS, type ProjectKind, gradeActive, parseAudio, parseEffect, parseFrame, parseText, STILL_MAX, STILL_MIN, STILL_MOTIONS, type CutAspect, type StillMotion, MAX_EXTRA_VIEWS, parseClipGrade, parseEditProject, parseGrade, SHEET_IMPORT, sheetTemplateDefault, uploadedSheet } from '@brennglas/shared';
-import type { ClaudeConfig, FigureKind, FigureSheetRequest, GenerateRequest, ImageSource, ModelInfo, UploadResult, WorkflowInfo } from '@brennglas/shared';
+import type { After, ChainRequest, ClaudeConfig, FigureKind, FigureSheetRequest, GenerateRequest, ImageSource, ModelInfo, ParamValue, UploadResult, WorkflowInfo } from '@brennglas/shared';
 import type { Workflow } from '../comfy/workflow.ts';
 import { concatClips, frameAt, probe, sourceFrame, type ConcatOptions } from '../clips.ts';
+import { dropCut, renderCut } from '../film.ts';
 import { frameCount, saveVideoInput, videoInputPath } from '../video-input.ts';
 import { isVideoFile, videoStem } from '../video-plan.ts';
-import { PlanError, posterAt, TRANSITIONS, type CutFormat, type Join, type ShotEdit, type Transition } from '../concat-plan.ts';
+import { PlanError, TRANSITIONS, type CutFormat, type Join, type ShotEdit, type Transition } from '../concat-plan.ts';
 import {
   deleteFigure, deleteGeneration, figureUsing, finishDone, getChain, getFigure, getRow, insertFigure, insertGeneration, listFigures, listGenerations,
   licenseAcked, refsOf, setFavorite, setLicenseAck, toApi, durationStats, updateFigure, usedWorkflows, type DB,
@@ -92,6 +93,30 @@ export function parseImages(raw: unknown): ImageSource[] | undefined {
   });
 }
 
+/** „Danach“ aus fremden Daten; ob die Workflows passen, prüft Jobs.create. */
+export function parseAfter(raw: unknown): After | undefined {
+  if (raw === undefined) return undefined;
+  const a = raw as { upscale?: unknown; interp?: unknown } | null;
+  const name = (v: unknown) => v === undefined || typeof v === 'string';
+  if (!a || typeof a !== 'object' || !name(a.upscale) || !name(a.interp)) throw new BadRequest('after: { upscale?, interp? } with workflow names expected');
+  return { ...(a.upscale ? { upscale: a.upscale as string } : {}), ...(a.interp ? { interp: a.interp as string } : {}) };
+}
+
+/** Bilderkette aus fremden Daten; Zahl der Bilder, Felder und Längen prüft Jobs.createChain. */
+export function parseChain(body: Record<string, unknown>): ChainRequest {
+  if (typeof body.workflow !== 'string') throw new BadRequest('workflow is required');
+  const after = parseAfter(body.after);
+  const clips = (Array.isArray(body.clips) ? body.clips : []).map((x: unknown) => {
+    const c = x as { prompt?: unknown; duration?: unknown } | null;
+    if (typeof c?.prompt !== 'string' || !(c.duration === undefined || typeof c.duration === 'number')) throw new BadRequest('clips: [{ prompt, duration? }] expected, one per pair of images');
+    return { prompt: c.prompt, ...(c.duration === undefined ? {} : { duration: c.duration }) };
+  });
+  return {
+    workflow: body.workflow, images: parseImages(body.images) ?? [], clips, ...(after ? { after } : {}),
+    params: body.params && typeof body.params === 'object' ? (body.params as Record<string, ParamValue>) : {},
+  };
+}
+
 export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, models, loras, listFolder, dataDir }: Deps): void {
   app.addHook('onRequest', async (req, reply) => {
     if (!allowedHost(req.headers.host, config.host)) return reply.code(403).send({ error: 'Unknown host rejected' });
@@ -117,7 +142,7 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
     // Hängt ComfyUI, lädt die Seite nach 2 s trotzdem – mit der LoRA-Auswahl vom letzten Mal
     await Promise.race([loras.refresh(workflows.values()), new Promise((r) => setTimeout(r, 2000))]);
     return [...workflows.values()].map(({ map }) => ({
-      name: map.name, label: map.label, submit: map.submit, kind: map.kind, refs: map.refs?.max ?? 0, refToken: map.refs?.token,
+      name: map.name, label: map.label, submit: map.submit, kind: map.kind, refs: map.refs?.max ?? 0, refToken: map.refs?.token, scale: map.scale,
       inputs: { ...map.job, ...Object.fromEntries(Object.entries(map.inputs).filter(([, s]) => !s.hidden)) },
     }));
   });
@@ -218,14 +243,24 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
     try {
       if (video?.owns(body.workflow)) {
         if (body.figures?.length) return reply.code(400).send({ error: 'Video upscale cannot place figures in scenes' });
+        if (body.after) return reply.code(400).send({ error: 'after is only for generated images and videos' });
         return { id: video.create(body.workflow, params) };
       }
       const figures = Array.isArray(body.figures) ? body.figures.filter((x): x is string => typeof x === 'string') : undefined;
       const aspect = typeof body.aspect === 'number' ? body.aspect : undefined;
       const id = await jobs.create({
-        workflow: body.workflow, prompt: body.prompt, params, images: parseImages(body.images), series: body.series, figures, aspect,
+        workflow: body.workflow, prompt: body.prompt, params, images: parseImages(body.images), series: body.series, figures, aspect, after: parseAfter(body.after),
       });
       return { id };
+    } catch (e) {
+      return reply.code(e instanceof BadRequest ? 400 : 502).send({ error: (e as Error).message });
+    }
+  });
+
+  app.post('/api/chain', async (req, reply) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    try {
+      return await jobs.createChain(parseChain(body));
     } catch (e) {
       return reply.code(e instanceof BadRequest ? 400 : 502).send({ error: (e as Error).message });
     }
@@ -395,6 +430,8 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
     const row = getRow(db, id);
     if (!row) return reply.code(404).send({ error: 'Not found' });
     if (row.status === 'queued' || row.status === 'running') return reply.code(400).send({ error: 'Still running – cancel it first' });
+    if (jobs?.uses(id)) return reply.code(400).send({ error: 'The film it belongs to is still being rendered – cancel that first' });
+    if (video?.uses(id)) return reply.code(400).send({ error: 'Its upscaled or smoother version is still being rendered – cancel that first' });
     const figure = figureUsing(db, id);
     if (figure) return reply.code(400).send({ error: `Reference sheet of figure "${figure}" – delete the figure first` });
     // Ein Projekt nutzt den Eintrag: nur mit force (die Oberfläche fragt nach), das Projekt öffnet dann mit Lücke
@@ -725,12 +762,9 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
       }
     }
     const shots = ids.filter(Boolean);
-    const videoPath = `videos/${id}.${format}`;
     const started = Date.now();
     try {
-      mkdirSync(join(dataDir, 'videos'), { recursive: true });
-      const plan = await concatClips(files as string[], options, join(dataDir, videoPath));
-      const saved = await saveOutput(dataDir, id, await frameAt(join(dataDir, videoPath), posterAt(plan.shots.slice(0, files.length).map((s, i) => (edits?.[i]?.gap ? null : s)), plan.duration)));
+      const saved = await renderCut(dataDir, id, files as string[], options);
       const extra = [options.grade && 'Grading', !mute.music && (music || audio.length) && 'Musik', texts.length && 'Text', fxOn.length && 'Effekten', logo && 'Logo', endcard && 'Endkarte'].filter(Boolean).join(', ');
       insertGeneration(db, {
         id, workflow: 'concat', prompt: `Schnitt aus ${shots.length} Shot${shots.length === 1 ? '' : 's'}${extra ? ` mit ${extra}` : ''}`,
@@ -750,15 +784,12 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
         },
         parentId: shots[0] ?? null,
       });
-      finishDone(db, id, { ...saved, videoPath, expandedPrompt: null, durationMs: Date.now() - started });
+      finishDone(db, id, { ...saved, expandedPrompt: null, durationMs: Date.now() - started });
       const row = getRow(db, id);
       if (row) broadcast({ type: 'done', generation: toApi(row) });
       return row ? toApi(row) : { id };
     } catch (e) {
-      // Ohne Galerie-Eintrag fände niemand die Dateien wieder
-      if (!getRow(db, id)) {
-        for (const p of [videoPath, `images/${id}.png`, `previews/${id}.webp`, `thumbs/${id}.webp`]) rmSync(join(dataDir, p), { force: true });
-      }
+      if (!getRow(db, id)) dropCut(dataDir, id, format);
       return reply.code(e instanceof PlanError ? 400 : 502).send({ error: (e as Error).message });
     }
   });

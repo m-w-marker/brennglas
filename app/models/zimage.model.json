@@ -2,6 +2,10 @@
   "id": "zimage",
   "name": "Z-Image Turbo",
   "short": "Z-Image",
+  "brief": {
+    "de": "Schnell, fotorealistisch · bis 3 MP",
+    "en": "Fast, photorealistic · up to 3 MP"
+  },
   "vendor": "Tongyi-MAI (Alibaba)",
   "order": 1,
   "recommended": true,

@@ -2,6 +2,10 @@
   "id": "flux3",
   "name": "FLUX 3 Image Klein",
   "short": "FLUX 3",
+  "brief": {
+    "de": "Kann auch bearbeiten, bis 10 Bilder · bis 4 MP",
+    "en": "Also edits, up to 10 images · up to 4 MP"
+  },
   "vendor": "Black Forest Labs",
   "order": 3,
   "recommended": true,

@@ -2,6 +2,10 @@
   "id": "ltx25layout",
   "name": "LTX-2.5 Layout-To-Render",
   "short": "LTX 2.5 Layout",
+  "brief": {
+    "de": "Aus Clay- oder Box-Video wird ein Render · bis 1080p",
+    "en": "Turns a clay or box video into a render · up to 1080p"
+  },
   "vendor": "Lightricks",
   "order": 8,
   "recommended": false,

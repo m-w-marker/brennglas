@@ -77,6 +77,18 @@ export async function saveInput(dataDir: string, data: Buffer): Promise<SavedInp
   return { inputId, ...rel, width: png.info.width, height: png.info.height };
 }
 
+/** Höchste Fläche eines zugeschnittenen Bilds: kein Videomodell sieht mehr davon. */
+const CROP_PIXELS = 16e6;
+
+/** Bild mittig auf das Seitenverhältnis w:h beschnitten. Die Größe ist ein ganzes Vielfaches von w×h (riesige vorher halbiert): so rechnet jedes Modell für alle Bilder dasselbe Raster aus. */
+export async function cropTo(file: string, w: number, h: number): Promise<Buffer> {
+  const img = sharp(file, OWN);
+  const meta = await img.metadata();
+  while (w * h > CROP_PIXELS && w % 2 === 0 && h % 2 === 0) { w /= 2; h /= 2; }
+  const k = Math.max(1, Math.min(Math.round(Math.min((meta.width ?? w) / w, (meta.height ?? h) / h)), Math.floor(Math.sqrt(CROP_PIXELS / (w * h)))));
+  return img.resize(k * w, k * h, { fit: 'cover', kernel: 'lanczos3' }).png().toBuffer();
+}
+
 /** Zielgröße einer Referenz, nur verkleinern; null = unverändert. Ohne maxPixels: H3 sieht höchstens 2048 px kurze Kante. */
 export function refSize(w: number, h: number, maxPixels?: number): [number, number] | null {
   const scale = maxPixels ? Math.sqrt(maxPixels / (w * h)) : REF_SHORT_EDGE / Math.min(w, h);

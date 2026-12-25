@@ -1,0 +1,665 @@
+{
+  "6": {
+    "inputs": {
+      "unet_name": "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+      "weight_dtype": "default"
+    },
+    "class_type": "UNETLoader",
+    "_meta": {
+      "title": "Load Diffusion Model",
+      "cnr_id": "comfy-core",
+      "ver": "0.33.0"
+    }
+  },
+  "9": {
+    "inputs": {
+      "scheduler": "simple",
+      "steps": 4,
+      "denoise": 1,
+      "model": [
+        "127",
+        0
+      ]
+    },
+    "class_type": "BasicScheduler",
+    "_meta": {
+      "title": "BasicScheduler"
+    }
+  },
+  "10": {
+    "inputs": {
+      "samples": [
+        "14",
+        0
+      ],
+      "vae": [
+        "11",
+        0
+      ]
+    },
+    "class_type": "VAEDecode",
+    "_meta": {
+      "title": "VAE Decode",
+      "cnr_id": "comfy-core",
+      "ver": "0.33.0"
+    }
+  },
+  "11": {
+    "inputs": {
+      "vae_name": "minimax_h3_video_vae_int8_convrot.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "Load VAE",
+      "cnr_id": "comfy-core",
+      "ver": "0.33.0"
+    }
+  },
+  "13": {
+    "inputs": {
+      "clip_name": "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+      "type": "minimax",
+      "device": "default"
+    },
+    "class_type": "CLIPLoader",
+    "_meta": {
+      "title": "Load CLIP",
+      "cnr_id": "comfy-core",
+      "ver": "0.33.0"
+    }
+  },
+  "14": {
+    "inputs": {
+      "noise": [
+        "15",
+        0
+      ],
+      "guider": [
+        "16",
+        0
+      ],
+      "sampler": [
+        "17",
+        0
+      ],
+      "sigmas": [
+        "9",
+        0
+      ],
+      "latent_image": [
+        "104",
+        1
+      ]
+    },
+    "class_type": "SamplerCustomAdvanced",
+    "_meta": {
+      "title": "SamplerCustomAdvanced"
+    }
+  },
+  "15": {
+    "inputs": {
+      "noise_seed": 757358688076805
+    },
+    "class_type": "RandomNoise",
+    "_meta": {
+      "title": "IN_SEED",
+      "cnr_id": "comfy-core",
+      "ver": "0.33.0"
+    }
+  },
+  "16": {
+    "inputs": {
+      "model": [
+        "127",
+        0
+      ],
+      "conditioning": [
+        "104",
+        0
+      ]
+    },
+    "class_type": "BasicGuider",
+    "_meta": {
+      "title": "BasicGuider"
+    }
+  },
+  "17": {
+    "inputs": {
+      "sampler_name": "res_multistep"
+    },
+    "class_type": "KSamplerSelect",
+    "_meta": {
+      "title": "KSamplerSelect",
+      "cnr_id": "comfy-core",
+      "ver": "0.33.0"
+    }
+  },
+  "23": {
+    "inputs": {
+      "samples": [
+        "14",
+        0
+      ],
+      "vae": [
+        "24",
+        0
+      ]
+    },
+    "class_type": "VAEDecodeAudio",
+    "_meta": {
+      "title": "VAE Decode Audio",
+      "cnr_id": "comfy-core",
+      "ver": "0.33.0"
+    }
+  },
+  "24": {
+    "inputs": {
+      "vae_name": "minimax_h3_audio_vae_fp32.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "Load VAE",
+      "cnr_id": "comfy-core",
+      "ver": "0.33.0"
+    }
+  },
+  "91": {
+    "inputs": {
+      "fps": 24,
+      "bit_depth": 8,
+      "color_space": "sRGB",
+      "chroma_subsampling": "auto",
+      "codec": "none",
+      "images": [
+        "10",
+        0
+      ],
+      "audio": [
+        "171",
+        0
+      ]
+    },
+    "class_type": "CreateVideo",
+    "_meta": {
+      "title": "CreateVideo"
+    }
+  },
+  "92": {
+    "inputs": {
+      "filename_prefix": "brennglas_h3ref_r2v",
+      "format": "mp4",
+      "format.codec": "h264",
+      "format.codec.encoding": "re-encode",
+      "format.codec.encoding.crf": 14,
+      "video": [
+        "91",
+        0
+      ]
+    },
+    "class_type": "SaveVideo",
+    "_meta": {
+      "title": "OUT_VIDEO"
+    }
+  },
+  "104": {
+    "inputs": {
+      "prompt": [
+        "167",
+        0
+      ],
+      "width": [
+        "141",
+        0
+      ],
+      "height": [
+        "141",
+        1
+      ],
+      "length": [
+        "107",
+        1
+      ],
+      "ref_image_size": "match",
+      "clip": [
+        "13",
+        0
+      ],
+      "vae": [
+        "11",
+        0
+      ],
+      "audio_vae": [
+        "24",
+        0
+      ],
+      "ref_images.ref_image_0": [
+        "114",
+        0
+      ],
+      "ref_videos.ref_video_0": [
+        "161",
+        0
+      ]
+    },
+    "class_type": "MiniMaxH3ReferenceToVideo",
+    "_meta": {
+      "title": "IN_GEN"
+    }
+  },
+  "107": {
+    "inputs": {
+      "expression": "max(5, round(a * 24)) + (5 - (max(5, round(a * 24)) % 17)) % 17",
+      "values.a": [
+        "111",
+        0
+      ]
+    },
+    "class_type": "ComfyMathExpression",
+    "_meta": {
+      "title": "Math Expression",
+      "cnr_id": "comfy-core",
+      "ver": "0.33.0"
+    }
+  },
+  "111": {
+    "inputs": {
+      "value": 5
+    },
+    "class_type": "PrimitiveInt",
+    "_meta": {
+      "title": "IN_DURATION"
+    }
+  },
+  "114": {
+    "inputs": {
+      "image": "beispiel.png"
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "IN_IMAGE"
+    }
+  },
+  "127": {
+    "inputs": {
+      "lora_name": "minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors",
+      "strength_model": [
+        "130",
+        0
+      ],
+      "model": [
+        "6",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "Turbo 4"
+    }
+  },
+  "130": {
+    "inputs": {
+      "value": 1
+    },
+    "class_type": "PrimitiveFloat",
+    "_meta": {
+      "title": "IN_LORA_STRENGTH"
+    }
+  },
+  "141": {
+    "inputs": {
+      "aspect_ratio": "16:9 (Widescreen)",
+      "megapixels": 1,
+      "multiple": 32
+    },
+    "class_type": "ResolutionSelector",
+    "_meta": {
+      "title": "IN_ASPECT"
+    }
+  },
+  "150": {
+    "inputs": {
+      "value": "A calm scene."
+    },
+    "class_type": "PrimitiveStringMultiline",
+    "_meta": {
+      "title": "IN_PROMPT"
+    }
+  },
+  "151": {
+    "inputs": {
+      "value": ""
+    },
+    "class_type": "PrimitiveString",
+    "_meta": {
+      "title": "IN_SOUND"
+    }
+  },
+  "152": {
+    "inputs": {
+      "value": ""
+    },
+    "class_type": "PrimitiveString",
+    "_meta": {
+      "title": "IN_MUSIC"
+    }
+  },
+  "153": {
+    "inputs": {
+      "string": [
+        "151",
+        0
+      ],
+      "regex_pattern": "^\\s*$",
+      "replace": "N/A"
+    },
+    "class_type": "RegexReplace",
+    "_meta": {
+      "title": "Ton leer = N/A"
+    }
+  },
+  "154": {
+    "inputs": {
+      "string": [
+        "152",
+        0
+      ],
+      "regex_pattern": "^\\s*$",
+      "replace": "N/A"
+    },
+    "class_type": "RegexReplace",
+    "_meta": {
+      "title": "Musik leer = N/A"
+    }
+  },
+  "155": {
+    "inputs": {
+      "values.a": [
+        "150",
+        0
+      ],
+      "values.b": [
+        "153",
+        0
+      ],
+      "values.c": [
+        "154",
+        0
+      ],
+      "values.d": [
+        "157",
+        0
+      ],
+      "values.e": [
+        "158",
+        0
+      ],
+      "f_string": "subject_definitions:\n{d}\n\nsummary:\n[reference generation] The target video shows the referenced subjects in a new scene. {a}\n\nretention_analysis:\n{e}\n\ndetailed_description:\nThe target video is one continuous shot with a consistent style and lighting.\n[Shot 1] {a}\n\noverall_soundscape:\n{b}\n\nnon_diegetic_music:\n{c}"
+    },
+    "class_type": "StringFormat",
+    "_meta": {
+      "title": "Rahmen: nur Bilder"
+    }
+  },
+  "156": {
+    "inputs": {
+      "values.a": [
+        "150",
+        0
+      ],
+      "values.b": [
+        "153",
+        0
+      ],
+      "values.c": [
+        "154",
+        0
+      ],
+      "values.d": [
+        "157",
+        0
+      ],
+      "values.e": [
+        "158",
+        0
+      ],
+      "f_string": "subject_definitions:\n<Video 1> is the source video for the target video edit.\n{d}\n\nsummary:\n[video editing + reference generation] The target video is an edited version of <Video 1>. {a} Everything else in <Video 1> stays the same.\n\nretention_analysis:\n<Video 1> (environment, camera movement, timing, lighting): fully_preserved - everything that is not named as changed is kept.\n{e}\n\ndetailed_description:\nThe target video keeps the look of <Video 1>.\n[Shot 1] The same shot as in <Video 1>, with the same camera movement, timing and light. {a}\n\noverall_soundscape:\n{b}\n\nnon_diegetic_music:\n{c}"
+    },
+    "class_type": "StringFormat",
+    "_meta": {
+      "title": "Rahmen: Video umarbeiten"
+    }
+  },
+  "157": {
+    "inputs": {
+      "value": ""
+    },
+    "class_type": "PrimitiveStringMultiline",
+    "_meta": {
+      "title": "IN_SUBJECTS"
+    }
+  },
+  "158": {
+    "inputs": {
+      "value": ""
+    },
+    "class_type": "PrimitiveStringMultiline",
+    "_meta": {
+      "title": "IN_RETAIN"
+    }
+  },
+  "159": {
+    "inputs": {
+      "values.a": [
+        "150",
+        0
+      ],
+      "values.b": [
+        "153",
+        0
+      ],
+      "values.c": [
+        "154",
+        0
+      ],
+      "values.d": [
+        "157",
+        0
+      ],
+      "values.e": [
+        "158",
+        0
+      ],
+      "f_string": "subject_definitions:\n<Video 1> is the reference for the motion, timing and camera movement of the target video.\n{d}\n<Subject 1> takes its movement, poses and timing from the person or object that moves in <Video 1>.\n\nsummary:\n[reference generation] The target video shows the referenced subjects in a new scene and follows the motion, timing and camera movement of <Video 1>. {a}\n\nretention_analysis:\n<Video 1> (motion, timing, camera movement): attribute_transfer - its people, objects and place are not shown.\n{e}\n\ndetailed_description:\nThe target video is one continuous shot with a consistent style and lighting.\n[Shot 1] The motion, its timing and the camera movement follow <Video 1>. {a}\n\noverall_soundscape:\n{b}\n\nnon_diegetic_music:\n{c}"
+    },
+    "class_type": "StringFormat",
+    "_meta": {
+      "title": "Rahmen: Bewegung übernehmen"
+    }
+  },
+  "160": {
+    "inputs": {
+      "file": "beispiel.mp4"
+    },
+    "class_type": "LoadVideo",
+    "_meta": {
+      "title": "IN_VIDEO"
+    }
+  },
+  "161": {
+    "inputs": {
+      "video": [
+        "160",
+        0
+      ]
+    },
+    "class_type": "GetVideoComponents",
+    "_meta": {
+      "title": "Video zerlegen"
+    }
+  },
+  "162": {
+    "inputs": {
+      "value": false
+    },
+    "class_type": "PrimitiveBoolean",
+    "_meta": {
+      "title": "IN_HAS_VIDEO"
+    }
+  },
+  "163": {
+    "inputs": {
+      "value": "edit"
+    },
+    "class_type": "PrimitiveString",
+    "_meta": {
+      "title": "IN_ROLE"
+    }
+  },
+  "164": {
+    "inputs": {
+      "string_a": [
+        "163",
+        0
+      ],
+      "string_b": "edit",
+      "mode": "Equal",
+      "case_sensitive": true
+    },
+    "class_type": "StringCompare",
+    "_meta": {
+      "title": "Umarbeiten?"
+    }
+  },
+  "166": {
+    "inputs": {
+      "switch": [
+        "164",
+        0
+      ],
+      "on_false": [
+        "159",
+        0
+      ],
+      "on_true": [
+        "156",
+        0
+      ]
+    },
+    "class_type": "ComfySwitchNode",
+    "_meta": {
+      "title": "Rolle des Videos"
+    }
+  },
+  "167": {
+    "inputs": {
+      "switch": [
+        "162",
+        0
+      ],
+      "on_false": [
+        "155",
+        0
+      ],
+      "on_true": [
+        "166",
+        0
+      ]
+    },
+    "class_type": "ComfySwitchNode",
+    "_meta": {
+      "title": "Prompt-Rahmen"
+    }
+  },
+  "170": {
+    "inputs": {
+      "value": false
+    },
+    "class_type": "PrimitiveBoolean",
+    "_meta": {
+      "title": "IN_KEEP_AUDIO"
+    }
+  },
+  "171": {
+    "inputs": {
+      "switch": [
+        "162",
+        0
+      ],
+      "on_false": [
+        "23",
+        0
+      ],
+      "on_true": [
+        "172",
+        0
+      ]
+    },
+    "class_type": "ComfySwitchNode",
+    "_meta": {
+      "title": "Ton"
+    }
+  },
+  "172": {
+    "inputs": {
+      "switch": [
+        "170",
+        0
+      ],
+      "on_false": [
+        "23",
+        0
+      ],
+      "on_true": [
+        "161",
+        1
+      ]
+    },
+    "class_type": "ComfySwitchNode",
+    "_meta": {
+      "title": "Originalton"
+    }
+  },
+  "180": {
+    "inputs": {
+      "expression": "round(a / 2)",
+      "values.a": [
+        "107",
+        1
+      ]
+    },
+    "class_type": "ComfyMathExpression",
+    "_meta": {
+      "title": "Mitte"
+    }
+  },
+  "181": {
+    "inputs": {
+      "image": [
+        "10",
+        0
+      ],
+      "batch_index": [
+        "180",
+        1
+      ],
+      "length": 1
+    },
+    "class_type": "ImageFromBatch",
+    "_meta": {
+      "title": "ImageFromBatch"
+    }
+  },
+  "182": {
+    "inputs": {
+      "images": [
+        "181",
+        0
+      ],
+      "filename_prefix": "brennglas_h3ref_r2v"
+    },
+    "class_type": "SaveImage",
+    "_meta": {
+      "title": "OUT_IMAGE"
+    }
+  }
+}

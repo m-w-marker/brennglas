@@ -31,7 +31,11 @@ It is also an MCP server, so Claude can direct whole clips for you.
 <td width="50%"><img src="screenshots/video.png" alt="Image to video with camera preset"><br><b>Image to video with sound</b>, camera presets and looks.</td>
 </tr>
 <tr>
-<td width="50%"><img src="screenshots/video-editor.png" alt="Video editor with timeline"><br><b>Video editor</b>, live playback across shots, transitions, trim, split, colour per clip, logo and music.</td>
+<td width="50%"><img src="screenshots/chain.png" alt="Image chain: three images with a prompt between each pair, and the finished film"><br><b>Image chain</b>, two to twelve images become one film, with a prompt for every step.</td>
+<td width="50%"><img src="screenshots/menu.png" alt="Menu: what to make, how, and a card per model"><br><b>What, how, which model</b>: every model shows what it can do and its license.</td>
+</tr>
+<tr>
+<td width="50%"><img src="screenshots/video-editor.png" alt="Video editor with timeline, effects, titles and clip sound"><br><b>Video editor</b>, live playback, transitions, titles, effects, clip sound, colour, logo and music.</td>
 <td width="50%"><img src="screenshots/image-editor.png" alt="Image editor with layers and mask"><br><b>Image editor</b>, layers, masks and lasso, background removal with one click.</td>
 </tr>
 </table>
@@ -41,14 +45,18 @@ It is also an MCP server, so Claude can direct whole clips for you.
 - Text to image and editing with up to 16 reference images.
 - Consistent characters and products: save one once, put up to three into any scene. The character sheet comes from the model or from your own photos (kept pixel exact, empty panels filled in), and single panels can be redone.
 - Text to video, image to video, first plus last frame, with sound. Camera presets, or exact camera paths with Wan Fun Camera.
+- Longer films: an image chain turns 2 to 12 images into one film, with a prompt and a length for every step (LTX-2.5, MiniMax H3). Extend lets a finished video run on, motion and sound carry over (LTX-2.5).
+- Afterwards: order the 4K version and smooth 48 fps together with the video, both start on their own when it is done. The original stays.
+- Reference to video with MiniMax H3: your character does what the person in a reference video does, in a new place, or takes that person's place in the clip.
 - Video to video with MiniMax H3: your clip keeps its motion (depth or gray guide), a prompt or a new start image changes the look, the original sound can stay.
 - Edit any frame of a video: drop a clip from your disk or the gallery into an edit model, pick the frame, rework it, then continue video to video from exactly that frame.
 - Prompt templates per model (product shot, architecture, day to night, replace a mannequin in a render, weather or style for H3 video and more), filled in English with the part to change marked.
 - [Layout to video](#layout-to-video): a grey 3D animation sets camera and motion, one rendered frame sets the look.
 - Upscaling of images up to 4× and 16K, and of videos and render sequences to 4K or 8K.
 - Background removal (BiRefNet, Lucida) with transparency, also as a layer mask in the image editor.
-- A video editor for cuts, transitions, trimming, speed, reverse, color grading with film grain and vignette, music, logo and end card.
+- A video editor for cuts, transitions, trimming, speed, reverse, clip sound with fades and J/L cuts, titles and subtitles, effects (glitch, shake, zoom punch, lens flare, light leak and more), color grading with film grain and vignette, several music and sound clips, logo and end card.
 - An image editor to rework results between generations: layers with masks, blend modes, opacity, hue/saturation and levels adjustment layers, brush and eraser, lasso cut-outs, snapping, crop. Save to the gallery or send straight to an edit model.
+- Projects for both editors: saved as you work, with undo, and exported as one file with everything in it.
 - A prompt assistant that writes good English prompts from short notes in any language.
 - Gallery with search and series, live preview, queue. English and German interface.
 
@@ -91,7 +99,7 @@ For 3D artists: block out a shot, keep it grey, get the finished film.
 
 1. Render the viewport animation as MP4 at 24 fps. People are mannequins with a ball head.
 2. Render frame 0 of the same camera in your usual renderer. It sets the look.
-3. Drop both into the tab "Layout to video" and describe the shot in a sentence.
+3. Choose Video, then Layout, drop both in and describe the shot in a sentence.
 
 LTX-2.5 with Lightricks' Layout-To-Render IC-LoRA, ComfyUI core nodes only. Five seconds at 720p take under two minutes on an RTX 3090 (24 GB).
 No renderer? Claude can turn the first layout frame into a photo, as in the clip above.
@@ -122,7 +130,7 @@ Replace `<brennglas folder>` with your path, every backslash twice. With your ow
 }
 ```
 
-Tools: `generate_media`, `upscale_media` (images up to 4× and 16k, videos up to 8K), `wait_for_job`, `get_item`, `cancel_job`, `inspect_image` (full resolution crops), `list_figures`, `create_figure`, `update_figure` and `delete_figure` (characters), `extract_last_frame`, `concat_videos` (cut, transitions, trim, speed, reverse, grading, music, logo, end card), `list_models`, `list_gallery`, `delete_item`, `enhance_prompt`. The server also gives Claude a short directing guide.
+Tools: `generate_media`, `upscale_media` (images up to 4× and 16k, videos up to 8K), `wait_for_job`, `get_item`, `cancel_job`, `inspect_image` (full resolution crops), `list_figures`, `create_figure`, `update_figure` and `delete_figure` (characters), `extract_last_frame`, `concat_videos` (cut, transitions, trim, speed, reverse, grading, effects, titles, music, logo, end card), `list_models`, `list_gallery`, `delete_item`, `enhance_prompt`. The server also gives Claude a short directing guide.
 
 If the tools do not show up, Settings → Developer shows the log; usually a path has single backslashes or Brennglas is not running.
 Other local (stdio) MCP clients such as Codex CLI or LM Studio should work but are not tested. Brennglas only listens on your own computer.
@@ -139,8 +147,8 @@ Each model has its own license; Brennglas shows it before first use. Short summa
 | FLUX 3 Image Klein | image, edit | [FLUX Kommunity](https://huggingface.co/black-forest-labs/flux-3-image-klein) | Below USD 5M yearly revenue, with content filters or output review. |
 | Krea 2 Turbo | image | [Krea 2 Community](https://huggingface.co/krea/Krea-2-Turbo) | Below USD 1M yearly revenue, with content filters or an equivalent review. |
 | Z-Image Turbo | image | [Apache 2.0](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo) | Yes. |
-| LTX-2.5 22B, Layout-To-Render | video with sound, layout to video | [LTX-2.x Community](https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2_x) | Below USD 10M yearly revenue. |
-| MiniMax H3 Video | video with sound, video to video | [MiniMax H3 Community](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE) | Below USD 20M yearly revenue. Not in the EU, UK, South Korea or USA without approval from MiniMax ([form](https://platform.minimax.io/h3-license)); the installer offers it in a step of its own. |
+| LTX-2.5 22B, Layout-To-Render | video with sound, image chain, extend, layout to video | [LTX-2.x Community](https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2_x) | Below USD 10M yearly revenue. |
+| MiniMax H3 Video | video with sound, image chain, video to video, reference to video | [MiniMax H3 Community](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE) | Below USD 20M yearly revenue. Not in the EU, UK, South Korea or USA without approval from MiniMax ([form](https://platform.minimax.io/h3-license)); the installer offers it in a step of its own. |
 | Wan 2.2 Fun Camera 14B | video with camera path | [Apache 2.0](https://huggingface.co/alibaba-pai/Wan2.2-Fun-A14B-Control-Camera) | Yes. |
 | SeedVR2 7B | upscaling | [Apache 2.0](https://huggingface.co/ByteDance-Seed/SeedVR2-7B) | Yes. |
 | RealPLKSR 4× (Nomos2), DAT2 4× (Nomos2 hq) | image upscaling | [CC BY 4.0](https://huggingface.co/Phips/4xNomos2_realplksr_dysample) | Yes, with attribution (Philip Hofmann). |
@@ -172,11 +180,12 @@ The RAM column is estimated from the measured memory use, not tested on a comput
 | Krea 2 Turbo | image ~35 s | image ~38 s | 32 GB |
 | FLUX 3 Image Klein | image ~10 s, edit ~24 s | image ~14 s, edit ~28 s | 32 GB |
 | Qwen-Image-2.1 Turbo | image ~9 s, edit ~19 s | image ~26 s, edit ~39 s | 32 GB |
-| LTX-2.5 22B | image to video ~44 s (720p, 5 s; 1080p ~2 min) |  | 64 GB |
+| LTX-2.5 22B | image to video ~44 s, first + last frame ~60 s (720p, 5 s; 1080p ~2 min) |  | 64 GB |
 | MiniMax H3 Video | text to video ~6 min, image to video ~6.8 min, first + last frame ~7.6 min (~1 MP, 5 s, turbo 8 steps) |  | 64 GB |
 | Wan 2.2 Fun Camera 14B | image to video ~1.6 min (480p, 5 s; 720p ~5.5 min) |  | 64 GB |
 | LTX-2.5 Layout-To-Render | layout to video ~1.7 min (720p, 5 s) |  | 64 GB |
 | MiniMax H3 Video to Video | video to video ~8.4 min (~1 MP, 5 s, turbo 8 steps, depth) |  | 64 GB (estimated) |
+| MiniMax H3 Reference to Video | reference to video ~10.8 min (1344×768, 5 s, turbo 4 steps, 1 picture and 1 video) |  | 64 GB (estimated) |
 | SeedVR2 7B | upscale ~13 s (image to 4k) |  | 32 GB (estimated) |
 | RealPLKSR 4× | upscale ~6 s (2 MP image, 4×, model loaded) |  | 16 GB (estimated) |
 | DAT2 4× | upscale ~35 s (2 MP image, 4×) |  | 16 GB (estimated) |
@@ -300,6 +309,18 @@ Log in, open the model page and accept the license once. Then their links work i
 | [minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/loras/minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors) | `loras` | LoRA |
 | [minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors) | `loras` | LoRA |
 | [minimax_h3_fun_controlnet_union_2.0_pruned_int8_convrot.safetensors](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/model_patches/minimax_h3_fun_controlnet_union_2.0_pruned_int8_convrot.safetensors) | `model_patches` | ControlNet |
+| [qwen3vl_32b_minimax_h3_int8_convrot.safetensors](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors) | `text_encoders` | text encoder |
+| [minimax_h3_audio_vae_fp32.safetensors](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_audio_vae_fp32.safetensors) | `vae` | VAE |
+| [minimax_h3_video_vae_int8_convrot.safetensors](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_video_vae_int8_convrot.safetensors) | `vae` | VAE |
+
+</details>
+
+<details><summary>MiniMax H3 Reference to Video</summary>
+
+| File | Folder | Purpose |
+|---|---|---|
+| [minimax_h3_ref2va_pruned_int8_convrot.safetensors](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors) | `diffusion_models` | model |
+| [minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/loras/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors) | `loras` | LoRA |
 | [qwen3vl_32b_minimax_h3_int8_convrot.safetensors](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors) | `text_encoders` | text encoder |
 | [minimax_h3_audio_vae_fp32.safetensors](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_audio_vae_fp32.safetensors) | `vae` | VAE |
 | [minimax_h3_video_vae_int8_convrot.safetensors](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_video_vae_int8_convrot.safetensors) | `vae` | VAE |

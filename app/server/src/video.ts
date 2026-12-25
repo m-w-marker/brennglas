@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { extname, isAbsolute, join, parse, resolve } from 'node:path';
 import sharp from 'sharp';
-import { MP4_CRF, type ParamValue } from '@brennglas/shared';
+import { AFTER_FPS, afterFactor, afterSize, MP4_CRF, type After, type ParamValue } from '@brennglas/shared';
 import type { ComfyClient } from './comfy/client.ts';
 import { applyParams, coerce, type Workflow } from './comfy/workflow.ts';
 import { finishDone, finishError, getRow, insertGeneration, listUnfinished, setStatus, toApi, type DB } from './db.ts';
@@ -41,6 +41,16 @@ const runId = (workflow: string, p: Record<string, ParamValue>) => JSON.stringif
 
 class Cancelled extends Error {}
 
+/** Ein Durchgang über alle Frames: Workflow, seine Felder und der Faktor der Bildrate. */
+interface Pass {
+  wf: Workflow;
+  params: Record<string, ParamValue>;
+  m: number;
+}
+
+/** „Danach“ hat keinen Zielordner: Einzelbilder nur in video-tmp, das Ergebnis nur in der Galerie. */
+const isAfter = (p: Record<string, ParamValue>) => p.dst === undefined;
+
 /** Faktor der Bildrate (RIFE-Feld multiplier); Hochskalierer haben keinen, dann 1. */
 const factorOf = (p: Record<string, ParamValue>) => Math.max(1, Math.round(Number(p.multiplier ?? 1)) || 1);
 
@@ -68,7 +78,9 @@ export class VideoJobs {
     this.dataDir = dataDir;
     // Nach einem Backend-Neustart läuft nichts mehr; die fertigen Frames liegen aber im Ziel
     for (const r of listUnfinished(db)) {
-      if (this.wfs.has(r.workflow)) finishError(db, r.id, 'Interrupted – starting again resumes at the last finished frame');
+      if (!this.wfs.has(r.workflow)) continue;
+      finishError(db, r.id, isAfter(toApi(r).params) ? 'Interrupted'
+        : 'Interrupted – starting again resumes at the last finished frame');
     }
     try {
       rmSync(join(dataDir, 'video-tmp'), { recursive: true, force: true });
@@ -161,6 +173,27 @@ export class VideoJobs {
     return id;
   }
 
+  /** „Danach“ an einem fertigen Video der Galerie: ein Eintrag für beide Schritte. Die Quelle bleibt als ID stehen, so öffnet Remix sie im Formular. */
+  after(id: string, sourceId: string, { upscale, interp }: After): void {
+    const row = getRow(this.db, sourceId);
+    const wf = this.wfs.get(upscale ?? interp ?? '');
+    if (!row?.video_path || !wf) throw new Error('No finished video or unknown workflow');
+    const size: Record<string, ParamValue> = upscale ? { size: afterSize(Math.max(row.width ?? 0, row.height ?? 0), wf.map.scale ?? 1) } : {};
+    insertGeneration(this.db, {
+      id, workflow: wf.map.name, prompt: row.prompt, parentId: sourceId,
+      params: { src: sourceId, still: 'jpg', format: 'mp4', ...size, ...(upscale && interp ? { afterInterp: interp } : {}) },
+    });
+    this.waiting.push(id);
+    broadcast({ type: 'status', id, status: 'queued' });
+    this.onQueue();
+    void this.next();
+  }
+
+  /** Ein wartender oder laufender „Danach“-Schritt liest dieses Video noch (Bild am Anfang, Ton am Ende). */
+  uses(sourceId: string): boolean {
+    return [...this.waiting, this.running?.id].some((id) => id !== undefined && getRow(this.db, id)?.parent_id === sourceId);
+  }
+
   /** true, wenn der Job zu diesem Modul gehört. */
   async cancel(id: string): Promise<boolean> {
     const i = this.waiting.indexOf(id);
@@ -174,13 +207,14 @@ export class VideoJobs {
     if (this.running?.id !== id) return false;
     this.running.cancel = true;
     this.running.child?.kill();
-    const pid = this.running.pid;
-    if (pid) {
-      const q = await this.comfy.queue();
-      if (q.running.includes(pid)) await this.comfy.interrupt(pid);
-      else await this.comfy.deleteFromQueue(pid);
-    }
+    if (this.running.pid) await this.drop(this.running.pid);
     return true;
+  }
+
+  private async drop(pid: string): Promise<void> {
+    const q = await this.comfy.queue();
+    if (q.running.includes(pid)) await this.comfy.interrupt(pid);
+    else await this.comfy.deleteFromQueue(pid);
   }
 
   private async next(): Promise<void> {
@@ -211,9 +245,10 @@ export class VideoJobs {
     const p = JSON.parse(row.params_json) as Record<string, ParamValue>;
     const wf = this.wfs.get(row.workflow);
     if (!wf) throw new Error(`Workflow ${row.workflow} no longer exists`);
-    const src = String(p.src);
-    const dst = String(p.dst);
-    const m = factorOf(p);
+    const after = isAfter(p);
+    const gallery = after ? getRow(this.db, String(p.src))?.video_path : undefined;
+    if (after && !gallery) throw new Error('The original video is gone');
+    const src = gallery ? join(this.dataDir, gallery) : String(p.src);
     // Videodatei: erst in Einzelbilder zerlegen, danach läuft alles wie bei einem Ordner; Bildrate und Ton aus der Datei
     let dir = src;
     let fps = Number(p.fps);
@@ -231,30 +266,80 @@ export class VideoJobs {
       await ffmpeg(['-i', src, '-map', '0:V:0', '-fps_mode', 'cfr', '-r', String(fps), join(dir, `${videoStem(parse(src).base)}_%06d.png`)],
         (c) => { job.child = c; }).catch((e: unknown) => { throw job.cancel ? new Cancelled() : e; });
       if (job.cancel) throw new Cancelled();
-      mkdirSync(dst, { recursive: true });
-      writeFileSync(markerOf(dst, src), sourceId(src));
+      if (!after) {
+        mkdirSync(String(p.dst), { recursive: true });
+        writeFileSync(markerOf(String(p.dst), src), sourceId(src));
+      }
     }
-    const frames = listFrames(readdirSync(dir), dir === src ? String(p.pattern) : '*');
+    let frames = listFrames(readdirSync(dir), dir === src ? String(p.pattern) : '*');
     if (frames.length === 0) throw new Error(dir === src ? 'No matching frames left in the source folder' : 'ffmpeg returned no frames');
+    const still = STILL[String(p.still)] ?? STILL.png16 as { ext: string; depth: string };
+    const passes = after ? this.afterPasses(wf, p, fps) : [{ wf, params: p, m: factorOf(p) }];
+
+    const started = Date.now();
+    setStatus(this.db, job.id, 'running');
+    broadcast({ type: 'status', id: job.id, status: 'running' });
+    let names: string[] = [];
+    for (const [i, pass] of passes.entries()) {
+      const dst = after ? join(tmp, `pass${i + 1}`) : String(p.dst);
+      mkdirSync(dst, { recursive: true });
+      if (!after) writeFileSync(runOf(dst), runId(wf.map.name, p));
+      names = await this.pass(job, pass, dir, frames, dst, tmp, still, passes.length > 1 ? { pass: i + 1, passes: passes.length } : {});
+      // Zwischenstände in 4K sind je Durchgang schnell über 1 GB
+      if (after) rmSync(dir, { recursive: true, force: true });
+      dir = dst;
+      frames = names.map((n) => `${n}.${still.ext}`);
+      fps *= pass.m;
+    }
+
+    let videoPath: string | null = null;
+    if (p.format !== 'png') {
+      if (job.cancel) throw new Cancelled();
+      broadcast({ type: 'progress', id: job.id, value: 0, max: 0, stage: 'encode' });
+      const file = await encode(dir, names, still.ext, String(p.format), fps, audio, (c) => { job.child = c; })
+        .catch((e: unknown) => { throw job.cancel ? new Cancelled() : e; });
+      // Kopie für die Galerie (abspielen, herunterladen); Löschen des Eintrags trifft nur sie, nie das Ergebnis im Ziel
+      if (p.format === 'mp4') {
+        mkdirSync(join(this.dataDir, 'videos'), { recursive: true });
+        videoPath = `videos/${job.id}.mp4`;
+        copyFileSync(file, join(this.dataDir, videoPath));
+      }
+    }
+    // „Danach“ zeigt wie das Original den mittleren Frame, ein Shot den letzten
+    const poster = frames[after ? Math.floor(frames.length / 2) : frames.length - 1] as string;
+    const saved = await saveOutput(this.dataDir, job.id, readFileSync(join(dir, poster)));
+    finishDone(this.db, job.id, { ...saved, videoPath, expandedPrompt: null, durationMs: Date.now() - started });
+    const fin = getRow(this.db, job.id);
+    if (fin) broadcast({ type: 'done', generation: toApi(fin) });
+  }
+
+  /** Durchgänge eines „Danach“: erst hochskalieren, dann Zwischenbilder – andersherum rechnete der Upscaler doppelt so viele Bilder. */
+  private afterPasses(wf: Workflow, p: Record<string, ParamValue>, fps: number): Pass[] {
+    const up = wf.map.scale ? wf : null;
+    const interp = up ? this.wfs.get(String(p.afterInterp ?? '')) : wf;
+    if (p.afterInterp !== undefined && !interp) throw new Error(`Workflow ${String(p.afterInterp)} no longer exists`);
+    const m = afterFactor(fps);
+    const passes = [...(up ? [{ wf: up, params: p, m: 1 }] : []), ...(interp && m > 1 ? [{ wf: interp, params: { multiplier: m }, m }] : [])];
+    if (passes.length === 0) throw new Error(`The video already runs at ${Math.round(fps)} fps (target ${AFTER_FPS})`);
+    return passes;
+  }
+
+  /** Alle Frames eines Ordners durch einen Workflow, blockweise; was im Ziel schon liegt, wird übersprungen. Liefert die Namen der Ausgabe. */
+  private async pass(job: Running, { wf, params: p, m }: Pass, dir: string, frames: string[], dst: string, tmp: string,
+    still: { ext: string; depth: string }, step: { pass?: number; passes?: number }): Promise<string[]> {
     const bases = frames.map((f) => parse(f).name);
     const names = m > 1 ? interpNames(bases, m) : bases;
     if (!names) throw new Error('Interpolation needs consecutively numbered frames');
-    const still = STILL[String(p.still)] ?? STILL.png16 as { ext: string; depth: string };
     const out = (idx: number) => join(dst, `${names[idx] as string}.${still.ext}`);
     const first = await sharp(join(dir, frames[0] as string)).metadata();
     const plan = wf.map.blocks ?? { budget: 150, context: 0 };
     const per = blockSize(first.width ?? 1920, first.height ?? 1080, plan.budget, plan.step, m);
     // Zwischenbilder an der Blockgrenze brauchen den Frame davor
     const context = Math.max(plan.context, m > 1 ? 1 : 0);
-    mkdirSync(dst, { recursive: true });
-    writeFileSync(runOf(dst), runId(wf.map.name, p));
-
-    const started = Date.now();
     const blocks = planBlocks(frames.length, (i) => ownedOutputs(i, m).every((idx) => existsSync(out(idx))), per, context);
     let done = frames.length - blocks.reduce((n, b) => n + b.frames.length, 0);
-    setStatus(this.db, job.id, 'running');
-    broadcast({ type: 'status', id: job.id, status: 'running' });
-    broadcast({ type: 'progress', id: job.id, value: done, max: frames.length, stage: 'video' });
+    const report = () => broadcast({ type: 'progress', id: job.id, value: done, max: frames.length, stage: 'video', ...step });
+    report();
 
     for (const b of blocks) {
       if (job.cancel) throw new Cancelled();
@@ -268,6 +353,8 @@ export class VideoJobs {
       for (const [k, v] of Object.entries(p)) if (k in wf.map.inputs && !wf.map.inputs[k]?.hidden) graphParams[k] = v;
       const { graph } = applyParams(wf, graphParams);
       job.pid = await this.comfy.queuePrompt(graph);
+      // Abbruch, während der Block unterwegs war: cancel() kannte die pid noch nicht, er liefe sonst zu Ende
+      if (job.cancel) await this.drop(job.pid);
       this.onQueue(); // ComfyUIs Status-Meldung kann vor der pid kommen, der Block zählte sonst doppelt
       await this.waitFor(job);
       job.pid = null;
@@ -280,25 +367,9 @@ export class VideoJobs {
       }
       rmSync(stage, { recursive: true, force: true });
       done += b.frames.length;
-      broadcast({ type: 'progress', id: job.id, value: done, max: frames.length, stage: 'video' });
+      report();
     }
-
-    let videoPath: string | null = null;
-    if (p.format !== 'png') {
-      if (job.cancel) throw new Cancelled();
-      broadcast({ type: 'progress', id: job.id, value: 0, max: 0, stage: 'encode' });
-      const file = await encode(dst, names, still.ext, String(p.format), fps * m, audio);
-      // Kopie für die Galerie (abspielen, herunterladen); Löschen des Eintrags trifft nur sie, nie das Ergebnis im Ziel
-      if (p.format === 'mp4') {
-        mkdirSync(join(this.dataDir, 'videos'), { recursive: true });
-        videoPath = `videos/${job.id}.mp4`;
-        copyFileSync(file, join(this.dataDir, videoPath));
-      }
-    }
-    const saved = await saveOutput(this.dataDir, job.id, readFileSync(out(names.length - 1)));
-    finishDone(this.db, job.id, { ...saved, videoPath, expandedPrompt: null, durationMs: Date.now() - started });
-    const fin = getRow(this.db, job.id);
-    if (fin) broadcast({ type: 'done', generation: toApi(fin) });
+    return names;
   }
 
   /** Wartet auf den Block in der History; Aussetzer von ComfyUI überbrückt, ein verlorener Prompt ist ein Fehler. */
@@ -333,15 +404,18 @@ export class VideoJobs {
 }
 
 /** Bildfolge → Video neben den Frames; Name aus dem Präfix der Frames, mit Zähler statt zu überschreiben. */
-async function encode(dst: string, bases: string[], ext: string, format: string, fps: number, audio: string | null): Promise<string> {
+async function encode(dst: string, bases: string[], ext: string, format: string, fps: number, audio: string | null,
+  onChild: (c: ChildProcess | null) => void): Promise<string> {
   const seq = sequencePattern(bases);
   if (!seq) throw new Error('Frames not consecutively numbered – video skipped');
   const name = seq.prefix.replace(/[_\-. ]+$/, '') || 'video';
-  const sound = audio ? ['-i', audio, '-map', '0:v', '-map', '1:a:0', '-c:a', format === 'prores' ? 'pcm_s16le' : 'aac', '-b:a', '256k', '-shortest'] : [];
+  // apad: ist der Ton etwas kürzer als das Bild, schnitte -shortest sonst die letzten Bilder ab
+  const sound = audio ? ['-i', audio, '-map', '0:v', '-map', '1:a:0', '-af', 'apad', '-c:a', format === 'prores' ? 'pcm_s16le' : 'aac', '-b:a', '256k', '-shortest'] : [];
   const file = join(dst, freeName((f) => existsSync(join(dst, f)), name, format === 'prores' ? 'mov' : 'mp4'));
   // -frames:v: ältere, längere Folgen mit gleichem Namen im Ziel liest image2 sonst weiter mit ein
   await ffmpeg(['-framerate', String(fps), '-start_number', String(seq.start), '-i', join(dst, `${seq.pattern}.${ext}`),
-    ...sound, '-frames:v', String(bases.length), ...sequenceVideoArgs(format, MP4_CRF), file]);
+    ...sound, '-frames:v', String(bases.length), ...sequenceVideoArgs(format, MP4_CRF), file], onChild)
+    .catch((e: unknown) => { rmSync(file, { force: true }); throw e; }); // Abbruch: kein halbes Video im Zielordner
   return file;
 }
 

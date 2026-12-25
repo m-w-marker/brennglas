@@ -2,10 +2,17 @@
   "id": "wan22cam",
   "name": "Wan 2.2 Fun Camera 14B",
   "short": "Wan Kamera",
+  "brief": {
+    "de": "Genauer Kamerapfad · ohne Ton · 3–5 s · bis 720p",
+    "en": "Exact camera path · no sound · 3–5 s · up to 720p"
+  },
   "vendor": "Alibaba / VideoX-Fun",
   "order": 7,
   "modes": {
     "i2v": "wan22cam-i2v"
+  },
+  "clip": {
+    "fps": 16
   },
   "license": {
     "name": "Apache License 2.0",

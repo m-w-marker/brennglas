@@ -2,6 +2,10 @@
   "id": "krea2",
   "name": "Krea 2 Turbo",
   "short": "Krea 2",
+  "brief": {
+    "de": "Nur Text zu Bild · bis 4 MP",
+    "en": "Text to image only · up to 4 MP"
+  },
   "vendor": "Krea",
   "order": 2,
   "modes": {

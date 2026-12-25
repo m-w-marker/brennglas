@@ -9,8 +9,12 @@
     "video": "span-video"
   },
   "hint": {
-    "de": "GAN, schnell",
-    "en": "GAN, fast"
+    "de": "am schnellsten",
+    "en": "fastest"
+  },
+  "note": {
+    "de": "Schärft auch Bewegungsunschärfe nach.",
+    "en": "Also sharpens motion blur."
   },
   "license": {
     "name": "CC BY 4.0",
@@ -29,6 +33,10 @@
       "de": "100 Frames 1080p → 4K",
       "en": "100 frames 1080p → 4K"
     },
-    "ramGB": 32
+    "ramGB": 32,
+    "clip": {
+      "frames": 100,
+      "mp": 2.07
+    }
   }
 }

@@ -29,6 +29,10 @@
       "de": "100 Frames 1088² → 48 fps",
       "en": "100 frames 1088² → 48 fps"
     },
-    "ramGB": 16
+    "ramGB": 16,
+    "clip": {
+      "frames": 100,
+      "mp": 1.18
+    }
   }
 }

@@ -1,9 +1,13 @@
-import { benchStage, coverFit, parseStage, type DurationStats, type FieldSpec, type Figure, type Text, type GenerateRequest, type Generation, type ImageSource, type Mode, type ModelInfo, type ParamValue, type PromptTemplate, type WorkflowInfo } from '@brennglas/shared';
+import { benchStage, CHAIN_MAX, coverFit, parseStage, type ChainRequest, type DurationStats, type FieldSpec, type Figure, type Text, type GenerateRequest, type Generation, type ImageSource, type Mode, type ModelInfo, type ParamValue, type PromptTemplate, type WorkflowInfo } from '@brennglas/shared';
 import { api, GEN_DRAG, imageUrl, refUrl, videoUrl } from '../api.ts';
 import { fillRange, copyText, h } from '../dom.ts';
 import { lang, t, tx } from '../i18n.ts';
 import { commercialLabel, ensureLicense } from './license.ts';
-import { BENCH_UNIT_MS, MIN_RUNS, benchTimes, refFactor, shortDuration } from '../bench.ts';
+import { BENCH_UNIT_MS, MIN_RUNS, afterMs, benchTimes, refFactor, shortDuration } from '../bench.ts';
+import { ASSIST_NO_CAMERA, ASSIST_TARGET, chooseMode, chooseModel, installed, kindOf, MODES, readMemory, withChain, type MenuMemory } from '../menu.ts';
+import { afterPanel } from './after.ts';
+import { chainEditor, type ChainEditor, type Piece } from './chain.ts';
+import { modelMenu } from './model-menu.ts';
 
 /** Ein Bild der Leiste; file wird erst beim Absenden hochgeladen. */
 interface Item {
@@ -12,6 +16,8 @@ interface Item {
   name: string;
   /** Video (Galerie oder Platte): Bildrate und Frame-Zahl für den Frame-Zähler der Kachel, Maße für den Upscale-Faktor. */
   clip?: { fps: number; frames: number; width?: number; height?: number };
+  /** Bilderkette: das Stück bis zum nächsten Bild. */
+  next?: Piece;
 }
 
 /** Ein Video, das noch hochlädt; zieht beim Modellwechsel mit in die neue Leiste um (drain → follow). */
@@ -26,6 +32,10 @@ interface Field {
   el: HTMLElement;
   get(): ParamValue | undefined;
   set(v: ParamValue | undefined): void;
+  /** Video lädt noch hoch: abgesendet ginge der Auftrag still ohne es los. */
+  busy?(): boolean;
+  /** Videofelder: Datei übernehmen (Einfügen). */
+  take?(f: File): void;
   /** Nur Auswahlfelder: Optionen austauschen, der Wert bleibt wenn möglich. */
   setOptions?(options: string[], labels: Record<string, Text>): void;
 }
@@ -37,6 +47,7 @@ interface ImageField {
   set(items: Item[]): void;
   add(it: Item): void;
   take(f: Blob | null | undefined, name?: string): void;
+  busy(): boolean;
   /** Leert die Leiste und gibt Bilder und laufende Uploads heraus, für den Umzug in ein anderes Formular. */
   drain(): { items: Item[]; uploads: Upload[] };
   /** Laufenden Upload übernehmen: Fortschritt hier zeigen, fertig hier ablegen. */
@@ -65,12 +76,19 @@ interface WorkflowForm {
   figures: FigurePicker | null;
   /** Beim Zeigen des Formulars: veränderliche Auswahl (eigene LoRAs) neu holen. */
   refresh?: () => void;
+  chain?: ChainEditor;
+  /** Weiterführen: das Video-Feld und, sobald bekannt, Länge und Maße des Videos darin. */
+  tail?: { field: Field; info: ClipInfo | null };
 }
+
+type ClipInfo = Awaited<ReturnType<typeof api.videoFrame>>;
 
 export interface InputPanel {
   el: HTMLElement;
   /** Ergebnis als Eingangsbild in den Modus übernehmen, mit dem dort gewählten Modell. */
   continueFrom(g: Generation, mode: Mode): void;
+  /** Video weiterführen: ins Formular „Weiterführen“ legen. */
+  extendFrom(g: Generation): void;
   hasMode(mode: Mode): boolean;
   remix(g: Generation): void;
   /** Ergebnis als weiteres Bild in die Leiste, im Bearbeiten-Modus. */
@@ -402,7 +420,7 @@ function imageBar(key: string, spec: FieldSpec, max: number, token: string, onEr
   const drawStatus = () => { status.textContent = [...uploads.values()].map((u) => t('srcv.uploading', { name: u.file.name, pct: u.pct })).join(' · '); };
   // Neuer Stand der Leiste: laufende Uploads verfallen und fallen sofort aus Anzeige, Zählung und Umzug (drain)
   const bump = () => { epoch++; uploads.clear(); drawStatus(); };
-  const hint = max > 1 && token ? h('p', { class: 'bar-hint' }, t('bar.hint', { n: max, a: refToken(token, 2), b: refToken(token, 3) })) : null;
+  const hint = max > 1 && token ? h('p', { class: 'bar-hint' }, tx(spec.hint) ?? t('bar.hint', { n: max, a: refToken(token, 2), b: refToken(token, 3) })) : null;
 
   // Nach dem Hochladen ist src kein 'file' mehr, die Vorschau-URL bleibt aber ein Blob
   const release = (it: Item) => { if (it.url.startsWith('blob:')) URL.revokeObjectURL(it.url); };
@@ -516,6 +534,7 @@ function imageBar(key: string, spec: FieldSpec, max: number, token: string, onEr
     add,
     take,
     follow,
+    busy: () => uploads.size > 0,
     drain: () => {
       const out = { items: list, uploads: [...uploads.values()] };
       bump();
@@ -555,21 +574,29 @@ function frameCounter(src: { frame?: number }, clip: Item['clip'], video: HTMLVi
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+/** In ein Videofeld gezogener Galerie-Eintrag: ein Bild fiele erst beim Absenden auf. */
+function galleryVideo(id: string, use: () => void, onError: (msg: string) => void): void {
+  void api.generation(id).then((g) => { if (!g.video) return onError(t('vid.notVideo')); onError(''); use(); }).catch((e: Error) => onError(e.message));
+}
+
 /** Layout-Video: Datei oder Galerie-Video, wird sofort hochgeladen; der Wert ist die ID. → plan_layout_render */
 function videoField(key: string, spec: FieldSpec, onError: (msg: string) => void): Field {
   let value: string | undefined;
   let url = '';
+  const plain = Boolean(spec.tail || spec.head); // jedes Video, kein Layout
   // Zählt jede Änderung: eine Upload-Antwort zu einem inzwischen ersetzten Video wird verworfen
   let ticket = 0;
+  let loading = false;
   const fileInput = h('input', { type: 'file', accept: 'video/mp4,video/webm,video/quicktime,.mkv', class: 'hidden' });
   const box = h('div', { class: 'imgbar' });
   const release = () => { if (url.startsWith('blob:')) URL.revokeObjectURL(url); url = ''; };
 
   function render(name = '') {
+    loading = false;
     // Wert hat sich geändert (Upload fertig, Galerie, entfernt): frameWiring holt den Start-Frame
     box.dispatchEvent(new Event('video-change', { bubbles: true }));
     if (value === undefined) {
-      const empty = h('div', { class: 'drop', tabindex: 0 }, h('div', { class: 'drop-text' }, h('strong', {}, t('vid.title')), t('vid.sub')));
+      const empty = h('div', { class: 'drop', tabindex: 0 }, h('div', { class: 'drop-text' }, h('strong', {}, t(plain ? 'srcv.title' : 'vid.title')), t(plain ? 'srcv.sub' : 'vid.sub')));
       empty.addEventListener('click', () => fileInput.click());
       empty.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') fileInput.click(); });
       return box.replaceChildren(empty);
@@ -588,6 +615,7 @@ function videoField(key: string, spec: FieldSpec, onError: (msg: string) => void
     release();
     value = undefined;
     const mine = ++ticket;
+    loading = true;
     box.replaceChildren(h('div', { class: 'drop' }, h('div', { class: 'drop-text' }, t('vid.uploading'))));
     void api.uploadVideo(f, () => {}).then((u) => {
       if (mine !== ticket) return;
@@ -612,13 +640,13 @@ function videoField(key: string, spec: FieldSpec, onError: (msg: string) => void
     e.preventDefault();
     box.classList.remove('over');
     const gen = e.dataTransfer?.getData(GEN_DRAG);
-    if (gen) return set(gen);
+    if (gen) return galleryVideo(gen, () => set(gen), onError);
     take(e.dataTransfer?.files[0]);
   });
   fileInput.addEventListener('change', () => { take(fileInput.files?.[0]); fileInput.value = ''; });
 
   render();
-  return { el: h('div', { class: 'field' }, lbl(spec, key), box, fileInput, spec.hint ? h('small', { class: 'opt-hint' }, tx(spec.hint) ?? '') : null), get: () => value, set };
+  return { el: h('div', { class: 'field' }, lbl(spec, key), box, fileInput, spec.hint ? h('small', { class: plain ? 'bar-hint' : 'opt-hint' }, tx(spec.hint) ?? '') : null), get: () => value, set, busy: () => loading, take };
 }
 
 /** Start-Frame (frameOf): Zeit in der Bildrate der Quelle daneben; den Frame legt das Backend als Galerie-Bild ins Bildfeld, solange dort kein eigenes liegt. */
@@ -676,6 +704,7 @@ function sourceField(key: string, spec: FieldSpec, onError: (msg: string) => voi
   const drop = h('div', { class: 'drop', tabindex: 0 });
   // Zählt jede Änderung: die Antwort eines inzwischen ersetzten Uploads wird verworfen
   let ticket = 0;
+  let loading = 0;
   const show = (text: string) => drop.replaceChildren(h('div', { class: 'drop-text' }, text));
   const empty = () => drop.replaceChildren(h('div', { class: 'drop-text' }, h('strong', {}, t('srcv.title')), t('srcv.sub')));
 
@@ -683,12 +712,13 @@ function sourceField(key: string, spec: FieldSpec, onError: (msg: string) => voi
     if (!f) return;
     if (!VIDEO_NAME.test(f.name)) return onError(t('vid.notVideo'));
     onError('');
-    const mine = ++ticket;
+    const mine = loading = ++ticket;
     path.value = '';
     show(t('srcv.uploading', { name: f.name, pct: 0 }));
     api.uploadVideoSource(f, (share) => { if (mine === ticket) show(t('srcv.uploading', { name: f.name, pct: Math.round(share * 100) })); })
       .then((r) => { if (mine !== ticket) return; path.value = r.path; show(t('srcv.ready', { name: f.name })); })
-      .catch((e: Error) => { if (mine === ticket) { onError(e.message); empty(); } });
+      .catch((e: Error) => { if (mine === ticket) { onError(e.message); empty(); } })
+      .finally(() => { if (loading === mine) loading = 0; });
   }
 
   drop.addEventListener('click', () => fileInput.click());
@@ -699,7 +729,7 @@ function sourceField(key: string, spec: FieldSpec, onError: (msg: string) => voi
     e.preventDefault();
     drop.classList.remove('over');
     const gen = e.dataTransfer?.getData(GEN_DRAG);
-    if (gen) { ticket++; path.value = gen; return show(t('src.gallery')); }
+    if (gen) return galleryVideo(gen, () => { ticket++; path.value = gen; show(t('src.gallery')); }, onError);
     take(e.dataTransfer?.files[0]);
   });
   fileInput.addEventListener('change', () => { take(fileInput.files?.[0]); fileInput.value = ''; });
@@ -709,6 +739,8 @@ function sourceField(key: string, spec: FieldSpec, onError: (msg: string) => voi
   return {
     el: h('div', { class: 'field' }, lbl(spec, key), drop, fileInput, h('label', {}, t('srcv.or'), path)),
     get: () => path.value.trim() || undefined,
+    busy: () => loading === ticket && loading > 0,
+    take,
     set: (v) => {
       ticket++;
       path.value = typeof v === 'string' ? v : '';
@@ -718,39 +750,41 @@ function sourceField(key: string, spec: FieldSpec, onError: (msg: string) => voi
   };
 }
 
-const MODES: readonly Mode[] = ['t2i', 'edit', 't2v', 'i2v', 'flf2v', 'l2v', 'v2v', 'upscale', 'video', 'interp', 'prompt', 'cutout'];
-const MODE_KEY = {
-  t2i: 'mode.t2i', edit: 'mode.edit', upscale: 'mode.upscale', video: 'mode.video', t2v: 'mode.t2v', i2v: 'mode.i2v', flf2v: 'mode.flf2v', l2v: 'mode.l2v', v2v: 'mode.v2v', prompt: 'mode.prompt', cutout: 'mode.cutout', interp: 'mode.interp',
-} as const;
-const PICK = 'brennglas.model';
+const MENU = 'brennglas.menu';
+/** Bis 0.72: ein Modell für alles; gilt nur noch, bis das neue Menü einen eigenen Eintrag hat. */
+const OLD_PICK = 'brennglas.model';
 
-/** Gruppe im Dropdown, abgeleitet aus den Modi des Modells. */
-const GROUPS = ['image', 'movie', 'upscaleImage', 'upscaleVideo', 'interp', 'cutout', 'text'] as const;
-const GROUP_KEY = {
-  image: 'group.image', movie: 'group.movie', upscaleImage: 'group.upscaleImage', upscaleVideo: 'group.upscaleVideo', interp: 'group.interp',
-  cutout: 'group.cutout', text: 'group.text',
-} as const;
-const groupOf = (m: ModelInfo): (typeof GROUPS)[number] =>
-  m.modes.t2i || m.modes.edit ? 'image' : m.modes.t2v || m.modes.i2v || m.modes.l2v || m.modes.v2v ? 'movie' : m.modes.prompt ? 'text' : m.modes.cutout ? 'cutout'
-    : m.modes.interp ? 'interp' : m.modes.video ? 'upscaleVideo' : 'upscaleImage';
+/** Verfahren gewechselt: Quelle (als Feld, ein laufender Upload hängt daran) und Einstellungen ziehen mit. */
+function moveShot(from: WorkflowForm, to: WorkflowForm): void {
+  for (const [key, field] of [...from.fields]) {
+    const other = to.fields.get(key);
+    // Die Zielgröße gehört zum Verfahren: 8K von RelayVSR 4× wäre bei einem 2×-Modell nur aufgeblasen
+    if (!other || (key === 'size' && from.wf.scale !== to.wf.scale)) continue;
+    if (key !== 'src') { other.set(field.get()); continue; }
+    const mark = document.createComment('');
+    field.el.replaceWith(mark);
+    other.el.replaceWith(field.el);
+    mark.replaceWith(other.el);
+    from.fields.set(key, other);
+    to.fields.set(key, field);
+  }
+}
 
-function remembered(): string | null {
+function stored(key: string): string | null {
   try {
-    return localStorage.getItem(PICK);
+    return localStorage.getItem(key);
   } catch {
     return null;
   }
 }
 
-function remember(id: string): void {
-  try {
-    localStorage.setItem(PICK, id);
-  } catch {
-    // nur Bequemlichkeit
-  }
+/** Eigene Kopie für ein zweites Formular: eine Blob-Adresse gibt jede Leiste beim Leeren selbst frei. */
+async function copyItem(it: Item): Promise<Item> {
+  const url = it.url.startsWith('blob:') ? URL.createObjectURL(await (await fetch(it.url)).blob()) : it.url;
+  return { src: { ...it.src }, url, name: it.name, ...(it.clip ? { clip: it.clip } : {}) };
 }
 
-function buildForm(wf: WorkflowInfo, send: () => void, setError: (msg: string) => void, sceneable: boolean): WorkflowForm | null {
+function buildForm(wf: WorkflowInfo, send: () => void, setError: (msg: string) => void, { sceneable = false, chained = false, assist }: { sceneable?: boolean; chained?: boolean; assist?: () => void } = {}): WorkflowForm | null {
   const fields = new Map<string, Field>();
   let image: WorkflowForm['image'] = null;
   // Szene: Fläche + je Figur zwei Referenzen, die Leiste trägt nur den Rest
@@ -763,28 +797,49 @@ function buildForm(wf: WorkflowInfo, send: () => void, setError: (msg: string) =
   const section = h('div', { class: 'section hidden' });
   const advanced = h('div', { class: 'adv-body' });
   let factor: ReturnType<typeof factorField> | null = null;
+  let tail: WorkflowForm['tail'];
+  const changed = () => section.dispatchEvent(new Event('bar-change'));
+  const chain = chained ? chainEditor(wf.inputs.duration, changed, send) : undefined;
 
   for (const [key, spec] of Object.entries(wf.inputs)) {
+    // Die Länge steht in der Kette an jedem Stück
+    if (chain && key === 'duration') continue;
     if (key === 'prompt') {
-      prompt = h('textarea', { rows: 7, placeholder: `${tx(spec.placeholder) ?? ''}  (${t('form.submitHint')})`.trim() });
+      const hint = chain ? t('chain.commonHint') : `${tx(spec.placeholder) ?? ''}  (${t('form.submitHint')})`.trim();
+      prompt = h('textarea', { rows: chain ? 3 : 7, class: chain ? 'chain-prompt' : undefined, placeholder: hint });
       prompt.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send();
       });
-      if (spec.templates?.length) section.append(templateField(spec.templates, prompt, () => fields.get('sound')));
-      section.append(h('label', {}, lbl(spec, key), prompt));
+      if (spec.templates?.length && !chain) section.append(templateField(spec.templates, prompt, () => fields.get('sound')));
+      const label = h('label', {}, chain ? h('span', { class: 'lbl' }, t('chain.common')) : lbl(spec, key), prompt);
+      // Neben, nicht in der Beschriftung: ein Klick auf das Wort soll ins Feld führen
+      section.append(assist && !chain ? h('div', { class: 'assist-wrap' }, label, h('button', { type: 'button', class: 'assist-open', title: t('pg.openTitle'), onclick: assist }, t('pg.open'))) : label);
       continue;
     }
     if (spec.type === 'image') {
-      const field = imageBar(key, spec, 1 + wf.refs, wf.refToken ?? '', setError);
+      const field = chain ? imageBar(key, { ...spec, label: t('chain.images') }, CHAIN_MAX, '', setError) : imageBar(key, spec, 1 + wf.refs, wf.refToken ?? '', setError);
       image = { key, field };
       if (figures) section.append(figures.el, figures.format);
       section.append(field.el);
+      if (chain) {
+        field.el.append(h('p', { class: 'bar-hint' }, t('chain.similar')));
+        section.append(chain.el);
+        field.el.addEventListener('bar-change', () => chain.show(field.get()));
+      }
       continue;
     }
     if (spec.type === 'video') {
       const field = videoField(key, spec, setError);
       fields.set(key, field);
       section.append(field.el);
+      if (spec.tail) {
+        const mine: NonNullable<WorkflowForm['tail']> = tail = { field, info: null };
+        field.el.addEventListener('video-change', () => {
+          const source = field.get();
+          mine.info = null;
+          if (typeof source === 'string') void api.videoFrame(source, 0, false).then((r) => { if (field.get() === source) { mine.info = r; changed(); } }).catch((e: Error) => { if (field.get() === source) setError(e.message); });
+        });
+      }
       continue;
     }
     if (wf.kind === 'video' && key === 'src') {
@@ -814,10 +869,11 @@ function buildForm(wf: WorkflowInfo, send: () => void, setError: (msg: string) =
     const sw = spec.showIf ? fields.get(spec.showIf) : undefined;
     const field = fields.get(key);
     if (!sw || !field) continue;
-    const sync = () => field.el.classList.toggle('hidden', sw.get() !== true || sw.el.classList.contains('hidden'));
+    const video = wf.inputs[spec.showIf as string]?.type === 'video';
+    const sync = () => field.el.classList.toggle('hidden', (video ? sw.get() === undefined : sw.get() !== true) || sw.el.classList.contains('hidden'));
     const set = sw.set;
     sw.set = (v) => { set(v); sync(); };
-    sw.el.addEventListener('change', sync);
+    sw.el.addEventListener(video ? 'video-change' : 'change', sync);
     sync();
   }
   for (const [key, spec] of Object.entries(wf.inputs)) {
@@ -835,7 +891,7 @@ function buildForm(wf: WorkflowInfo, send: () => void, setError: (msg: string) =
     // Offen: dort stehen meist nur wenige Felder, zugeklappt übersieht man Wesentliches (Nutzer 01.12.2026)
     section.append(h('details', { class: 'adv', open: true }, h('summary', {}, t('form.advanced')), advanced));
   }
-  return prompt || image || wf.kind === 'video' ? { wf, section, prompt, fields, image, figures, refresh } : null;
+  return prompt || image || wf.kind === 'video' ? { wf, section, prompt, fields, image, figures, refresh, chain, tail } : null;
 }
 
 const TRIGGERS = 'brennglas.loraTriggers';
@@ -883,11 +939,12 @@ function loraWiring(wf: WorkflowInfo, fields: Map<string, Field>): (() => void) 
   }, () => {});
 }
 
-/** Modus-Tabs, darunter die Modelle dieses Modus; das Formular entsteht aus der *.map.json. */
+/** Oben was und welche Art, darunter das Modell (→ plan_video_workflows Phase 2); das Formular entsteht aus der *.map.json. */
 export function inputPanel(
-  workflows: WorkflowInfo[], models: ModelInfo[], onSubmit: (req: GenerateRequest, follow: boolean) => Promise<void>, onModelChange: () => void = () => {},
-  tools: Tool[] = [],
+  workflows: WorkflowInfo[], known: ModelInfo[], onSubmit: (req: GenerateRequest, follow: boolean) => Promise<void>, onChain: (req: ChainRequest) => Promise<void>,
+  onModelChange: () => void = () => {}, tools: Tool[] = [],
 ): InputPanel {
+  const models = known.map(withChain);
   const error = h('p', { class: 'form-error' });
   const setError = (msg: string) => { error.textContent = msg; };
   const submit = h('button', { type: 'submit', class: 'primary' });
@@ -901,6 +958,10 @@ export function inputPanel(
   const pgBox = h('div', { class: 'pg-box hidden' }, h('label', {}, h('span', { class: 'lbl' }, t('pg.result')), pgOut),
     h('div', { class: 'pg-actions' }, pgCopy, pgUse));
   let lastWork: { modelId: string; mode: Mode } | null = null;
+  /** Woher das Ergebnis stammt (Modell, Art, Text, Bild) und welcher Lauf gilt: ein Ergebnis zu einem alten Text verfällt. */
+  let pgFrom = '';
+  let pgRun = 0;
+  let pgBusy = false;
   pgCopy.addEventListener('click', () => void copyText(pgOut.value).then((ok) => {
     pgCopy.textContent = ok ? t('res.copied') : t('res.copyFail');
     setTimeout(() => { pgCopy.textContent = t('res.copy'); }, 1500);
@@ -914,12 +975,17 @@ export function inputPanel(
       active.prompt.focus();
     }
   });
+  // Bilderkette und Start + Ende teilen sich den Workflow, nicht das Formular
   const forms = new Map<string, WorkflowForm>();
+  const formKey = (m: ModelInfo, md: Mode) => (md === 'chain' ? `${m.modes[md] ?? ''}#chain` : m.modes[md] ?? '');
   const editFlows = new Set(models.map((m) => m.modes.edit));
-  for (const wf of workflows) {
-    const f = buildForm(wf, () => void send(), setError, editFlows.has(wf.name));
+  const chainFlows = new Set(models.map((m) => m.modes.chain));
+  const helper = models.find((m) => m.modes.prompt);
+  const variants = workflows.flatMap((wf) => [{ wf, chained: false }, ...(chainFlows.has(wf.name) ? [{ wf, chained: true }] : [])]);
+  for (const { wf, chained } of variants) {
+    const f = buildForm(wf, () => void send(), setError, { sceneable: editFlows.has(wf.name), chained, assist: helper && wf.kind !== 'text' ? () => void openAssist() : undefined });
     if (!f) continue;
-    forms.set(wf.name, f);
+    forms.set(chained ? `${wf.name}#chain` : wf.name, f);
     sections.append(f.section);
     // Stufe, Größe, Länge oder Zahl der Bilder gewechselt: Zeitzeilen folgen
     for (const ev of ['click', 'change', 'bar-change']) f.section.addEventListener(ev, () => { if (f === active && model) showBench(model, mode, true); });
@@ -928,33 +994,30 @@ export function inputPanel(
   // Modelle nur mit Modi, die hier keinen Reiter haben, bleiben draußen
   const usable = models.filter((m) => Object.values(m.modes).every((w) => w !== undefined && forms.has(w)) && MODES.some((md) => m.modes[md]));
   const modes = MODES.filter((md) => usable.some((m) => m.modes[md]));
-  const ready = (m: ModelInfo) => m.missing?.length === 0;
-
-  const tabs = modes.map((md) => h('button', { type: 'button', class: 'tab', onclick: () => select(model?.id, md) }, t(MODE_KEY[md])));
-  const optionText = (x: ModelInfo) => {
-    const name = `${tx(x.name) ?? x.id}${x.hint ? ` (${tx(x.hint) ?? ''})` : ''}`;
-    return x.missing?.length ? `${name} – ${t('model.notInstalled')}` : name;
+  const memory: MenuMemory = readMemory(stored(MENU), stored(OLD_PICK), usable);
+  const pick = (id: string | undefined, md?: Mode) => {
+    const before = model;
+    select(id, md);
+    // Einzelfreigabe gleich bei der Wahl binden: so steht es auch in der Absage des Backends an Claude
+    if ((id || model !== before) && model?.license.request && !model.licenseAck) void ensureLicense(model);
   };
-  const option = (x: ModelInfo) => h('option', { value: x.id }, optionText(x));
-  const modelSelect = h('select', { class: 'model-select' }, ...GROUPS.map((g) => {
-    const list = usable.filter((x) => groupOf(x) === g);
-    return list.length ? h('optgroup', { label: t(GROUP_KEY[g]) }, ...list.map(option)) : null;
-  }).filter((x) => x !== null));
+  // Bereich oder Art noch einmal angeklickt: das Modell bleibt, auch wenn ihm Dateien fehlen
+  const menu = modelMenu(usable, (kind) => { if (kind !== kindOf(mode)) pick(undefined, chooseMode(usable, kind, memory)); },
+    (md) => { if (md !== mode) pick(undefined, md); }, (id) => pick(id, mode), timeText);
+  const upNote = h('p', { class: 'bar-hint hidden' }, t('after.perHd', { s: 5 }));
+  const assistRow = h('div', { class: 'assist-head hidden' }, h('strong', {}, t('mode.prompt')),
+    h('button', { type: 'button', class: 'button ghost', onclick: () => { if (lastWork) select(lastWork.modelId, lastWork.mode); } }, t('pg.back')));
+  const after = afterPanel(models, workflows);
+  const afterSlot = h('div', {}, after.el);
   const licence = h('div', { class: 'lic-line' });
   const benchLine = h('div', { class: 'lic-line bench-line' });
   const ramLine = h('div', { class: 'lic-line bench-line' });
   const ownLine = h('div', { class: 'lic-line bench-line' });
-  const bench = h('details', { class: 'bench' }, h('summary', {}, t('bench.summary')), benchLine, ramLine, ownLine);
+  const bench = h('details', { class: 'bench' }, h('summary', {}, t('menu.details')), licence, benchLine, ramLine, ownLine);
   let stats: DurationStats = {};
   let statsAt = 0;
   const missing = h('p', { class: 'model-missing hidden' });
-  const tabsEl = h('div', { class: 'tabs' }, ...tabs);
-  const modelRow = h('div', { class: 'model-row' }, h('label', {}, h('span', { class: 'lbl' }, t('model.label')), modelSelect), licence, bench, missing);
-  modelSelect.addEventListener('change', () => {
-    select(modelSelect.value);
-    // Einzelfreigabe gleich bei der Wahl binden: so steht es auch in der Absage des Backends an Claude
-    if (model?.license.request && !model.licenseAck) void ensureLicense(model);
-  });
+  const modelRow = h('div', { class: 'model-row' }, menu.card, upNote, bench, missing);
   let toolOn = false;
   let tool: Tool | null = null;
 
@@ -963,7 +1026,7 @@ export function inputPanel(
     closeTool();
     tool = next;
     toolOn = true;
-    for (const x of [modelRow, tabsEl, count, pgBox, ...[...forms.values()].map((o) => o.section)]) x.classList.add('hidden');
+    for (const x of [modelRow, menu.head, assistRow, afterSlot, count, pgBox, ...[...forms.values()].map((o) => o.section)]) x.classList.add('hidden');
     tool.section.classList.remove('hidden');
     if (tool.beside) submitRow.prepend(tool.beside);
     submit.textContent = busy ? tool.busyLabel : tool.submitLabel;
@@ -978,7 +1041,8 @@ export function inputPanel(
     tool.section.classList.add('hidden');
     tool.beside?.remove();
     modelRow.classList.remove('hidden');
-    tabsEl.classList.remove('hidden');
+    menu.head.classList.remove('hidden');
+    afterSlot.classList.remove('hidden');
     tool.leave();
     tool = null;
   }
@@ -1004,56 +1068,84 @@ export function inputPanel(
       const m = usable.find((u) => u.id === x.id);
       if (m) m.missing = x.missing;
     }
-    for (const o of modelSelect.querySelectorAll('option')) {
-      const m = usable.find((u) => u.id === o.value);
-      if (m) o.textContent = optionText(m);
-    }
-    if (model) showMissing(model);
+    if (!model) return;
+    showMissing(model);
+    showBench(model, mode, true);
   }
 
-  /** Das Modell ist global gewählt; die Tabs zeigen nur, was es kann. Fehlt der Modus, gilt der erste. */
-  function select(modelId?: string, md?: Mode) {
-    const m = usable.find((x) => x.id === modelId) ?? usable.find((x) => x.id === remembered()) ?? usable.find(ready) ?? usable[0];
-    if (!m) return;
-    const next = [md, mode, ...MODES].find((x): x is Mode => x !== undefined && m.modes[x] !== undefined);
-    const wfName = next ? m.modes[next] : undefined;
-    const f = wfName ? forms.get(wfName) : undefined;
-    if (!next || !f) return;
+  /** Ohne Modell gilt das für die Art gemerkte, sonst das gewählte (chooseModel). */
+  function select(modelId?: string, md: Mode = mode) {
+    const m = usable.find((x) => x.id === modelId && x.modes[md]) ?? chooseModel(usable, md, model?.id, memory);
+    const f = m && forms.get(formKey(m, md));
+    if (!m || !f) return;
     closeTool();
+    const same = md === mode && f !== active;
     // Beim Modellwechsel im selben Modus Prompt und Bildleiste mitnehmen
-    if (next === mode && active?.prompt && f.prompt && f !== active && !f.prompt.value.trim()) f.prompt.value = active.prompt.value;
-    if (next === mode && f !== active && active?.figures && f.figures) f.figures.set(active.figures.get(), active.figures.aspect());
+    if (same && active?.prompt && f.prompt && !f.prompt.value.trim()) f.prompt.value = active.prompt.value;
+    if (same && active?.figures && f.figures) f.figures.set(active.figures.get(), active.figures.aspect());
     let cut = 0;
-    if (next === mode && f !== active && active?.image && f.image) {
+    if (same && active?.image && f.image) {
       const moving = active.image.field.drain();
       if (moving.items.length) f.image.field.set(moving.items);
       for (const u of moving.uploads) f.image.field.follow(u);
       cut = Math.max(0, moving.items.length + moving.uploads.length - f.image.field.max);
     }
+    if (same && active?.wf.kind === 'video' && f.wf.kind === 'video') moveShot(active, f);
     const changed = m !== model;
-    mode = next;
+    mode = md;
     model = m;
     active = f;
-    remember(m.id);
-    modelSelect.value = m.id;
-    tabs.forEach((b, i) => {
-      b.classList.toggle('on', modes[i] === next);
-      b.classList.toggle('hidden', m.modes[modes[i] as Mode] === undefined);
-    });
+    const text = f.wf.kind === 'text';
+    if (!text) {
+      lastWork = { modelId: m.id, mode: md };
+      const kind = kindOf(md);
+      memory.mode = md;
+      memory.models[md] = m.id;
+      if (kind) memory.kinds[kind] = md;
+      try {
+        localStorage.setItem(MENU, JSON.stringify(memory));
+      } catch {
+        // nur Bequemlichkeit
+      }
+    }
+    menu.show(md, m, lastWork?.mode);
+    assistRow.classList.toggle('hidden', !text);
+    upNote.classList.toggle('hidden', f.wf.kind !== 'video');
     for (const o of forms.values()) o.section.classList.toggle('hidden', o !== f);
     f.refresh?.();
+    f.chain?.show(f.image?.field.get() ?? []);
     licence.replaceChildren(t('lic.label'), ' ',
       h('a', { href: m.license.url, target: '_blank', rel: 'noopener noreferrer' }, m.license.name), ` · ${commercialLabel(m)}`);
     licence.title = tx(m.license.summary) ?? '';
-    showBench(m, next);
+    showBench(m, md);
     showMissing(m);
-    submit.textContent = tx(f.wf.submit) ?? t(f.image ? 'form.edit' : 'form.generate');
-    count.classList.toggle('hidden', f.wf.kind === 'video' || f.wf.kind === 'text');
-    pgBox.classList.toggle('hidden', f.wf.kind !== 'text' || !pgOut.value);
-    if (f.wf.kind !== 'text') lastWork = { modelId: m.id, mode: next };
+    submit.textContent = f.chain ? t('chain.submit') : tx(f.wf.submit) ?? t(f.image ? 'form.edit' : 'form.generate');
+    count.classList.toggle('hidden', f.wf.kind === 'video' || text || !!f.chain);
+    pgBox.classList.toggle('hidden', !text || !(pgOut.value || pgBusy));
     pgUse.disabled = !lastWork;
     setError(cut ? t('bar.cut', { n: cut, max: f.image?.field.max ?? 0 }) : '');
     if (changed) onModelChange();
+  }
+
+  /** Prompt-Assistent zum gerade offenen Formular: Text, Startbild und das passende Ziel gehen mit. */
+  async function openAssist() {
+    const [from, m, md] = [active, model, mode];
+    if (!helper || !from || !m) return;
+    const target = m.id === ASSIST_NO_CAMERA.model ? ASSIST_NO_CAMERA.target : ASSIST_TARGET[md];
+    const text = from.prompt?.value.trim() ?? '';
+    const first = from.image?.field.get()[0];
+    const key = JSON.stringify([m.id, md, text, first?.url]);
+    const same = key === pgFrom;
+    if (!same) { pgFrom = key; pgRun++; pgBusy = false; pgOut.value = ''; }
+    select(helper.id, 'prompt');
+    const f = active;
+    if (!f || f === from) return;
+    if (same) return void f.prompt?.focus(); // unverändert zurückgekehrt: eigene Stichworte und Ergebnis bleiben
+    if (f.prompt) f.prompt.value = text;
+    const wish = target === undefined ? undefined : f.wf.inputs.target?.options?.[target];
+    if (wish) f.fields.get('target')?.set(wish);
+    f.image?.field.set(first ? [await copyItem(first)] : []);
+    f.prompt?.focus();
   }
 
   window.addEventListener('paste', (e) => {
@@ -1064,6 +1156,9 @@ export function inputPanel(
     // Text aus Office bringt ein Bild mit; im Textfeld gewinnt der Text
     const target = e.target as HTMLElement | null;
     if (target?.closest('input, textarea') && e.clipboardData?.types.includes('text/plain')) return;
+    // Ein Video gehört ins Videofeld des Formulars; ohne eines wird ein Frame daraus
+    const field = video && active ? [...active.fields.values()].find((x) => x.take) : undefined;
+    if (video && field) { e.preventDefault(); return field.take?.(video); }
     if (!active?.image) switchTo('edit');
     if (!active?.image) return;
     e.preventDefault();
@@ -1094,8 +1189,13 @@ export function inputPanel(
     const m = model;
     if (!f || !m || busy || submit.disabled) return;
     setError('');
+    if (f.image?.field.busy() || [...f.fields.values()].some((x) => x.busy?.())) return setError(t('form.uploading'));
     const text = f.prompt?.value.trim() ?? '';
-    if (f.prompt && !text) return void f.prompt.focus();
+    if (f.chain) {
+      if ((f.image?.field.get().length ?? 0) < 2) return setError(t('chain.need'));
+      const open = f.chain.empty(text);
+      if (open) { setError(t('chain.needPrompt')); return open.focus(); }
+    } else if (f.prompt && !text) return void f.prompt.focus();
     // Nur wörtliche Stellen der Vorlagen zählen, eigene eckige Klammern bleiben erlaubt
     const soundField = f.fields.get('sound');
     const sound = String(soundField?.get() ?? '');
@@ -1110,7 +1210,14 @@ export function inputPanel(
     busy = true;
     submit.disabled = true;
     try {
-      if (!(await ensureLicense(m))) return;
+      // Bilder, Stücke und „Danach“ jetzt festhalten: während Lizenzfrage und Hochladen lässt sich weiterbauen
+      const then = after.get();
+      const gone = after.models().find((x) => x.missing?.length);
+      if (gone) throw new Error(t('form.afterGone', { name: tx(gone.name) ?? gone.id }));
+      const clips = f.chain?.clips(text) ?? [];
+      const items = [...(f.image?.field.get() ?? [])];
+      const n = f.wf.kind === 'video' ? 1 : Number(count.value);
+      for (const x of [m, ...after.models()]) if (!(await ensureLicense(x))) return;
       const params: Record<string, ParamValue> = {};
       for (const [key, field] of f.fields) {
         // Ausgeblendet (LoRA aus/ohne Auswahl): Backend nimmt den Default, eine leere Auswahl wäre keine erlaubte Option
@@ -1118,10 +1225,9 @@ export function inputPanel(
         const v = field.get();
         if (v !== undefined) params[key] = v;
       }
-      const req: GenerateRequest = { workflow: f.wf.name, params };
+      const req: GenerateRequest = { workflow: f.wf.name, params, ...(then ? { after: then } : {}) };
       if (f.prompt) req.prompt = text;
       if (f.image) {
-        const items = f.image.field.get();
         const figs = f.figures?.get() ?? [];
         if (items.length === 0 && !figs.length && !f.wf.inputs[f.image.key]?.optional) throw new Error(t('form.needImage'));
         if (figs.length && f.figures) {
@@ -1135,15 +1241,23 @@ export function inputPanel(
           req.images.push(it.src);
         }
       }
+      if (f.chain) return await onChain({ workflow: f.wf.name, images: req.images ?? [], clips, params, ...(then ? { after: then } : {}) });
       if (f.wf.kind === 'text') {
+        const mine = ++pgRun;
         pgOut.value = '';
         pgOut.placeholder = t('pg.busy');
+        pgBusy = true;
         pgBox.classList.remove('hidden');
-        pgOut.value = (await api.enhance(req)).text;
+        try {
+          const { text: written } = await api.enhance(req);
+          if (mine === pgRun) pgOut.value = written;
+        } finally {
+          if (mine === pgRun) pgBusy = false;
+          pgBox.classList.toggle('hidden', active?.wf.kind !== 'text' || !(pgOut.value || pgBusy));
+        }
         return;
       }
       // Serie: fester Seed zählt hoch, ohne Seed würfelt der Server je Job
-      const n = f.wf.kind === 'video' ? 1 : Number(count.value);
       const seed = Object.entries(f.wf.inputs).find(([, s]) => s.random);
       const seriesId = n > 1 ? crypto.randomUUID() : null;
       for (let i = 0; i < n; i++) {
@@ -1160,33 +1274,65 @@ export function inputPanel(
     }
   }
 
-  /** Reihenfolge: Modell des Bildes, dann das gewählte, dann die Liste – installierte vor fehlenden. */
+  /** Reihenfolge: Modell des Bildes, dann das für die Art gemerkte, das gewählte, die Liste – installierte vor fehlenden. */
   function targetFor(g: Generation | null, md: Mode): ModelInfo | undefined {
     const origin = g ? usable.find((x) => Object.values(x.modes).includes(g.workflow)) : undefined;
-    const cands = [origin, model, ...usable].filter((x): x is ModelInfo => !!x?.modes[md]);
-    return cands.find(ready) ?? cands[0];
+    return origin?.modes[md] && installed(origin) ? origin : chooseModel(usable, md, model?.id, memory);
+  }
+
+  /** Stufe eines Formulars für die Zeiten; in der Kette ohne Längenfeld die Vorgabe. */
+  function stageOf(f: WorkflowForm | null | undefined, images = 0, seconds?: number): string | undefined {
+    const val = (k: string) => f?.fields.get(k)?.get();
+    return benchStage({ megapixels: val('megapixels'), size: val('size'), duration: seconds ?? val('duration') ?? f?.wf.inputs.duration?.default }, images);
+  }
+
+  /** Eigene oder geschätzte Zeit, sonst die der RTX 3090; Hochskalierer je 5 s in 1080p, weil der Browser die Quelle nicht kennt. */
+  function timeMs(m: ModelInfo, md: Mode, seconds?: number): number | null {
+    if (md === 'video' || md === 'interp') return afterMs(models, stats, m, md, { mp: 2.07, frames: 121 });
+    const f = forms.get(formKey(m, md));
+    const real = md === 'chain' ? 'flf2v' : md;
+    const pe = f?.fields.get('pe')?.get() === true;
+    const stage = stageOf(f, f === active ? f?.image?.field.get().length : 0, seconds);
+    const factor = refFactor(m.bench, real, stage, pe);
+    const ms = benchTimes(models, stats, m, real, stage)[pe ? 'enhanced' : 'plain']?.ms ?? (factor === undefined ? null : factor * BENCH_UNIT_MS);
+    // Ohne Stufe (H3) steckt die Länge nicht in der Zeit, sie gilt für 5 s
+    return ms === null || stage !== undefined || seconds === undefined ? ms : (ms * seconds) / 5;
+  }
+
+  function timeText(m: ModelInfo, md: Mode): string | null {
+    const ms = timeMs(m, md);
+    if (ms === null) return null;
+    const s = `~${shortDuration(ms, lang)}`;
+    return md === 'chain' ? t('menu.perClip', { s }) : s;
   }
 
   /** Zeit auf der RTX 3090, eigene oder geschätzte Zeit, RAM-Empfehlung; Laufzeiten höchstens alle 20 s neu holen. */
   function showBench(m: ModelInfo, md: Mode, fresh = false) {
+    const f = active;
+    const chain = f?.chain;
+    const val = (k: string) => (k === 'duration' && chain ? chain.seconds() || f.wf.inputs.duration?.default : f?.fields.get(k)?.get());
+    // Der Film ist Video + Fortsetzung; eine hochgeladene Datei ergibt nur die Fortsetzung
+    const src = f?.tail?.info ?? null;
+    after.show(m, md, val, stats, src && { ...src, duration: UUID.test(String(f?.tail?.field.get())) ? src.duration : 0 });
+    chain?.sum((s) => timeMs(m, md, s));
+    menu.refresh();
     const b = m.bench;
-    bench.classList.toggle('hidden', !b);
-    ownLine.classList.add('hidden');
+    for (const x of [benchLine, ramLine, ownLine]) x.classList.toggle('hidden', !b || x === ownLine);
     if (!b) return;
+    const real = md === 'chain' ? 'flf2v' : md;
     const d = (ms: number) => shortDuration(ms, lang);
-    const val = (k: string) => active?.fields.get(k)?.get();
     // Bilder wie beim Absenden: Szene = leere Fläche + je Figur Porträt und Blatt + Leiste
-    const items = active?.image?.field.get().length ?? 0;
+    const items = chain ? 0 : active?.image?.field.get().length ?? 0;
     const figs = active?.figures?.get().length ?? 0;
-    const stage = benchStage({ megapixels: val('megapixels'), size: val('size'), duration: val('duration') }, figs ? 1 + 2 * figs + items : items);
+    const stage = stageOf(f, figs ? 1 + 2 * figs + items : items);
     const st = stage === undefined ? null : parseStage(stage);
     const label = !st ? null : st.mp !== undefined
       ? [`${st.mp.toLocaleString(lang)} MP`, st.images ? t('bench.images', { n: st.images }) : null].filter(Boolean).join(', ')
       : `${st.size}p, ${st.duration?.toLocaleString(lang)} s`;
     const at = label ? ` (${label})` : '';
-    const speed = refFactor(b, md, stage, false);
-    const enh = refFactor(b, md, stage, true);
-    const times = benchTimes(models, stats, m, md, stage);
+    const speed = refFactor(b, real, stage, false);
+    const enh = refFactor(b, real, stage, true);
+    const times = benchTimes(models, stats, m, real, stage);
     // Referenz der RTX 3090, darunter RAM, dann die eigene GPU (gemessen oder geschätzt)
     const pair = (a: number | undefined, e: number | undefined) =>
       [a !== undefined ? d(a) : null, e !== undefined ? t('bench.enh', { s: d(e) }) : null].filter(Boolean).join(' · ');
@@ -1231,6 +1377,17 @@ export function inputPanel(
     }
   }
 
+  function extendFrom(g: Generation) {
+    switchTo('extend', g);
+    const f = active;
+    if (mode !== 'extend' || !f?.tail) return;
+    f.tail.field.set(g.id);
+    f.fields.get('look')?.set(typeof g.params.look === 'string' ? g.params.look : '');
+    if (!f.prompt) return;
+    f.prompt.value = '';
+    f.prompt.focus();
+  }
+
   /** Parameter eines Bildes zurück ins Formular, inklusive Seed – zum Variieren den Seed leeren. */
   function remix(g: Generation) {
     const hit = usable.flatMap((m) => MODES.filter((md) => m.modes[md] === g.workflow).map((md) => ({ m, md })))[0];
@@ -1241,6 +1398,7 @@ export function inputPanel(
     if (f.prompt) f.prompt.value = g.prompt;
     // Fehlt ein Wert (Bild älter als das Feld), gilt der Default – nicht der zufällig gerade eingestellte
     for (const [key, field] of f.fields) field.set(g.params[key] ?? f.wf.inputs[key]?.default);
+    after.set(g.params);
     if (f === active && model) showBench(model, mode, true);
     // Szene aus Figuren: Auswahl und Format zurück, die Leiste trug nur Zusatzbilder
     const figs = typeof g.params.figures === 'string' ? g.params.figures.split(',').filter(Boolean) : [];
@@ -1259,6 +1417,7 @@ export function inputPanel(
       f.image.field.set([main, ...refs]);
     }
     f.prompt?.focus();
+    if (f.wf.kind === 'video' && g.params.afterInterp !== undefined) setError(t('form.remixSmooth'));
   }
 
   /** Referenz gehört zur laufenden Arbeit: gewähltes Modell vor der Herkunft des Bildes. */
@@ -1280,13 +1439,13 @@ export function inputPanel(
     active?.prompt?.focus();
   }
 
-  select();
+  select(undefined, memory.mode && modes.includes(memory.mode) ? memory.mode : modes[0]);
   for (const x of tools) sections.append(x.section);
   const el = h('form', { class: 'panel input-panel', onsubmit: (e: Event) => void send(e) },
-    modelRow, tabsEl,
-    sections, submitRow, error, pgBox);
+    menu.head, assistRow, modelRow,
+    sections, afterSlot, submitRow, error, pgBox);
   // select() stellt Modell-Zeile, Formular und Absende-Knopf wieder her
   const leaveTool = () => toolOn && select(model?.id, mode);
-  return { el, continueFrom, remix, addReference, hasMode: (md) => modes.includes(md), targetName: (g, md) => targetFor(g, md)?.short ?? null, setFigures, setModels, useFigure, openTool, closeTool: leaveTool,
+  return { el, continueFrom, extendFrom, remix, addReference, hasMode: (md) => modes.includes(md), targetName: (g, md) => targetFor(g, md)?.short ?? null, setFigures, setModels, useFigure, openTool, closeTool: leaveTool,
     refreshTimes: () => { statsAt = 0; if (model) showBench(model, mode); }, clearError: () => setError('') };
 }

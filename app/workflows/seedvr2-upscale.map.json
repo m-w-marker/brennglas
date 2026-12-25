@@ -11,6 +11,7 @@
     "de": "Hochskalieren",
     "en": "Upscale"
   },
+  "scale": 4,
   "inputs": {
     "image": {
       "node": "IN_IMAGE",

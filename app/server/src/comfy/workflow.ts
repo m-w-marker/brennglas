@@ -127,12 +127,23 @@ export function addRefs(graph: ApiGraph, map: WorkflowMap, names: string[]): voi
   });
 }
 
-/** Nimmt einen Eingabe-Node samt aller Kanten auf ihn aus dem Graphen (optionales Bild ohne Datei); ändert graph. */
+/** Schreibt je Bild eine Zeile in die Text-Nodes (H3 Referenz: wer ist <Subject n>); ändert graph. */
+export function refLines(graph: ApiGraph, map: WorkflowMap, count: number): void {
+  for (const { node, text } of map.refs?.lines ?? []) {
+    (graph[findNodeId(graph, node)] as ApiNode).inputs.value = Array.from({ length: count }, (_, i) => text.replaceAll('{n}', String(i + 1))).join('\n');
+  }
+}
+
+/** Nimmt einen Eingabe-Node samt aller Kanten auf ihn aus dem Graphen (optionales Bild oder Video ohne Datei), dazu Nodes, die nur an ihm hingen; ändert graph. */
 export function dropInput(graph: ApiGraph, title: string): void {
-  const id = findNodeId(graph, title);
-  delete graph[id];
-  for (const node of Object.values(graph)) {
-    for (const [field, v] of Object.entries(node.inputs)) if (Array.isArray(v) && v[0] === id) delete node.inputs[field];
+  const gone = [findNodeId(graph, title)];
+  for (let id = gone.pop(); id !== undefined; id = gone.pop()) {
+    delete graph[id];
+    for (const [other, node] of Object.entries(graph)) {
+      const hit = Object.entries(node.inputs).filter(([, v]) => Array.isArray(v) && v[0] === id);
+      for (const [field] of hit) delete node.inputs[field];
+      if (hit.length && !Object.values(node.inputs).some(Array.isArray)) gone.push(other);
+    }
   }
 }
 

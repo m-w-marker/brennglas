@@ -2,6 +2,10 @@
   "id": "qwen21",
   "name": "Qwen-Image-2.1 Turbo",
   "short": "Qwen 2.1",
+  "brief": {
+    "de": "Stark bei Schrift im Bild, bearbeitet bis 10 Bilder · bis 4 MP",
+    "en": "Strong at lettering, edits up to 10 images · up to 4 MP"
+  },
   "vendor": "Alibaba Qwen",
   "order": 4,
   "modes": {

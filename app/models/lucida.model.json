@@ -2,6 +2,10 @@
   "id": "lucida",
   "name": "Lucida",
   "short": "Lucida",
+  "brief": {
+    "de": "Haare, Fell, Glas und anderes Durchscheinendes",
+    "en": "Hair, fur, glass and other see-through things"
+  },
   "vendor": "egeorcun (BiRefNet)",
   "order": 12,
   "modes": {

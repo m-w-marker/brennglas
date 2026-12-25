@@ -2642,7 +2642,7 @@ export function cutView(onMarks: () => void): Cut {
     save();
     drawSettings();
     drawInspector();
-    play(videoUrl(g.id), t('cut.opened'));
+    if (g.video) play(videoUrl(g.id), t('cut.opened')); // ein gescheiterter Film hat keins
   }
 
   undo.addEventListener('click', () => {

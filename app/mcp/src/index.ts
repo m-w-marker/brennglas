@@ -18,7 +18,11 @@ Work like a director when asked for a film, spot or sequence:
    hand loosely at the handle) or try several seeds.
 3. Animate each shot with image to video. LTX-2.5 (ltx25-i2v) has camera presets, look and sound; Wan Fun Camera
    (wan22cam-i2v) gives precise pan/zoom/roll paths but no sound. Large LTX moves need >= 5 s and pe=true or a detailed prompt.
-   First + last frame (ltx25-flf2v) makes controlled transitions between two images.
+   First + last frame (ltx25-flf2v) makes controlled transitions between two images. For a chain of images render one such clip per
+   pair and join them with concat_videos and fade 0.33: the model redraws the shared image slightly, a hard cut would jump.
+   Images of the same scene from a similar camera work best, others dissolve instead of moving.
+   To let a finished shot go on, use ltx25-extend (params.clip = its gallery id, duration = how much longer): motion and sound of
+   its last second carry on. The result holds only the new part; "film" is the id of both joined, done a few seconds later.
 4. Look at each result preview; redo a shot rather than keep a weak one. Then join the shots with concat_videos (fade 0 for cuts,
    0.3 to 0.8 for soft transitions).
 5. Finish in concat_videos, not in the model: one continuous music track (music, the shots' own sounds are ducked under it), the logo
@@ -74,7 +78,7 @@ Edit strength (denoise, 0.8 to 1): 1 is the free edit, below that the edit start
 perspective. Around 0.9 turns a 3D render into a photo without rebuilding it; below 0.85 hardly anything changes.
 Call list_models first to see models, fields and option names. Prefer English prompts. Tell the user the gallery ids and links.`;
 
-const server = new McpServer({ name: 'brennglas', version: '0.22.0' }, { instructions: INSTRUCTIONS });
+const server = new McpServer({ name: 'brennglas', version: '0.23.0' }, { instructions: INSTRUCTIONS });
 
 const text = (t: string): CallToolResult => ({ content: [{ type: 'text', text: t }] });
 const fail = (e: unknown): CallToolResult => ({ content: [{ type: 'text', text: (e as Error).message }], isError: true });
@@ -88,6 +92,8 @@ function describeField(key: string, s: FieldSpec): Record<string, unknown> {
   if (s.max !== undefined) out.max = s.max;
   if (s.presets) out.presets = s.presets.map((p) => `${en(p.label)}=${p.value}`);
   if (s.options) out.options = s.options.map((o) => (o.length > 40 || !o ? en(s.optionLabels?.[o]) ?? o : o));
+  // Kurze Werte wie edit/motion sagen allein nicht, was sie tun
+  if (s.optionHints && s.options?.every((o) => o && o.length <= 40)) out.optionHints = Object.fromEntries(s.options.map((o) => [o, [en(s.optionLabels?.[o]), en(s.optionHints?.[o])].filter(Boolean).join(' – ')]));
   if (s.hint) out.hint = en(s.hint);
   if (s.type === 'video') out.hint = ['gallery id of a video or absolute path of a local mp4, webm or mov file.', en(s.hint)].filter(Boolean).join(' ');
   if (s.optional) out.optional = true;
@@ -110,6 +116,7 @@ async function report(g: Generation): Promise<CallToolResult> {
     ...(g.expandedPrompt && g.expandedPrompt !== g.prompt ? { expandedPrompt: g.expandedPrompt } : {}),
     ...(g.status === 'done' ? { size: `${g.width}x${g.height}`, seconds: g.durationMs ? Math.round(g.durationMs / 1000) : null } : {}),
     ...(g.status === 'done' ? { image: `${BASE}/api/images/${g.id}/full`, ...(g.video ? { video: `${BASE}/api/images/${g.id}/video` } : {}) } : {}),
+    ...(g.status === 'done' && typeof g.params.filmId === 'string' ? { film: g.params.filmId } : {}),
     ...(g.error ? { error: g.error } : {}),
     ...(g.status === 'queued' || g.status === 'running' ? { hint: 'Still rendering; call wait_for_job with this id.' } : {}),
   };

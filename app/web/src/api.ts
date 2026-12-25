@@ -1,4 +1,4 @@
-import type { ClaudeConfig, DurationStats, EditProject, Figure, FigureRequest, FigureSheetRequest, GenerateRequest, Generation, GenerationFilter, Health, MemoryStats, ModelInfo, Page, ProjectInfo, ProjectKind, QueueItem, SseEvent, Text, UploadResult, WorkflowInfo } from '@brennglas/shared';
+import type { ChainRequest, ClaudeConfig, DurationStats, EditProject, Figure, FigureRequest, FigureSheetRequest, GenerateRequest, Generation, GenerationFilter, Health, MemoryStats, ModelInfo, Page, ProjectInfo, ProjectKind, QueueItem, SseEvent, Text, UploadResult, WorkflowInfo } from '@brennglas/shared';
 
 /** Der Typ kommt aus der Windows-Registry und ist uneinheitlich (.aac = audio/vnd.dlna.adts); die Endung entscheidet. */
 function audioType(file: File): string {
@@ -139,6 +139,9 @@ export const api = {
   /** Bildbearbeitung: hochgeladenes Ergebnis + Projekt → neuer Galerie-Eintrag. */
   imageEdit: (image: string, project: EditProject) =>
     fetch('/api/image-edit', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ image, project }) }).then((r) => json<Generation>(r)),
+  /** Bilderkette: je Bildpaar ein Auftrag, am Ende ein Film (filmId null bei nur einem Paar). */
+  imageChain: (req: ChainRequest) =>
+    fetch('/api/chain', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(req) }).then((r) => json<{ ids: string[]; filmId: string | null }>(r)),
   generate: (req: GenerateRequest) =>
     fetch('/api/generate', {
       method: 'POST',

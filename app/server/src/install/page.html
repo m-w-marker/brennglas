@@ -233,7 +233,7 @@ const T = {
     lgRam: 'RAM: empfohlener Arbeitsspeicher, auch für Karten mit 12–16 GB; ~ = geschätzt, ohne eigene RAM-Messung',
     ramEst: 'geschätzt', ramTip: 'Gemessen auf einer RTX 3090 mit 96 GB RAM: ComfyUI hält nach einem Modell 15–23 GB im Arbeitsspeicher, H3 Video bis 58 GB. Karten mit 16 und 12 GB liefen ohne Zeitverlust, der Engpass ist der RAM. Mit wenig RAM ist die Empfehlung nicht getestet.',
     ramShort: 'Dein Rechner hat {gb} GB RAM, weniger als empfohlen für {list}. Das kann langsam werden oder abbrechen; Windows muss dafür die Auslagerungsdatei vergrößern dürfen (Standard).',
-    k_t2i: 'Text to Image', k_edit: 'Bearbeiten', k_t2v: 'Text to Video', k_i2v: 'Image to Video', k_flf2v: 'First + Last Frame', k_l2v: 'Layout to Video', k_v2v: 'Video to Video',
+    k_t2i: 'Text to Image', k_edit: 'Bearbeiten', k_t2v: 'Text to Video', k_i2v: 'Image to Video', k_flf2v: 'First + Last Frame', k_extend: 'Weiterführen', k_r2v: 'Referenz', k_l2v: 'Layout to Video', k_v2v: 'Video to Video',
     k_upscale: 'Hochskalieren', k_video: 'Video hochskalieren', k_interp: 'Zwischenbilder', k_prompt: 'schreibt Prompts', k_cutout: 'Freistellen',
     s4: 'Modell mit eigener Freigabe', s4n: 'nicht in „Empfohlene“ oder „Alle“',
     spHow: 'Wohnst du in einem ausgeschlossenen Land, beantrage zuerst die Freigabe über das Formular des Herstellers. Die Antwort kommt meist innerhalb weniger Minuten per Mail.',
@@ -278,7 +278,7 @@ const T = {
     lgRam: 'RAM: recommended system memory, also for 12–16 GB cards; ~ = estimated, no RAM measurement of our own',
     ramEst: 'estimated', ramTip: 'Measured on an RTX 3090 with 96 GB RAM: ComfyUI keeps 15–23 GB in system memory after a model, H3 Video up to 58 GB. 16 and 12 GB cards ran without losing time, the limit is RAM. The recommendation is not tested on low-RAM machines.',
     ramShort: 'This computer has {gb} GB RAM, less than recommended for {list}. It may get slow or stop; Windows must be allowed to grow the page file (the default).',
-    k_t2i: 'text to image', k_edit: 'edit', k_t2v: 'text to video', k_i2v: 'image to video', k_flf2v: 'first + last frame', k_l2v: 'layout to video', k_v2v: 'video to video',
+    k_t2i: 'text to image', k_edit: 'edit', k_t2v: 'text to video', k_i2v: 'image to video', k_flf2v: 'first + last frame', k_extend: 'extend', k_r2v: 'reference', k_l2v: 'layout to video', k_v2v: 'video to video',
     k_upscale: 'image upscale', k_video: 'video upscale', k_interp: 'in-between frames', k_prompt: 'writes prompts', k_cutout: 'background removal',
     s4: 'Model with a separate permission', s4n: 'not part of “Recommended” or “All”',
     spHow: 'If you live in an excluded country, first request a permission with the vendor’s form. The answer usually arrives within minutes by e-mail.',
@@ -311,7 +311,7 @@ const $ = (id) => document.getElementById(id);
 const gb = (n) => (!n ? '0 MB' : n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : `${Math.max(1, Math.round(n / 1024 ** 2))} MB`);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 const link = (url, text) => `<a href="${esc(url)}" target="_blank" rel="noopener">${text}</a>`;
-const GROUPS = [['g1', ['t2i', 'edit']], ['g2', ['t2v', 'i2v', 'flf2v', 'l2v', 'v2v']], ['g3', ['upscale', 'video', 'interp']], ['g4', ['prompt', 'cutout']]];
+const GROUPS = [['g1', ['t2i', 'edit']], ['g2', ['t2v', 'i2v', 'flf2v', 'extend', 'l2v', 'v2v', 'r2v']], ['g3', ['upscale', 'video', 'interp']], ['g4', ['prompt', 'cutout']]];
 
 async function api(path, body) {
   const res = await fetch(path, body === undefined ? { headers: { 'x-key': KEY } }
@@ -409,7 +409,8 @@ function renderModels() {
     html += `<tr class="group"><td colspan="6">${t(g)}</td></tr>`;
     for (const m of ms) {
       const inst = m.status === 'installed';
-      const what = tx(m.hint) || m.modes.map((x) => t('k_' + x)).join(', ');
+      // „am schnellsten“ allein sagt nicht, wobei
+      const what = m.modes[0] === 'video' && tx(m.hint) ? `${t('k_video')}: ${tx(m.hint)}` : tx(m.hint) || m.modes.map((x) => t('k_' + x)).join(', ');
       html += `<tr class="m ${inst ? 'inst' : ''} ${S.sel.has(m.id) && !inst ? 'sel' : ''}" data-id="${esc(m.id)}">
         <td class="c"><input type="checkbox" ${inst || S.sel.has(m.id) ? 'checked' : ''} ${inst ? 'disabled' : ''}></td>
         <td><span class="name">${nm(m)}</span>${m.recommended ? `<span class="rec">${t('rec')}</span>` : ''}<span class="hint">${esc(what)}</span></td>

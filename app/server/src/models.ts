@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { Mode, ModelSpec } from '@brennglas/shared';
 import type { ApiGraph, Workflow } from './comfy/workflow.ts';
 
-const MODES: readonly Mode[] = ['t2i', 'edit', 'upscale', 'video', 't2v', 'i2v', 'flf2v', 'l2v', 'v2v', 'prompt', 'cutout', 'interp'];
+const MODES: readonly Mode[] = ['t2i', 'edit', 'upscale', 'video', 't2v', 'i2v', 'flf2v', 'extend', 'l2v', 'v2v', 'r2v', 'prompt', 'cutout', 'interp'];
 
 /** Loader-Node → ComfyUI-Modellordner und das Feld mit dem Dateinamen. */
 const LOADERS: Record<string, { folder: string; field: string }> = {

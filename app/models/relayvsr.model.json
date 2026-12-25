@@ -8,8 +8,12 @@
     "video": "relayvsr-video"
   },
   "hint": {
-    "de": "Diffusion, bis 8K",
-    "en": "diffusion, up to 8K"
+    "de": "mittleres Tempo",
+    "en": "medium speed"
+  },
+  "note": {
+    "de": "Diffusion, bis 8K; kann bei Filmkorn leicht pulsieren.",
+    "en": "Diffusion, up to 8K; may pulse slightly on film grain."
   },
   "license": {
     "name": "Apache License 2.0",
@@ -28,6 +32,10 @@
       "de": "100 Frames 1080p → 8K",
       "en": "100 frames 1080p → 8K"
     },
-    "ramGB": 64
+    "ramGB": 64,
+    "clip": {
+      "frames": 100,
+      "mp": 2.07
+    }
   }
 }

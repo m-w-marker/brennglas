@@ -9,8 +9,12 @@
     "video": "realplksr-video"
   },
   "hint": {
-    "de": "GAN, fein",
-    "en": "GAN, fine"
+    "de": "am langsamsten",
+    "en": "slowest"
+  },
+  "note": {
+    "de": "Holt die feinsten Details heraus.",
+    "en": "Brings out the finest detail."
   },
   "license": {
     "name": "Apache License 2.0",
@@ -29,6 +33,10 @@
       "de": "100 Frames 1080p → 4K",
       "en": "100 frames 1080p → 4K"
     },
-    "ramGB": 32
+    "ramGB": 32,
+    "clip": {
+      "frames": 100,
+      "mp": 2.07
+    }
   }
 }

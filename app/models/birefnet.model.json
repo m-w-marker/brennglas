@@ -2,6 +2,10 @@
   "id": "birefnet",
   "name": "BiRefNet",
   "short": "BiRefNet",
+  "brief": {
+    "de": "Feste Objekte und Produkte, saubere Kanten",
+    "en": "Solid objects and products, clean edges"
+  },
   "vendor": "ZhengPeng7",
   "order": 11,
   "recommended": true,

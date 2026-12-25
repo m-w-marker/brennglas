@@ -29,13 +29,14 @@ function run(tool: 'ffmpeg' | 'ffprobe', args: string[], cwd?: string, feed?: As
 /** channels: Kanäle der ersten Tonspur, 0 = keine. */
 export async function probe(file: string): Promise<ClipInfo & { channels: number }> {
   const raw = await run('ffprobe', ['-v', 'error', '-show_entries',
-    'stream=codec_type,width,height,r_frame_rate,avg_frame_rate,duration,channels:stream_disposition=attached_pic:format=duration', '-of', 'json', file]);
-  type Stream = { codec_type?: string; width?: number; height?: number; r_frame_rate?: string; avg_frame_rate?: string; duration?: string; channels?: number; disposition?: { attached_pic?: number } };
+    'stream=codec_type,width,height,r_frame_rate,avg_frame_rate,duration,channels:stream_disposition=attached_pic:stream_tags=DURATION:format=duration', '-of', 'json', file]);
+  type Stream = { codec_type?: string; width?: number; height?: number; r_frame_rate?: string; avg_frame_rate?: string; duration?: string; channels?: number; disposition?: { attached_pic?: number }; tags?: { DURATION?: string } };
   const j = JSON.parse(raw) as { streams?: Stream[]; format?: { duration?: string } };
   // Cover-Bild in mp4/m4a zählt als Video-Stream, ist aber keins
   const v = j.streams?.find((s) => s.codec_type === 'video' && !s.disposition?.attached_pic);
   // Länge der Videospur: ist sie kürzer als der Container, setzte xfade sonst hinter ihr Ende an und verlöre den Rest still
-  const own = Number(v?.duration);
+  // MKV und WebM nennen sie nur als Text „00:00:03.000“
+  const own = Number(v?.duration) || (v?.tags?.DURATION ?? '').split(':').reduce((s, x) => s * 60 + Number(x), 0);
   const duration = own > 0 ? own : Number(j.format?.duration);
   if (!v?.width || !v.height || !Number.isFinite(duration)) throw new Error(`No readable video: ${file}`);
   const audio = j.streams?.find((s) => s.codec_type === 'audio');
@@ -285,6 +286,47 @@ export async function loaderFrame(file: string, at: number): Promise<Buffer> {
     if (!existsSync(png)) await run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-an', ...pre, '-i', file, ...post, '-frames:v', '1', png]);
     if (!existsSync(png)) throw new RangeError(`No frame at ${at.toFixed(3)} s – past the end of the video`);
     return readFileSync(png);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Ab dieser kurzen Kante rechnet Weiterführen kleiner; mehr geht nicht erst hoch und durch reverse, das alle Bilder im Speicher hält. */
+const TAIL_EDGE = 1088;
+/** Abtastrate und Samples je Latent des LTX-Ton-Encoders (comfy/sd.py). */
+const LTX_RATE = 44100, LTX_HOP = 4096;
+
+/** Das Ende eines Videos, `frames` Bilder in 24 fps samt Ton (Weiterführen), verlustfrei als MKV. Rückwärts gezählt: so ist das letzte Bild
+ *  bei jeder Bildrate das letzte der Quelle, sonst spränge die Fortsetzung. */
+export async function tailClip(file: string, frames: number, info: { duration: number; width: number; height: number }): Promise<Buffer> {
+  const start = Math.max(0, info.duration - frames / 24);
+  const from = Math.max(0, start - 0.25);
+  // grenze: andere Bildraten als 24/48 werden auf 24 gerastert (doppelte oder fehlende Bilder), minterpolate davor, falls die Bewegung dort stockt
+  // +0,4 Bild: genau auf der Rastergrenze nahm fps=24 bei 30 und 60 fps das vorletzte Bild
+  const video = [...shrink(info, TAIL_EDGE), 'reverse', 'setpts=PTS-STARTPTS+0.4/(24*TB)', 'fps=24', `trim=end_frame=${frames}`, 'setpts=PTS-STARTPTS', 'reverse'];
+  // Der Ton-Encoder von LTX schneidet mittig auf ganze Latente: ungerade Längen lägen 40 ms zu früh. apad: endet der Ton vor dem Bild, folgt Stille
+  const samples = Math.floor((frames / 24) * (LTX_RATE / LTX_HOP)) * LTX_HOP;
+  const sound = `atrim=start=${(start - from).toFixed(6)},asetpts=PTS-STARTPTS,aresample=${LTX_RATE},apad,atrim=end_sample=${samples}`;
+  return losslessClip(['-ss', from.toFixed(6), '-i', file], video, ['-af', sound]);
+}
+
+/** Der Anfang eines Videos als Referenz, wie tailClip. Etwas länger als das Ergebnis: H3 rundet die Länge auf und schneidet selbst; größer als 768 rechnet der Node ohnehin klein. */
+export const headClip = (file: string, seconds: number, info: { width: number; height: number }): Promise<Buffer> =>
+  losslessClip(['-t', String(seconds + 0.75), '-i', file], [...shrink(info, 768), 'fps=24']);
+
+/** Über iw/ih statt über die Maße aus probe: ein Handyvideo steht quer in der Datei und kommt erst gedreht im Filter an. */
+const shrink = ({ width, height }: { width: number; height: number }, edge: number): string[] => {
+  const k = edge / Math.min(width, height);
+  return k < 1 ? [`scale=w=2*round(iw*${k.toFixed(6)}/2):h=2*round(ih*${k.toFixed(6)}/2):flags=lanczos`] : [];
+};
+
+async function losslessClip(input: string[], video: string[], audio: string[] = []): Promise<Buffer> {
+  const dir = mkdtempSync(join(tmpdir(), 'brennglas-tail-'));
+  const out = join(dir, 't.mkv');
+  try {
+    await run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...input, '-map', '0:V:0', '-map', '0:a:0?', '-vf', video.join(','), ...audio,
+      '-c:v', 'libx264', '-qp', '0', '-preset', 'veryfast', '-c:a', 'pcm_s16le', '-ac', '2', '-map_metadata', '-1', '-fflags', '+bitexact', out]);
+    return readFileSync(out);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

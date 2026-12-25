@@ -2,7 +2,7 @@ import './styles.css';
 import type { Generation, ModelInfo } from '@brennglas/shared';
 import { api, projectFileUrl, subscribe } from './api.ts';
 import { h } from './dom.ts';
-import { lang, setLang, t } from './i18n.ts';
+import { lang, setLang, t, tx } from './i18n.ts';
 import { openClaudeHelp } from './views/claude-help.ts';
 import { cutView } from './views/cut.ts';
 import { figures, type Figures } from './views/figures.ts';
@@ -185,9 +185,13 @@ try {
     onReference: workflows.some((w) => w.refs > 0) ? (g) => input?.addReference(g) : undefined,
     onFigure: models.some((m) => m.modes.edit && (workflows.find((w) => w.name === m.modes.edit)?.refs ?? 0) > 0) ? (g) => figs?.create(g) : undefined,
     onVideo: models.some((m) => m.modes.i2v) ? (g) => input?.continueFrom(g, 'i2v') : undefined,
+    // Eine Fassung aus „Danach“ geht über ihr Original weiter: hochgerechnet wird erst der ganze Film
+    onExtend: models.some((m) => m.modes.extend) ? (g) => void (videoWfs.has(g.workflow) && g.parentId ? api.generation(g.parentId).catch(() => g) : Promise.resolve(g))
+      .then((src) => input?.extendFrom(src.video ? src : g)) : undefined,
     targetName: (g, md) => input?.targetName(g, md) ?? null,
-    // dst: auch Shots früherer Video-Workflows (SeedVR2 bis 0.54) öffnen ihren Zielordner
-    isVideo: (g) => videoWfs.has(g.workflow) || typeof g.params.dst === 'string',
+    // dst: auch Shots früherer Video-Workflows (SeedVR2 bis 0.54) öffnen ihren Zielordner; Fassungen aus „Danach“ haben keinen
+    isVideo: (g) => typeof g.params.dst === 'string',
+    workflowName: (wf) => { const m = models.find((x) => Object.values(x.modes).includes(wf)); return m ? tx(m.name) ?? m.short : wf; },
     isCutout: (g) => models.some((m) => m.modes.cutout === g.workflow),
     onAddCut: (g) => toCut(g),
     onOpenCut: (g) => toCut(g, true),
@@ -200,7 +204,7 @@ try {
   // Video = Filmmodi, Video-Upscale und Schnitt; alles andere zeigt der Filter als Bild
   const isWf = (w: string | undefined): w is string => !!w;
   const groups = {
-    video: [...new Set([...models.flatMap((m) => [m.modes.t2v, m.modes.i2v, m.modes.flf2v, m.modes.l2v, m.modes.v2v]).filter(isWf), ...videoWfs, 'concat'])],
+    video: [...new Set([...models.flatMap((m) => [m.modes.t2v, m.modes.i2v, m.modes.flf2v, m.modes.extend, m.modes.l2v, m.modes.v2v, m.modes.r2v]).filter(isWf), ...videoWfs, 'concat'])],
     models: [...models.map((m) => ({ id: m.id, label: m.short, workflows: Object.values(m.modes).filter(isWf) })),
       { id: 'concat', label: t('gal.concat'), workflows: ['concat'] }, { id: 'imageedit', label: t('gal.imageedit'), workflows: ['imageedit'] },
       { id: 'sheet', label: t('gal.sheet'), workflows: ['sheet'] }],
@@ -232,6 +236,9 @@ try {
   input = inputPanel(workflows, models, async (req, follow) => {
     const { id } = await api.generate(req);
     if (follow) result.follow(id);
+  }, async (req) => {
+    const { ids } = await api.imageChain(req);
+    if (ids[0]) result.follow(ids[0]);
   }, () => result.refreshActions(), [tools.cut, tools.image]);
   const stored = storedView();
   if (stored === 'cut' || stored === 'image') input.openTool(tools[stored]);

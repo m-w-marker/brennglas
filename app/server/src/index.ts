@@ -48,7 +48,10 @@ const jobs = new Jobs(db, comfy, workflows, config.dataDir, () => loraLib.refres
   (wf) => licenseBlock(models, wf, (key) => licenseAcked(db, key)));
 const videoWfs = [...workflows.values()].filter((w) => w.map.kind === 'video');
 const video = videoWfs.length ? new VideoJobs(db, comfy, videoWfs, config.dataDir, () => void jobs.pushQueue()) : null;
-if (video) jobs.addOwnQueue(() => video.queued());
+if (video) {
+  jobs.addOwnQueue(() => video.queued());
+  jobs.onVideoAfter((id, source, after) => video.after(id, source, after));
+}
 
 const app = Fastify({ logger: { level: 'warn' } });
 registerApi(app, { db, jobs, video, workflows, models, loras: loraLib, listFolder: (f) => comfy.listModels(f), dataDir: config.dataDir });

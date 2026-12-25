@@ -1,0 +1,42 @@
+{
+  "id": "h3ref",
+  "name": {
+    "de": "MiniMax H3 Referenz zu Video",
+    "en": "MiniMax H3 Reference to Video"
+  },
+  "short": "H3 Ref",
+  "brief": {
+    "de": "Figuren aus Bildern, Bewegung aus einem Video · mit Ton · 4–8 s",
+    "en": "Characters from pictures, motion from a video · with sound · 4–8 s"
+  },
+  "vendor": "MiniMax",
+  "order": 8.7,
+  "recommended": false,
+  "modes": {
+    "r2v": "h3ref-r2v"
+  },
+  "clip": {
+    "fps": 24,
+    "mp": 1.03
+  },
+  "license": {
+    "name": "MiniMax H3 Community License",
+    "url": "https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE",
+    "commercial": "limited",
+    "request": "https://platform.minimax.io/h3-license",
+    "summary": {
+      "de": "Laut Lizenz in der EU, in Großbritannien, Südkorea und den USA nicht erlaubt (I.5, V.4), dort nur mit Freigabe von MiniMax über das Formular. Ab 20 Mio. US-$ Jahresumsatz eigene Erlaubnis nötig (IV.1). Öffentlich gezeigte Ergebnisse als maschinell erzeugt kennzeichnen (Anhang A Nr. 12).",
+      "en": "Per the licence not allowed in the EU, the UK, South Korea and the USA (I.5, V.4); there only with approval from MiniMax via the form. Above US$20M annual revenue a separate authorisation is needed (IV.1). Label published outputs as machine-generated (Exhibit A no. 12)."
+    }
+  },
+  "bench": {
+    "speed": {
+      "r2v": 63.5
+    },
+    "basis": {
+      "de": "1344×768, 5 s, Turbo 4 Schritte, 1 Bild und 1 Video",
+      "en": "1344×768, 5 s, turbo 4 steps, 1 picture and 1 video"
+    },
+    "ramGB": 64
+  }
+}

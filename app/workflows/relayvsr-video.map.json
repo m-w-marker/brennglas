@@ -9,6 +9,7 @@
     "de": "Shot hochskalieren",
     "en": "Upscale shot"
   },
+  "scale": 4,
   "job": {
     "src": {
       "type": "string",
