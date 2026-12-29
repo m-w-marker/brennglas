@@ -19,6 +19,9 @@ if exist ".env" for /f "usebackq eol=# tokens=1,* delims==" %%a in (".env") do (
   if /i "%%a"=="PORT" set "PORT=%%~b"
 )
 
+rem Covers need a small node of ours inside ComfyUI; must be in place before ComfyUI starts.
+node server\src\install\comfy-node.ts
+
 call :listening 8188
 if not errorlevel 1 (
   echo ComfyUI is already running.

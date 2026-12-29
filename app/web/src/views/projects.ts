@@ -42,6 +42,8 @@ export interface ProjectBar {
   /** Beim Start: zuletzt offenes Projekt laden. */
   start(): Promise<void>;
   dirty(): boolean;
+  /** Kennung des offenen Werks, null = keins. */
+  id(): string | null;
   flush(): Promise<void>;
   /** Seite wird verlassen: Ungesichertes sofort abschicken; true = es war etwas offen, der Browser soll nachfragen. */
   leave(): boolean;
@@ -547,7 +549,7 @@ export function projectBar(host: ProjectHost): ProjectBar {
 
   mark();
   return {
-    el, changed, open, start, flush: () => flush(), dirty,
+    el, changed, open, start, flush: () => flush(), dirty, id: () => cur?.id ?? null,
     leave() {
       if (loading || !dirty()) return false;
       if (removing) forget();

@@ -158,7 +158,7 @@
   "21": {
     "inputs": {
       "conditioning": [
-        "20",
+        "23",
         0
       ]
     },
@@ -251,10 +251,27 @@
       "title": "IN_SOURCE"
     }
   },
-  "22": {
+  "18": {
     "inputs": {
       "audio": [
         "17",
+        0
+      ],
+      "start_index": 0.0,
+      "duration": [
+        "15",
+        0
+      ]
+    },
+    "class_type": "TrimAudioDuration",
+    "_meta": {
+      "title": "IN_PART"
+    }
+  },
+  "22": {
+    "inputs": {
+      "audio": [
+        "18",
         0
       ],
       "vae": [
@@ -269,6 +286,10 @@
   },
   "23": {
     "inputs": {
+      "model": [
+        "1",
+        0
+      ],
       "conditioning": [
         "20",
         0
@@ -278,7 +299,7 @@
         0
       ]
     },
-    "class_type": "ReferenceTimbreAudio",
+    "class_type": "BrennglasCoverCodes",
     "_meta": {
       "title": "Vorlage"
     }

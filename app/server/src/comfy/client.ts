@@ -88,6 +88,9 @@ export class ComfyClient extends EventEmitter {
     });
     const body = (await res.json()) as { prompt_id?: string; error?: { message?: string }; node_errors?: unknown };
     if (!res.ok || !body.prompt_id) {
+      if (JSON.stringify(body.error ?? '').includes('BrennglasCoverCodes')) {
+        throw new Error('ComfyUI does not know the Brennglas node for covers yet: close ComfyUI and start Brennglas with start.bat (or copy app/comfy-nodes to ComfyUI/custom_nodes/brennglas-nodes and restart ComfyUI)');
+      }
       throw new Error(`ComfyUI rejected: ${body.error?.message ?? res.status} ${JSON.stringify(body.node_errors ?? '')}`);
     }
     return body.prompt_id;

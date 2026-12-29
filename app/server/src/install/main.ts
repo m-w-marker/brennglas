@@ -9,6 +9,7 @@ import { catalog, download, ensureDir, extraFiles, filesToLoad, GatedError, gate
 import { COMFY_ASSET, COMFY_MIN, COMFY_RELEASE, comfyVersion, FFMPEG_RELEASE, isPortableComfy, pickComfyAsset, pickFfmpegAsset, readEnv, spaceAt, versionAtLeast, writeEnv } from './setup.ts';
 import { BadRequest, startServer, type InstallerServer } from './web.ts';
 import { FFMPEG_DIR, missingEncoders, toolPath } from '../tools.ts';
+import { placeNodeSafe } from './comfy-node.ts';
 import { prebuildCommand, sqliteLoads } from './native.ts';
 
 const APP = fileURLToPath(new URL('../../../', import.meta.url));
@@ -273,7 +274,10 @@ async function doStep(s: Step, o: Options, ctx: Ctx, comfyAsset: ReturnType<type
       return 'done';
     }
     case 'ffmpeg': return installFfmpeg(ffAsset, s.id);
-    case 'deps': return installDeps();
+    case 'deps': {
+      if (ctx.dir) placeNodeSafe(ctx.dir);
+      return installDeps();
+    }
     default: {
       const f = s.file && o.models.flatMap((m) => m.files).find((x) => `f:${x.key}` === s.id);
       if (!f || !f.url || !ctx.dir) return 'skip';

@@ -43,7 +43,8 @@ birefnet-cutout (solid objects, products, clean edges) or lucida-cutout (hair, f
 opaque but bright areas partly transparent), images=[the id]. The result is a PNG with alpha in the gallery.
 Music: generate_media with an ACE-Step workflow (mode music from list_models). Set duration in seconds, bpm, key and meter as fields, not in the
 prompt; the prompt names style, mood and instruments. Instrumental unless vocals=true (then lyrics). Mode cover plays an existing
-track anew: params.source = gallery id or audio file of 10 s to 10 min, same length as the original; only use tracks the user has the rights to.
+track anew: params.source = gallery id or audio file, a section of 10 s to 10 min, as long as the original, or only a section
+of it with start and duration in seconds; only use tracks the user has the rights to.
 bpm and key must match the original or the cover drifts away from it. Leave them out to have them estimated (tempo may come out half or
 double, the key a fifth off); if the user knows them, pass them.
 Tracks run from about 10 s to 10 min; it is no tool for short sound effects. You cannot hear the result: give the user the link and
@@ -88,7 +89,7 @@ list_projects shows it. If the user names a project for a film or series, set it
 and tell them. add_to_project sorts in what already exists.
 Call list_models first to see models, fields and option names. Prefer English prompts. Tell the user the gallery ids and links.`;
 
-const server = new McpServer({ name: 'brennglas', version: '0.25.0' }, { instructions: INSTRUCTIONS });
+const server = new McpServer({ name: 'brennglas', version: '0.25.1' }, { instructions: INSTRUCTIONS });
 
 const text = (t: string): CallToolResult => ({ content: [{ type: 'text', text: t }] });
 const fail = (e: unknown): CallToolResult => ({ content: [{ type: 'text', text: (e as Error).message }], isError: true });
@@ -109,7 +110,7 @@ function describeField(key: string, s: FieldSpec): Record<string, unknown> {
   if (s.type === 'audio') out.hint = ['gallery id of a music item or absolute path of a local mp3, wav, m4a, aac, flac or ogg file.', en(s.hint)].filter(Boolean).join(' ');
   if (s.detect) {
     delete out.default;
-    out.hint = `Leave out to have it estimated from the original (exact for own gallery tracks); ${s.detect.what === 'bpm' ? 'the estimate may count half or double tempo' : 'the estimate may be a fifth off'}. If the user knows the value, pass it.`;
+    out.hint = s.detect.what === 'duration' ? 'Leave out to cover the original from start to its end; a smaller value covers only that many seconds from start.' : `Leave out to have it estimated from the original (exact for own gallery tracks); ${s.detect.what === 'bpm' ? 'the estimate may count half or double tempo' : 'the estimate may be a fifth off'}. If the user knows the value, pass it.`;
   }
   if (s.optional) out.optional = true;
   if (s.advanced) out.advanced = true;

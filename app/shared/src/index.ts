@@ -58,10 +58,12 @@ export interface FieldSpec {
   head?: string;
   /** Verborgen: hat dieses Video-Feld Ton? Setzt das Backend vor dem Rechnen. */
   soundOf?: string;
-  /** Verborgen: Länge dieses Audio-Felds in Sekunden, setzt das Backend vor dem Rechnen (Cover). */
+  /** Länge dieses Audio-Felds in Sekunden (Cover): ohne Angabe bis zum Ende, weniger nimmt nur diesen Teil. */
   lengthOf?: string;
-  /** Tempo oder Tonart dieses Audio-Felds: die Oberfläche trägt sie ein, fehlt der Wert im Auftrag, setzt ihn das Backend. */
-  detect?: { of: string; what: 'bpm' | 'key' };
+  /** Beginn des Teils in diesem Audio-Feld, Sekunden. */
+  startOf?: string;
+  /** Tempo, Tonart oder Länge dieses Audio-Felds: die Oberfläche trägt sie ein, fehlt der Wert im Auftrag, setzt ihn das Backend. */
+  detect?: { of: string; what: 'bpm' | 'key' | 'duration' };
   /** Verborgen: ist dieses optionale Video-Feld belegt? Setzt das Backend. */
   givenOf?: string;
   /** Verborgen: Megapixel des Größen-Nodes, setzt das Backend (→ fit-size.ts). */

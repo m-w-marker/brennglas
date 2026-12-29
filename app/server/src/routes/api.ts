@@ -23,7 +23,7 @@ import { addClient, broadcast } from '../events.ts';
 import { cropRegion, inputPaths, saveInput, saveOutput } from '../images.ts';
 import { exportFileName, exportMissing, exportProject, importProject, storeHashed } from '../project-io.ts';
 import { copyCollection } from '../collection-copy.ts';
-import { addItems, CollectionError, collectionWorks, createCollection, deleteCollection, forgetWork, getCollection, listCollections, parseRefs, removeItems, renameCollection, setActive, usedBefore, withCollections, workSaved, type KindOf, type Members } from '../collections.ts';
+import { addItems, CollectionError, collectionsOf, collectionWorks, createCollection, deleteCollection, forgetWork, getCollection, listCollections, parseRefs, removeItems, renameCollection, setActive, usedBefore, withCollections, workSaved, type KindOf, type Members } from '../collections.ts';
 import { deleteProject, listProjects, parseProject, projectFile, projectId, projectsDir, projectsUsing, readProject, saveProjectFile, storeProject, writeProject } from '../projects.ts';
 import { BadRequest, type Jobs } from '../jobs.ts';
 import { audioInputPath, exportMusic, isExport, musicInfo } from '../music.ts';
@@ -864,8 +864,9 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
     const shots = ids.filter(Boolean);
     const started = Date.now();
     try {
-      // vor dem Rendern festhalten: bis es fertig ist, kann ein anderes Projekt aktiv sein
-      const into = collectionOf(body.collection) ?? activeCollection(db);
+      // der Film folgt seinem Schnitt; liegt der in keinem Projekt, zählt das aktive vor dem Rendern
+      const work = typeof body.work === 'string' ? collectionsOf(db, 'work', body.work) : [];
+      const into = collectionOf(body.collection) ?? (work.length ? work : activeCollection(db));
       const saved = await renderCut(dataDir, id, files as string[], options);
       const extra = [options.grade && 'Grading', !mute.music && (music || audio.length) && 'Musik', texts.length && 'Text', fxOn.length && 'Effekten', logo && 'Logo', endcard && 'Endkarte'].filter(Boolean).join(', ');
       insertGeneration(db, {

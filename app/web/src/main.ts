@@ -114,7 +114,7 @@ try {
   // Schnitt und Bildbearbeitung: nur sichtbar, solange ihr Reiter gewählt ist; dann ersetzen sie die Mitte
   type View = 'generate' | 'cut' | 'image';
   let view: View = 'generate';
-  const cut = cutView(() => gal?.setMarks(view === 'cut' ? cut.marks() : new Map()));
+  const cut = cutView(() => gal?.setMarks(view === 'cut' ? cut.marks() : new Map()), () => cutBar.id());
   // Freistellen in der Bildbearbeitung: installierte Modelle, BiRefNet zuerst (order)
   const cutouts = models.filter((m) => m.modes.cutout && !m.missing?.length).map((m) => ({ name: m.short, workflow: m.modes.cutout as string }));
   const edit = imageEditView((g) => input?.continueFrom(g, 'edit'), cutouts);

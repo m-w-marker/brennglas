@@ -183,8 +183,15 @@ export class Jobs {
         for (const [k, s] of Object.entries(wf.map.inputs)) {
           if (s.lengthOf !== key) continue;
           const [min, max] = [Math.max(SOURCE_MIN, s.min ?? 0), s.max ?? 600];
-          if (duration > max || duration < min) throw new Error(`the track is ${duration.toFixed(1)} s long, ${min} to ${max} s are possible`);
-          params[k] = Math.round(duration * 100) / 100;
+          const startKey = Object.entries(wf.map.inputs).find(([, x]) => x.startOf === key)?.[0];
+          const from = Number((startKey && params[startKey]) ?? 0);
+          if (!(from >= 0 && from < duration)) throw new Error(`${startKey}: the track is only ${duration.toFixed(1)} s long`);
+          const rest = duration - from;
+          const asked = params[k] === undefined ? rest : Number(params[k]);
+          // der Regler kennt nur ganze Sekunden: 62 von 62,4 s meint alles bis zum Ende
+          const length = asked < Math.floor(rest) ? asked : params[k] === undefined ? rest : Math.min(rest, max);
+          if (!(length >= min && length <= max)) throw new Error(`${length.toFixed(1)} s of the track selected, ${min} to ${max} s are possible`);
+          params[k] = Math.round(length * 100) / 100;
         }
         const guess = Object.entries(wf.map.inputs).filter(([k, s]) => s.detect?.of === key && params[k] === undefined);
         const made = getRow(this.db, String(params[key]));

@@ -39,6 +39,8 @@ interface Field {
   take?(f: File): void;
   /** Nur Auswahlfelder: Optionen austauschen, der Wert bleibt wenn möglich. */
   setOptions?(options: string[], labels: Record<string, Text>): void;
+  /** Nur Regler: engere Obergrenze (Länge der Vorlage), null = die des Felds. */
+  limitTo?(max: number | null): void;
 }
 
 interface ImageField {
@@ -248,6 +250,7 @@ function sliderField(key: string, spec: FieldSpec): Field {
     el: h('label', {}, lbl(spec, key), h('div', { class: 'row' }, input, out), spec.hint ? h('small', { class: 'opt-hint' }, tx(spec.hint) ?? '') : null),
     get: () => Number(input.value),
     set: (v) => { if (typeof v === 'number') { input.value = String(v); fillRange(input); show(); } },
+    limitTo: (max) => { input.max = String(Math.min(max ?? Infinity, spec.max ?? Infinity)); fillRange(input); show(); },
   };
 }
 
@@ -728,8 +731,8 @@ function audioField(key: string, spec: FieldSpec, onError: (msg: string) => void
   return { el: h('div', { class: 'field' }, lbl(spec, key), box, fileInput, spec.hint ? h('small', { class: 'bar-hint' }, tx(spec.hint) ?? '') : null), get: () => value, set, busy: () => loading, take };
 }
 
-/** Sekunden; kürzere und längere Vorlagen lehnt das Backend ab. */
-const SOURCE_RANGE = { min: 10, max: 600 };
+/** Sekunden; kürzere Vorlagen lehnt das Backend ab. */
+const SOURCE_MIN = 10;
 
 /** Vorlage gewechselt: Tempo und Tonart messen lassen und eintragen; mit falschen Werten löst sich das Cover von ihr. → 014-plan_musik */
 function detectWiring(wf: WorkflowInfo, fields: Map<string, Field>): Detect | undefined {
@@ -740,6 +743,48 @@ function detectWiring(wf: WorkflowInfo, fields: Map<string, Field>): Detect | un
   const source = fields.get(goals[0]?.of ?? '');
   if (!source) return undefined;
   const tempo = goals.find((x) => x.what === 'bpm');
+  const length = goals.find((x) => x.what === 'duration');
+  const start = fields.get(Object.entries(wf.inputs).find(([, x]) => x.startOf === goals[0]?.of)?.[0] ?? '');
+  // Bereich der Vorlage: Beginn und Länge teilen sich ihr Stück, was am Ende anliegt, bleibt am Ende
+  let whole = 0;
+  let toEnd = true;
+  const at = () => Number(start?.get() ?? 0);
+  const span = () => [at(), Math.min(whole, at() + Number(length?.field.get()))] as const;
+  const player = () => source.el.querySelector('audio');
+  const listen = h('button', { type: 'button', class: 'button ghost', onclick: () => {
+    const a = player();
+    if (!a) return;
+    if (a === playing) return a.pause();
+    a.currentTime = span()[0];
+    playing = a;
+    name();
+    void a.play().catch(() => { playing = null; name(); });
+  } }, t('snd.playPart'));
+  let playing: HTMLAudioElement | null = null;
+  const name = () => { listen.textContent = t(playing ? 'snd.stopPart' : 'snd.playPart'); };
+  const partText = h('span', {});
+  const part = h('div', { class: 'snd-part hidden' }, partText, listen);
+  length?.field.el.after(part);
+  // Medien-Ereignisse steigen nicht auf, darum in der Fangphase
+  source.el.addEventListener('timeupdate', () => { const a = player(); if (a && a === playing && a.currentTime >= span()[1]) a.pause(); }, true);
+  for (const ev of ['play', 'pause']) source.el.addEventListener(ev, () => {
+    const a = player();
+    if (a?.paused !== false) playing = null;
+    name();
+  }, true);
+  function fitPart(set?: number) {
+    if (!length || !whole) return;
+    start?.limitTo?.(Math.max(0, Math.floor(whole) - SOURCE_MIN));
+    const max = Math.min(length.spec.max ?? Infinity, Math.max(SOURCE_MIN, Math.ceil(whole - at())));
+    const now = set ?? (toEnd ? max : Number(length.field.get()));
+    length.field.limitTo?.(max);
+    length.field.set(Math.min(now, max));
+    const [a, b] = span();
+    partText.textContent = a === 0 && b >= Math.floor(whole) ? t('snd.whole') : t('snd.part', { a: clock(a * 1000), b: clock(b * 1000) });
+    part.classList.remove('hidden');
+  }
+  start?.el.addEventListener('input', () => fitPart());
+  length?.field.el.addEventListener('input', () => { toEnd = at() + Number(length.field.get()) >= Math.floor(whole); fitPart(); });
   const note = h('small', { class: 'bar-hint snd-note hidden' });
   source.el.append(note);
   // Zählt jeden Wechsel der Vorlage: die Antwort zu einer früheren wird verworfen
@@ -773,10 +818,19 @@ function detectWiring(wf: WorkflowInfo, fields: Map<string, Field>): Detect | un
     const mine = ++ticket;
     const value = source.get();
     // Das Ende des Hochladens ist kein neuer Wechsel: was dabei eingestellt wurde, bleibt
-    if (!uploading || typeof value !== 'string') own = new Set();
+    if (!uploading || typeof value !== 'string') {
+      own = new Set();
+      start?.set(0);
+    }
     uploading = source.busy?.() === true;
     waiting = typeof value === 'string';
     note.classList.remove('err');
+    whole = 0;
+    part.classList.add('hidden');
+    playing = null; // das alte Stück ist aus der Seite, sein „pause“ kommt nicht mehr an
+    name();
+    start?.limitTo?.(null);
+    length?.field.limitTo?.(null);
     if (typeof value !== 'string') return show();
     show(t('snd.measuring'));
     void api.audioInfo(value).then((info) => {
@@ -785,7 +839,13 @@ function detectWiring(wf: WorkflowInfo, fields: Map<string, Field>): Detect | un
       const found: string[] = [];
       const unknown: string[] = [];
       let byTempo = false;
+      if (length) {
+        whole = info.duration;
+        toEnd = !own.has(length.key) || at() + Number(length.field.get()) >= Math.floor(whole);
+        fitPart();
+      }
       for (const x of goals) {
+        if (x === length) continue;
         const v = x.what === 'bpm' ? info.bpm && Math.round(info.bpm) : info.key;
         const fits = typeof v === 'number' ? v >= (x.spec.min ?? 0) && v <= (x.spec.max ?? Infinity) : v !== null && !!x.spec.options?.includes(v);
         if (!v || !fits) { unknown.push(tx(x.spec.label) ?? x.key); continue; }
@@ -793,19 +853,18 @@ function detectWiring(wf: WorkflowInfo, fields: Map<string, Field>): Detect | un
         if (x.what === 'bpm') byTempo = true;
         if (!own.has(x.key)) x.field.set(v);
       }
-      const { min, max } = SOURCE_RANGE;
-      const outside = info.duration < min || info.duration > max;
+      const outside = info.duration < SOURCE_MIN;
       // Bei Stücken der Galerie stehen Tempo und Tonart im Auftrag, da gibt es nichts zu prüfen
       const guessed = !UUID.test(value) && found.length > 0;
       limit();
       note.classList.toggle('err', outside);
-      show([t('res.length', { s: clock(info.duration * 1000) }), outside ? t('snd.range', { min, max: max / 60 }) : null].filter(Boolean).join('. '),
+      show([t('res.length', { s: clock(info.duration * 1000) }), outside ? t('snd.range', { min: SOURCE_MIN }) : null].filter(Boolean).join('. '),
         guessed ? h('span', {}, t(byTempo ? 'snd.foundTempo' : 'snd.found', { what: found.join(', ') })) : null,
         guessed && byTempo ? h('span', { class: 'snd-tempo' }, ...buttons.map((b) => b.el)) : null,
         unknown.length ? h('span', {}, t('snd.unknown', { what: unknown.join(', ') })) : null);
     }).catch((e: Error) => {
       if (mine !== ticket) return;
-      waiting = false;
+      // waiting bleibt: ungemessene Werte gehen nicht mit, das Backend bestimmt sie selbst
       note.classList.add('err');
       show(e.message);
     });
@@ -927,7 +986,7 @@ function moveMusic(from: WorkflowForm, to: WorkflowForm): void {
   const open = from.detect?.pending() ?? [];
   for (const [key, field] of from.fields) {
     // noch nicht gemessen: im Feld steht die Vorgabe oder der Wert der vorigen Vorlage
-    if (open.includes(key)) continue;
+    if (open.includes(key) || [from, to].some((f) => f.wf.inputs[key]?.detect?.what === 'duration')) continue;
     // Liegt dort schon eine Vorlage, gelten ihr Tempo und ihre Tonart
     const of = to.wf.inputs[key]?.detect?.of;
     if (of && !from.fields.has(of) && to.fields.get(of)?.get() !== undefined) continue;
@@ -1605,6 +1664,7 @@ export function inputPanel(
     for (const [key, field] of f.fields) {
       const spec = f.wf.inputs[key];
       if (spec?.type === 'audio') field.set(g.id);
+      else if (spec?.startOf || spec?.lengthOf) continue; // galt für die Vorlage dieses Stücks, nicht für das Stück
       else if (spec?.random) field.set(undefined); // switchTo hat den Seed des Textformulars mitgebracht
       else if (g.params[key] !== undefined) field.set(g.params[key]);
     }

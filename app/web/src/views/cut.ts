@@ -208,7 +208,7 @@ export interface Cut {
   project: { state(): unknown; load(raw: unknown): void; reset(): void; isEmpty(): boolean; watch(fn: () => void): void; thumbFrom(): string | undefined };
 }
 
-export function cutView(onMarks: () => void): Cut {
+export function cutView(onMarks: () => void, workId: () => string | null): Cut {
   let st = load();
   let sel: { kind: 'shot' | 'join' | LaneKind; i: number } | null = null;
   /** Stand vor „Im Schnitt öffnen“, zum Zurückholen. */
@@ -2595,7 +2595,8 @@ export function cutView(onMarks: () => void): Cut {
     error.textContent = '';
     status.textContent = t('cut.rendering');
     try {
-      const g = await api.concat(body(false));
+      const work = workId();
+      const g = await api.concat({ ...body(false), ...(work ? { work } : {}) });
       sel = null;
       drawInspector();
       drawStrip();

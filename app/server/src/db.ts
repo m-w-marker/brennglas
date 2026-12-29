@@ -185,8 +185,8 @@ function seriesOf(r: GenRow): SeriesRef | null {
   return v && typeof v.id === 'string' && Number.isInteger(v.index) && Number.isInteger(v.size) ? { id: v.id, index: v.index as number, size: v.size as number } : null;
 }
 
-/** Projekt eines neuen Eintrags: ID, null = keins, like = dieselben wie ein anderer Eintrag. */
-export type Into = string | null | { like: string };
+/** Projekt eines neuen Eintrags: ID, null = keins, like = dieselben wie ein anderer Eintrag, work = die eines Schnitts. */
+export type Into = string | null | { like: string } | string[];
 
 export function activeCollection(db: DB): string | null {
   return (db.prepare('SELECT id FROM collections WHERE active = 1 LIMIT 1').get() as { id: string } | undefined)?.id ?? null;
@@ -216,7 +216,7 @@ export function insertGeneration(
     ).run(g.id, g.workflow, g.prompt, JSON.stringify(g.params), g.parentId ?? null, g.inputPath ?? null, g.inputPreviewPath ?? null,
       g.refs?.length ? JSON.stringify(g.refs) : null, g.series ? JSON.stringify(g.series) : null);
     // SELECT statt VALUES: ein inzwischen gelöschtes Projekt darf den Auftrag nicht scheitern lassen
-    if (typeof into === 'string') db.prepare("INSERT INTO collection_items (collection_id, kind, ref) SELECT id, 'gen', ? FROM collections WHERE id = ?").run(g.id, into);
+    if (typeof into === 'string' || Array.isArray(into)) for (const c of [into].flat()) db.prepare("INSERT INTO collection_items (collection_id, kind, ref) SELECT id, 'gen', ? FROM collections WHERE id = ?").run(g.id, c);
     else if (into) db.prepare("INSERT INTO collection_items (collection_id, kind, ref) SELECT collection_id, 'gen', ? FROM collection_items WHERE kind = 'gen' AND ref = ?").run(g.id, into.like);
     db.prepare("UPDATE collections SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id IN (SELECT collection_id FROM collection_items WHERE kind = 'gen' AND ref = ?)").run(g.id);
   })();

@@ -13,9 +13,9 @@ const OWN_DIRS = ['cut-preview', 'video-tmp'];
 const UPSCALED_MARK = /^\..*brennglas-(quelle|verfahren)/;
 
 /** keep: Ordner, die beim Löschen der Programmteile nie mitgehen dürfen (Daten, ComfyUI). */
-export interface Places { app: string; data: string; models: string | null; keep?: string[] }
+export interface Places { app: string; data: string; models: string | null; node?: string | null; keep?: string[] }
 export interface Choice { program: boolean; settings: boolean; models: string[]; works: boolean }
-export interface Target { path: string; kind: 'program' | 'settings' | 'model' | 'works' }
+export interface Target { path: string; kind: 'program' | 'settings' | 'model' | 'works' | 'node' }
 
 const there = (p: string) => lstatSync(p, { throwIfNoEntry: false });
 /** null = nicht lesbar (Rechte, Verknüpfung ins Leere): die Seite soll das sagen statt stehen zu bleiben. */
@@ -125,20 +125,23 @@ export function uninstallPlan(at: Places, all: CatalogModel[], c: Choice): { rem
   }
   if (c.works) add('works', works(at.data).own);
   if (c.settings) add('settings', [join(at.app, '.env')].filter((p) => there(p)));
-  if (c.program) add('program', programPaths(at.app, at.keep));
+  if (c.program) {
+    add('program', programPaths(at.app, at.keep));
+    if (at.node && there(at.node)) add('node', [at.node]);
+  }
   return { remove, kept: [...kept].map(([path, by]) => ({ path, by })) };
 }
 
 /** Löscht ein Ziel; von einer Verknüpfung geht nur die Verknüpfung, ihr Ziel bleibt. */
 export function removeTarget(at: Places, t: Target): void {
-  const base = t.kind === 'model' ? at.models : t.kind === 'works' ? at.data : at.app;
+  const base = t.kind === 'model' ? at.models : t.kind === 'works' ? at.data : t.kind === 'node' ? at.node && dirname(at.node) : at.app;
   if (!base || !inside(base, t.path)) throw new Error(`outside of ${base}: ${t.path}`);
   const s = there(t.path);
   if (!s) return;
   if (s.isSymbolicLink()) unlink(t.path);
   else rmSync(t.path, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  // leer gewordene Ordner von Brennglas mitnehmen, die Modellordner gehören ComfyUI
-  if (t.kind !== 'model' && dirname(t.path) !== resolve(at.app)) {
+  // leer gewordene Ordner von Brennglas mitnehmen, Modellordner und custom_nodes gehören ComfyUI
+  if (t.kind !== 'model' && t.kind !== 'node' && dirname(t.path) !== resolve(at.app)) {
     const up = dirname(t.path);
     if (inside(at.app, up) && !there(up)?.isSymbolicLink() && !readdirSync(up).length) rmdirSync(up);
   }

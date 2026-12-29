@@ -10,7 +10,7 @@
   --accent: #c8f04a;
   --err: #ff5c5c;
   --warn: #f0b84a;
-  --left-col: 340px;
+  --left-col: 374px;
   --mono: 'Cascadia Mono', 'JetBrains Mono', Consolas, monospace;
   color-scheme: dark;
   font: 13px/1.5 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
@@ -111,6 +111,8 @@ body { margin: 0; background: var(--bg); color: var(--text); }
 .snd-note { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
 .snd-note.err { color: var(--err); }
 .snd-tempo { display: flex; gap: 6px; }
+.snd-part { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: -4px 0 14px; font-size: 12.5px; color: var(--muted); }
+.snd-part .button { padding: 4px 10px; }
 .snd-tempo .button { padding: 2px 10px; }
 .snd-tile audio { width: 100%; height: 36px; }
 .bar-tile.main { border-color: var(--accent); }
@@ -392,7 +394,7 @@ label:has(> .row > input[type='range']) + label:has(> .row > input[type='range']
 
 /* Modellwahl: Was (Reiter), Art (Kacheln), Modell (Karte) → plan_video_workflows Phase 2 */
 .mm-head { display: flex; flex-direction: column; gap: 12px; }
-.mm-kinds .tab { margin-right: 16px; font-size: 11.5px; letter-spacing: .05em; }
+.mm-kinds .tab { margin-right: 15px; font-size: 11.5px; letter-spacing: .05em; }
 .mm-kinds .tab:last-child { margin-right: 0; }
 .mm-tiles { display: grid; grid-template-columns: repeat(var(--n, 4), 1fr); gap: 4px; }
 .mm-tile {

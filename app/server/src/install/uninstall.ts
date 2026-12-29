@@ -4,6 +4,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { nodePath } from './comfy-node.ts';
 import { catalog } from './files.ts';
 import { envOf, isPortableComfy } from './setup.ts';
 import { complete, holds, inside, linkTarget, measure, modelPaths, programPaths, removeTarget, uninstallPlan, works, type Choice, type Places } from './uninstall-plan.ts';
@@ -20,7 +21,7 @@ const env = { ...envOf(ENV), ...process.env };
 const wanted = env.COMFY_DIR || resolve(APP, '..', '..', 'ComfyUI_windows_portable');
 const comfy = isPortableComfy(wanted) ? wanted : null;
 const DATA = resolve(APP, env.DATA_DIR ?? './data');
-const at: Places = { app: APP, data: DATA, models: comfy && join(comfy, 'ComfyUI', 'models'), keep: [DATA, wanted] };
+const at: Places = { app: APP, data: DATA, models: comfy && join(comfy, 'ComfyUI', 'models'), node: comfy && nodePath(comfy), keep: [DATA, wanted] };
 const all = catalog(APP);
 const NODE = join(APP, 'runtime', 'node');
 // runtime als Verknüpfung: das Node dahinter gehört einer anderen Installation
@@ -59,7 +60,7 @@ function dataLeft(): boolean {
 }
 
 async function state() {
-  const program = programPaths(APP, at.keep);
+  const program = [...programPaths(APP, at.keep), ...(at.node && existsSync(at.node) ? [at.node] : [])];
   const w = works(DATA);
   return {
     comfy, comfyWrong: env.COMFY_DIR && !comfy ? env.COMFY_DIR : null, data: DATA, running: await running(),

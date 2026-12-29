@@ -54,7 +54,7 @@ It is also an MCP server, so Claude can direct whole clips for you.
 - [Layout to video](#layout-to-video): a grey 3D animation sets camera and motion, one rendered frame sets the look.
 - Upscaling of images up to 4× and 16K, and of videos and render sequences to 4K or 8K.
 - Background removal (BiRefNet, Lucida) with transparency, also as a layer mask in the image editor.
-- Music with ACE-Step 1.5 XL: 10 s to 10 min at a set length, tempo and key, instrumental or with vocals, and covers that play an existing track in a new style; results go straight into the video editor
+- Music with ACE-Step 1.5 XL: 10 s to 10 min at a set length, tempo and key, instrumental or with vocals, and covers that play an existing track, or a section of it, in a new style; results go straight into the video editor
 - A video editor for cuts, transitions, trimming, speed, reverse, clip sound with fades and J/L cuts, titles and subtitles, effects (glitch, shake, zoom punch, lens flare, light leak and more), color grading with film grain and vignette, several music and sound clips, logo and end card.
 - An image editor to rework results between generations: layers with masks, blend modes, opacity, hue/saturation and levels adjustment layers, brush and eraser, lasso cut-outs, snapping, crop. Save to the gallery or send straight to an edit model.
 - Projects: keep the images, videos, music and cuts of one piece of work together, choose where new results go, and copy everything into a folder with readable names.
@@ -88,6 +88,8 @@ copy .env.example .env
 ```
 
 Set `COMFY_DIR` in `app\.env` to your portable ComfyUI folder (the one with `python_embeded`), then get the [model files](#model-files).
+For music covers, run `node server\src\install\comfy-node.ts` in `app` once: it puts a small node of ours into ComfyUI's `custom_nodes`
+(`start.bat` and `install.bat` do this on their own).
 Start ComfyUI, run `pnpm dev` in `app` and open http://127.0.0.1:5173.
 
 `install.bat` uses your portable [ComfyUI](https://github.com/comfyanonymous/ComfyUI) 0.45 or newer or downloads it (about 2 GB), adds

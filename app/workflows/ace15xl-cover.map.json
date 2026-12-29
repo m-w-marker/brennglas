@@ -18,8 +18,8 @@
         "en": "Original track"
       },
       "hint": {
-        "de": "Ein Musikstück aus der Galerie oder eine Datei (mp3, wav, m4a, aac, flac, ogg). Ablauf und Klang geben die Richtung vor, neu eingespielt in derselben Länge.",
-        "en": "A track from the gallery or a file (mp3, wav, m4a, aac, flac, ogg). Its structure and sound set the direction; the new version has the same length."
+        "de": "Ein Musikstück aus der Galerie oder eine Datei (mp3, wav, m4a, aac, flac, ogg). Ablauf und Klang geben die Richtung vor, neu eingespielt.",
+        "en": "A track from the gallery or a file (mp3, wav, m4a, aac, flac, ogg). Its structure and sound set the direction."
       }
     },
     "prompt": {
@@ -35,6 +35,21 @@
         "en": "Style, mood and instruments, e.g. “dark ambient, low strings, slow pulse”"
       }
     },
+    "start": {
+      "node": "IN_PART",
+      "field": "start_index",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 1190,
+      "step": 1,
+      "unit": "s",
+      "startOf": "source",
+      "label": {
+        "de": "Beginn in der Vorlage (s)",
+        "en": "Start in the original (s)"
+      }
+    },
     "duration": {
       "node": "IN_DURATION",
       "field": "value",
@@ -42,8 +57,21 @@
       "default": 60,
       "min": 10,
       "max": 600,
-      "hidden": true,
-      "lengthOf": "source"
+      "step": 1,
+      "unit": "s",
+      "lengthOf": "source",
+      "detect": {
+        "of": "source",
+        "what": "duration"
+      },
+      "label": {
+        "de": "Länge (s)",
+        "en": "Length (s)"
+      },
+      "hint": {
+        "de": "Ganz rechts: bis zum Ende der Vorlage.",
+        "en": "Far right: up to the end of the original."
+      }
     },
     "bpm": {
       "node": "IN_MUSIC",
