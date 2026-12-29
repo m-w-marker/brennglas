@@ -1,4 +1,4 @@
-import type { ChainRequest, ClaudeConfig, DurationStats, EditProject, Figure, FigureRequest, FigureSheetRequest, GenerateRequest, Generation, GenerationFilter, Health, MemoryStats, ModelInfo, Page, ProjectInfo, ProjectKind, QueueItem, SseEvent, Text, UploadResult, WorkflowInfo } from '@brennglas/shared';
+import type { AudioInfo, ChainRequest, ClaudeConfig, DurationStats, EditProject, Figure, FigureRequest, FigureSheetRequest, GenerateRequest, Generation, GenerationFilter, Health, MemoryStats, ModelInfo, Page, ProjectInfo, ProjectKind, QueueItem, SseEvent, Text, UploadResult, WorkflowInfo } from '@brennglas/shared';
 
 /** Der Typ kommt aus der Windows-Registry und ist uneinheitlich (.aac = audio/vnd.dlna.adts); die Endung entscheidet. */
 function audioType(file: File): string {
@@ -131,6 +131,10 @@ export const api = {
   /** Musik für den Schnitt; die Antwort ist der Pfad, den concat als music nimmt. */
   uploadAudio: (file: File) =>
     fetch('/api/audio', { method: 'POST', headers: { 'content-type': audioType(file) }, body: file }).then((r) => json<{ path: string }>(r)),
+  /** Länge, Tempo und Tonart eines Stücks; source = Galerie-ID oder Dateiname aus uploadAudio. */
+  audioInfo: (source: string) => fetch(`/api/audio-info?source=${encodeURIComponent(source)}`).then((r) => json<AudioInfo>(r)),
+  /** Musikstück der Galerie als Datei für den Schnitt, Antwort wie bei uploadAudio. */
+  audioTrack: (id: string) => fetch(`/api/images/${id}/audio-track`, { method: 'POST' }).then((r) => json<{ path: string; name: string }>(r)),
   concat: (body: Record<string, unknown>) =>
     fetch('/api/concat', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => json<Generation>(r)),
   concatPreview: (body: Record<string, unknown>) =>
@@ -153,6 +157,7 @@ export const api = {
 export const imageUrl = (id: string, kind: 'full' | 'preview' | 'thumb' | 'input') => `/api/images/${id}/${kind}`;
 export const inputUrl = (inputId: string) => `/api/inputs/${inputId}`;
 export const videoUrl = (id: string) => `/api/images/${id}/video`;
+export const audioUrl = (id: string, format?: 'mp3' | 'ogg') => `/api/images/${id}/audio${format ? `?format=${format}` : ''}`;
 export const projectExportUrl = (id: string) => `/api/projects/${id}/export`;
 export const projectThumbUrl = (id: string, updated: number) => `/api/projects/${id}/thumb?v=${updated}`;
 export const projectFileUrl = (id: string, name: string) => `/api/projects/${id}/files/${name}`;
@@ -161,6 +166,8 @@ export const frameUrl = (id: string, at: number) => `/api/images/${id}/frame?at=
 export const refUrl = (id: string, n: number) => `/api/images/${id}/ref/${n}`;
 /** Drag-Typ für Galerie-Bilder, Inhalt ist die Generation-ID. */
 export const GEN_DRAG = 'application/x-brennglas-generation';
+/** Zusätzlich bei Musik: während des Ziehens sind nur die Typen lesbar, nicht der Inhalt. */
+export const MUSIC_DRAG = 'application/x-brennglas-music';
 
 /** EventSource verbindet sich bei Abbruch selbst neu; was in der Lücke gesendet wurde, holt onReconnect nach. */
 export function subscribe(onEvent: (ev: SseEvent) => void, onReconnect: () => void = () => {}): void {

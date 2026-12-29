@@ -107,6 +107,12 @@ body { margin: 0; background: var(--bg); color: var(--text); }
   border: 1px solid var(--line-strong); background: var(--surface); cursor: grab;
 }
 .bar-tile img, .bar-tile video { width: 72px; height: 72px; object-fit: cover; display: block; pointer-events: none; }
+.snd-tile { flex-wrap: wrap; padding: 8px; }
+.snd-note { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
+.snd-note.err { color: var(--err); }
+.snd-tempo { display: flex; gap: 6px; }
+.snd-tempo .button { padding: 2px 10px; }
+.snd-tile audio { width: 100%; height: 36px; }
 .bar-tile.main { border-color: var(--accent); }
 .bar-tile:only-child, .bar-tile:has(.drop-name) { flex: 1; min-width: 0; cursor: default; }
 .bar-tile .drop-clear { position: absolute; top: 0; right: 0; padding: 0 6px; background: rgba(12, 13, 15, .7); }
@@ -216,6 +222,9 @@ label.check input:checked::after { transform: translateX(16px); background: var(
 .viewer { flex: 1; min-height: 0; position: relative; display: flex; }
 .viewer.hidden { display: none; }
 .live { flex: 1; min-height: 0; width: 100%; object-fit: contain; image-rendering: auto; }
+.music { flex: 1; min-height: 0; width: 100%; display: flex; flex-direction: column; justify-content: center; gap: 16px; padding: 24px; background: var(--surface); outline: 1px solid var(--line); }
+.music img { min-height: 0; width: 100%; object-fit: contain; }
+.music audio { width: 100%; }
 .player { flex: 1; min-height: 0; width: 100%; background: #000; outline: 1px solid var(--line); }
 .viewport {
   flex: 1; position: relative; overflow: hidden; cursor: grab; touch-action: none; user-select: none;

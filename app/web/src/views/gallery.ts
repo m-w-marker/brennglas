@@ -1,5 +1,5 @@
 import type { Generation, GenerationFilter, SseEvent } from '@brennglas/shared';
-import { api, GEN_DRAG, imageUrl } from '../api.ts';
+import { api, GEN_DRAG, imageUrl, MUSIC_DRAG } from '../api.ts';
 import { h } from '../dom.ts';
 import { lang, t } from '../i18n.ts';
 
@@ -14,9 +14,10 @@ export interface Gallery {
   setMarks(marks: Map<string, string>): void;
 }
 
-/** Workflows je Art und Modell für die Filter; was nicht unter video steht, gilt als Bild. */
+/** Workflows je Art und Modell für die Filter; was nicht unter video oder music steht, gilt als Bild. */
 export interface GalleryGroups {
   video: string[];
+  music: string[];
   models: { id: string; label: string; workflows: string[] }[];
 }
 
@@ -26,7 +27,7 @@ function readFilter(): { kind: string; model: string } {
   try {
     const v: unknown = JSON.parse(localStorage.getItem(FILTER_KEY) ?? '{}');
     const o = v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
-    return { kind: ['image', 'video'].includes(o.kind as string) ? (o.kind as string) : '', model: typeof o.model === 'string' ? o.model : '' };
+    return { kind: ['image', 'video', 'music'].includes(o.kind as string) ? (o.kind as string) : '', model: typeof o.model === 'string' ? o.model : '' };
   } catch {
     return { kind: '', model: '' };
   }
@@ -37,7 +38,7 @@ const FOLDER_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" 
 export function gallery(
   onPick: (g: Generation) => void, badges: Map<string, string>, figs: { el: HTMLElement; count: HTMLElement } | null = null,
   onCut: ((g: Generation) => void) | null = null,
-  groups: GalleryGroups = { video: [], models: [] },
+  groups: GalleryGroups = { video: [], music: [], models: [] },
 ): Gallery {
   const items = new Map<string, Generation>();
   const tiles = new Map<string, HTMLElement>();
@@ -46,7 +47,7 @@ export function gallery(
   document.addEventListener('click', () => menu.classList.add('hidden'));
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') menu.classList.add('hidden'); });
   document.body.append(menu);
-  /** Rechtsklick auf ein fertiges Video oder Bild: in den Schnitt, ohne erst den Schnittplatz zu öffnen. */
+  /** Rechtsklick auf ein fertiges Video, Bild oder Musikstück: in den Schnitt, ohne erst den Schnittplatz zu öffnen. */
   function context(e: MouseEvent, g: Generation) {
     if (!onCut || g.status !== 'done') return;
     e.preventDefault();
@@ -77,7 +78,8 @@ export function gallery(
 
   // Art und Modell: gemerkt über den Neustart, gefiltert im Backend (sonst blieben Seiten fast leer)
   const opt = (value: string, text: string) => h('option', { value }, text);
-  const kindSel = h('select', { class: 'gal-select' }, opt('', t('gal.allKinds')), opt('image', t('gal.images')), opt('video', t('gal.videos')));
+  const kindSel = h('select', { class: 'gal-select' }, opt('', t('gal.allKinds')), opt('image', t('gal.images')), opt('video', t('gal.videos')),
+    ...(groups.music.length ? [opt('music', t('gal.music'))] : []));
   const modelSel = h('select', { class: 'gal-select' });
   const used = new Set<string>();
   const saved = readFilter();
@@ -89,13 +91,14 @@ export function gallery(
     modelSel.value = modelId;
   }
   function applyGroups() {
-    const v = groups.video;
+    const only = kindSel.value === 'video' ? groups.video : kindSel.value === 'music' ? groups.music : null;
+    const noImage = [...groups.video, ...groups.music];
     let wf = groups.models.find((m) => m.id === modelId)?.workflows;
     let not: string[] | undefined;
-    if (kindSel.value === 'video') wf = wf ? wf.filter((w) => v.includes(w)) : v;
+    if (only) wf = wf ? wf.filter((w) => only.includes(w)) : only;
     if (kindSel.value === 'image') {
-      if (wf) wf = wf.filter((w) => !v.includes(w));
-      else not = v;
+      if (wf) wf = wf.filter((w) => !noImage.includes(w));
+      else not = noImage;
     }
     filter = { ...filter, workflows: wf, notWorkflows: not };
     try {
@@ -128,11 +131,15 @@ export function gallery(
     return h('div', {
       class: `tile${g.id === selected ? ' sel' : ''}${g.series ? ' in-series' : ''}`, draggable: g.status === 'done',
       style: g.series ? `--series: hsl(${hue} 70% 60%)` : undefined,
-      ondragstart: (e: Event) => (e as DragEvent).dataTransfer?.setData(GEN_DRAG, g.id),
+      ondragstart: (e: Event) => {
+        const d = (e as DragEvent).dataTransfer;
+        d?.setData(GEN_DRAG, g.id);
+        if (g.audio) d?.setData(MUSIC_DRAG, g.id);
+      },
       oncontextmenu: (e: Event) => context(e as MouseEvent, g),
     }, h('button', { type: 'button', class: 'tile-hit', title: g.prompt, onclick: () => onPick(items.get(g.id) ?? g) }, inner), markEl(g.id),
     g.favorite ? h('span', { class: 'badge' }, '★') : null,
-    g.series ? h('span', { class: 'series', title: t('gal.series') }, `${g.series.index}/${g.series.size}`) : null, h('span', { class: 'kind' }, `${g.video ? '▶ ' : ''}${badges.get(g.workflow) ?? g.workflow}`), tileX(g));
+    g.series ? h('span', { class: 'series', title: t('gal.series') }, `${g.series.index}/${g.series.size}`) : null, h('span', { class: 'kind' }, `${g.video ? '▶ ' : g.audio ? '♪ ' : ''}${badges.get(g.workflow) ?? g.workflow}`), tileX(g));
   }
 
   /** Laufend: abbrechen. Sonst löschen, mit zweitem Klick als Bestätigung statt Dialog. */

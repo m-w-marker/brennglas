@@ -11,7 +11,7 @@ import { missingEncoders, toolPath } from './tools.ts';
 import { frameCount, frameSeconds, loaderSeek } from './video-input.ts';
 
 /** feed: Daten für die Standardeingabe. */
-function run(tool: 'ffmpeg' | 'ffprobe', args: string[], cwd?: string, feed?: AsyncIterable<Buffer>): Promise<string> {
+export function run(tool: 'ffmpeg' | 'ffprobe', args: string[], cwd?: string, feed?: AsyncIterable<Buffer>): Promise<string> {
   const cmd = toolPath(tool);
   return new Promise((ok, fail) => {
     const child = spawn(cmd, args, { stdio: [feed ? 'pipe' : 'ignore', 'pipe', 'pipe'], ...(cwd ? { cwd } : {}) });
@@ -264,15 +264,16 @@ export async function lightVideo(file: string, l: LightInput, plan: Pick<ConcatP
   if (bad) throw bad;
 }
 
-/** Länge einer Tondatei in Sekunden, null ohne Tonspur. */
-async function audioLength(file: string): Promise<number | null> {
-  const raw = await run('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type,duration:format=duration', '-of', 'json', file]);
-  const j = JSON.parse(raw) as { streams?: { codec_type?: string; duration?: string }[]; format?: { duration?: string } };
+/** Länge (Sekunden) und Kanäle einer Tondatei, null ohne Tonspur. */
+export async function audioInfo(file: string): Promise<{ duration: number; channels: number } | null> {
+  const raw = await run('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type,duration,channels:format=duration', '-of', 'json', file]);
+  const j = JSON.parse(raw) as { streams?: { codec_type?: string; duration?: string; channels?: number }[]; format?: { duration?: string } };
   const a = j.streams?.find((x) => x.codec_type === 'audio');
   if (!a) return null;
   const d = Number(a.duration);
-  return d > 0 ? d : Number(j.format?.duration) || 0;
+  return { duration: d > 0 ? d : Number(j.format?.duration) || 0, channels: Number(a.channels) || 2 };
 }
+const audioLength = async (file: string): Promise<number | null> => (await audioInfo(file))?.duration ?? null;
 
 /** Ein Frame als PNG; at = Sekunden ab Anfang, null = der letzte. */
 /** Erster Frame so, wie ihn der Video-Loader im Graphen bei 24 fps liefert: das Bildfeld zeigt dann genau den ersten Steuer-Frame. */

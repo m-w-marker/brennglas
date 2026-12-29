@@ -1,4 +1,4 @@
-export type InputType = 'string' | 'int' | 'float' | 'bool' | 'enum' | 'image' | 'video';
+export type InputType = 'string' | 'int' | 'float' | 'bool' | 'enum' | 'image' | 'video' | 'audio';
 export type ParamValue = string | number | boolean;
 /** Anzeigetext: einfach oder je Sprache. */
 export type Text = string | { de: string; en: string };
@@ -31,6 +31,8 @@ export interface FieldSpec {
   advanced?: boolean;
   /** Setzt nur das Backend, nicht im Formular. */
   hidden?: boolean;
+  /** Text mit Zeilenumbrüchen (Liedtext). */
+  multiline?: boolean;
   /** Bild darf fehlen (das Backend nimmt den Node samt Kanten heraus), Text darf leer sein. */
   optional?: boolean;
   /** Auswahl = LoRAs dieses Modells aus `models/loras.json`, füllt das Backend beim Laden (→ plan_loras). */
@@ -56,6 +58,10 @@ export interface FieldSpec {
   head?: string;
   /** Verborgen: hat dieses Video-Feld Ton? Setzt das Backend vor dem Rechnen. */
   soundOf?: string;
+  /** Verborgen: Länge dieses Audio-Felds in Sekunden, setzt das Backend vor dem Rechnen (Cover). */
+  lengthOf?: string;
+  /** Tempo oder Tonart dieses Audio-Felds: die Oberfläche trägt sie ein, fehlt der Wert im Auftrag, setzt ihn das Backend. */
+  detect?: { of: string; what: 'bpm' | 'key' };
   /** Verborgen: ist dieses optionale Video-Feld belegt? Setzt das Backend. */
   givenOf?: string;
   /** Verborgen: Megapixel des Größen-Nodes, setzt das Backend (→ fit-size.ts). */
@@ -141,7 +147,7 @@ export interface WorkflowMap {
 }
 
 /** chain (Bilderkette) steht in keiner Modell-Datei: sie ergibt sich aus flf2v, je Bildpaar ein Auftrag. */
-export type Mode = 't2i' | 'edit' | 'upscale' | 'video' | 't2v' | 'i2v' | 'flf2v' | 'chain' | 'extend' | 'l2v' | 'v2v' | 'r2v' | 'prompt' | 'cutout' | 'interp';
+export type Mode = 't2i' | 'edit' | 'upscale' | 'video' | 't2v' | 'i2v' | 'flf2v' | 'chain' | 'extend' | 'l2v' | 'v2v' | 'r2v' | 'prompt' | 'cutout' | 'interp' | 'music' | 'cover';
 
 export interface ModelLicense {
   name: string;
@@ -281,6 +287,8 @@ export interface Generation {
   hasInput: boolean;
   /** Ergebnis ist ein Video (/api/images/:id/video); preview und thumb zeigen einen Frame daraus. */
   video: boolean;
+  /** Ergebnis ist Musik (/api/images/:id/audio); preview und thumb zeigen die Wellenform. */
+  audio: boolean;
   /** Referenzbilder, abrufbar unter /api/images/:id/ref/1 … */
   refCount: number;
   width: number | null;
@@ -449,6 +457,14 @@ export interface GenerationFilter {
   workflows?: string[];
   /** Diese Workflows ausblenden (Art „Bilder“ = alles außer Video). */
   notWorkflows?: string[];
+}
+
+/** Antwort von /api/audio-info: gemessen, bei eigenen Stücken aus dem Auftrag; null = nicht erkennbar. */
+export interface AudioInfo {
+  duration: number;
+  bpm: number | null;
+  /** Schreibweise wie im Feld „Tonart“, z. B. „A minor“. */
+  key: string | null;
 }
 
 export interface UploadResult {

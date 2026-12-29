@@ -163,6 +163,7 @@ export function coerce(key: string, spec: FieldSpec, raw: ParamValue | undefined
     case 'string':
     case 'image':
     case 'video':
+    case 'audio':
       if (typeof raw !== 'string' || (raw === '' && !(spec.type === 'string' && spec.optional))) throw new Error(`${key}: text expected`);
       return raw;
     case 'bool':

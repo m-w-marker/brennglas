@@ -1,5 +1,5 @@
 import { audioName, clipSound, soundShot, cutTrimKeep, fitSoundCuts, GAP_MIN, soundPlan, soundReach, soundRoll, soundWindow, type ShotSound, type SoundReach, type SoundShot, CLIP_GRADE_KEYS, CUT_ASPECTS, FRAME_CENTER, FRAME_ZOOM_MAX, FRAME_ZOOM_MIN, frameFitZoom, cutSize, fxActive, FX_DEFAULTS, FX_KINDS, parseAudio, parseEffect, parseFrame, parseText, TEXT_ALIGNS, TEXT_DEFAULTS, TEXT_FONTS, TEXT_STYLES, type CutAspect, type CutAudio, type CutEffect, type CutFrame, type CutText, type FxKind, type TextAlign, type TextFont, type TextStyle, cutHistory, cutLocate, cutSplit, cutTimeline, cutTrim, GRADE_KEYS, GRADE_LOOKS, gradeActive, gradeMin, NEUTRAL_GRADE, parseClipGrade, parseGrade, STILL_MAX, STILL_MIN, STILL_MOTIONS, type Generation, type StillMotion, type Grade, type GradeLook, type ParamValue } from '@brennglas/shared';
-import { api, frameUrl, GEN_DRAG, imageUrl, videoUrl } from '../api.ts';
+import { api, frameUrl, GEN_DRAG, imageUrl, MUSIC_DRAG, videoUrl } from '../api.ts';
 import { h } from '../dom.ts';
 import { lang, t } from '../i18n.ts';
 import { drawWave, wave, type Wave } from './cut-audio.ts';
@@ -464,7 +464,7 @@ export function cutView(onMarks: () => void): Cut {
     if (isGap(s)) return;
     void api.generation(s.id)
       .then((g) => {
-        if (g.status !== 'done' || (s.still && s.still.at === null ? !!g.video : !g.video)) throw new Error();
+        if (g.status !== 'done' || g.audio || (s.still && s.still.at === null ? !!g.video : !g.video)) throw new Error();
         if (missing.delete(s.id)) drawStrip();
       })
       .catch(() => { missing.add(s.id); drawStrip(); });
@@ -1853,25 +1853,52 @@ export function cutView(onMarks: () => void): Cut {
   /** Tondateien hochladen und ab at in die Audiospur legen, hintereinander an freie Stellen. */
   function addAudioFiles(files: File[], at: number) {
     const sound = files.filter((f) => /\.(mp3|wav|m4a|aac|flac|ogg)$/i.test(f.name));
-    if (!sound.length) return;
+    addTracks(sound.map((file) => async () => ({ path: (await api.uploadAudio(file)).path, name: file.name })), at);
+  }
+  /** Musikstück der Galerie als Audioclip, ohne Stelle dort, wo auch Dateien landen (musicAt). */
+  const addMusic = (id: string, at = musicAt()) => addTracks([() => api.audioTrack(id)], at);
+  /** Am Abspielkopf, sonst hinter dem letzten Audioclip. */
+  const musicAt = () => filmTime() ?? Math.max(0, ...st.audio.map((a) => a.at + alen(a)));
+  function addTracks(list: (() => Promise<{ path: string; name: string }>)[], at: number) {
+    if (!list.length) return;
+    const film = hist;
     error.textContent = t('cut.uploading');
-    let pos = at;
-    void sound.reduce((chain, file) => chain.then(() => api.uploadAudio(file).then(({ path }) => {
-      const a: CutAudio = { path, name: file.name, at: 0, start: 0, end: null, volume: 1, fadeIn: 0, fadeOut: 0 };
-      const url = audioUrl(a);
-      // die Länge kommt mit der Wellenform: erst dann ist klar, wo die Datei frei liegt
-      return (url ? wave(url) : Promise.resolve(null)).then((w) => {
-        if (w) waves.set(path, w);
+    void (async () => {
+      let pos = at;
+      for (const get of list) {
+        const a: CutAudio = { ...(await get()), at: 0, start: 0, end: null, volume: 1, fadeIn: 0, fadeOut: 0 };
+        const url = audioUrl(a);
+        // die Länge kommt mit der Wellenform: erst dann ist klar, wo die Datei frei liegt
+        const w = url ? await wave(url) : null;
+        while (pressed) await new Promise<void>((r) => onRelease.push(r));
+        // inzwischen ein anderer Schnitt geöffnet
+        if (film !== hist) {
+          if (error.textContent === t('cut.uploading')) error.textContent = '';
+          return;
+        }
+        if (w) waves.set(a.path, w);
         const d = w?.duration ?? 5;
         a.at = r3(freeAt(pos, d));
         st.audio.push(a);
         sel = { kind: 'audio', i: st.audio.length - 1 };
         pos = a.at + d;
-      });
-    })), Promise.resolve())
-      .then(() => { error.textContent = ''; save(); drawInspector(); })
-      .catch((e: Error) => { error.textContent = e.message; save(); });
+      }
+      error.textContent = '';
+      save();
+      drawInspector();
+    })().catch((e: Error) => { error.textContent = e.message; if (film === hist) save(); });
   }
+  const carriesMusic = (e: DragEvent) => !!e.dataTransfer?.types.includes(MUSIC_DRAG);
+  /** Musik aus der Galerie fällt überall im Schnitt in die Audiospur, auf dem Zeitstrahl an die Stelle des Zeigers. */
+  function dropMusic(e: DragEvent): boolean {
+    const id = e.dataTransfer?.getData(MUSIC_DRAG);
+    if (!id) return false;
+    e.preventDefault();
+    addMusic(id, timeline.contains(e.target as Node) && xIn(e) >= 0 ? xIn(e) / pps() : undefined);
+    return true;
+  }
+  stage.addEventListener('dragover', (e) => { if (carriesMusic(e)) e.preventDefault(); });
+  stage.addEventListener('drop', (e) => { if (!e.defaultPrevented) dropMusic(e); });
   function addText(style: TextStyle) {
     const at = r3(Math.max(0, filmTime() ?? 0));
     st.texts.push({ ...TEXT_DEFAULTS[style], text: t(`cut.textNew.${style}`), style, at });
@@ -1892,11 +1919,12 @@ export function cutView(onMarks: () => void): Cut {
       addEffect(kind, xIn(e) / pps(), tr === 1 ? 1 : 0);
     });
   });
-  musicTrack.addEventListener('dragover', (e) => { if (e.dataTransfer?.types.includes('Files')) { e.preventDefault(); musicTrack.classList.add('over'); } });
+  musicTrack.addEventListener('dragover', (e) => { if (e.dataTransfer?.types.includes('Files') || carriesMusic(e)) { e.preventDefault(); musicTrack.classList.add('over'); } });
   musicTrack.addEventListener('dragleave', () => musicTrack.classList.remove('over'));
   musicTrack.addEventListener('drop', (e) => {
     e.preventDefault();
     musicTrack.classList.remove('over');
+    if (dropMusic(e)) return;
     addAudioFiles([...(e.dataTransfer?.files ?? [])], Math.max(0, xIn(e) / pps()));
   });
 
@@ -2105,6 +2133,7 @@ export function cutView(onMarks: () => void): Cut {
   strip.addEventListener('drop', (e) => {
     e.preventDefault();
     strip.classList.remove('over');
+    if (dropMusic(e)) return void (dragFrom = null);
     // Aus der Galerie zuerst: ein hängengebliebenes dragFrom machte sonst aus dem Hinzufügen ein Umsortieren
     const id = e.dataTransfer?.getData(GEN_DRAG);
     const hit = (e.target as HTMLElement).closest<HTMLElement>('.cut-shot[data-i]');
@@ -2158,6 +2187,7 @@ export function cutView(onMarks: () => void): Cut {
   /** Galerie-Eintrag ans Ende. */
   function add(g: Generation) {
     if (g.status !== 'done') return void (error.textContent = t('cut.onlyVideo'));
+    if (g.audio) return addMusic(g.id);
     error.textContent = '';
     append(newShot(g));
   }
@@ -2345,6 +2375,7 @@ export function cutView(onMarks: () => void): Cut {
     box.addEventListener('drop', (e) => {
       e.preventDefault();
       const id = e.dataTransfer?.getData(GEN_DRAG);
+      if (carriesMusic(e)) return void (error.textContent = t('snd.notHere'));
       if (id) onSet(id);
     });
     return h('div', { class: 'field' }, h('span', { class: 'lbl' }, label), box);
@@ -2454,9 +2485,7 @@ export function cutView(onMarks: () => void): Cut {
   musicInput.addEventListener('change', () => {
     const files = [...(musicInput.files ?? [])];
     musicInput.value = '';
-    // am Abspielkopf, sonst hinter dem letzten Audioclip
-    const end = Math.max(0, ...st.audio.map((a) => a.at + alen(a)));
-    addAudioFiles(files, filmTime() ?? end);
+    addAudioFiles(files, musicAt());
   });
 
   let armed: number | undefined;

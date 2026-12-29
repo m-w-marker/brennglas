@@ -148,6 +148,24 @@ export async function toVideo(ref: string): Promise<string> {
   return up.inputId;
 }
 
+const AUDIO_MIME: Record<string, string> = { '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.flac': 'audio/flac', '.ogg': 'audio/ogg' };
+
+/** Wert eines Audio-Felds: Galerie-ID oder Name eines Uploads bleibt, ein lokaler Pfad wird hochgeladen (das Backend nimmt nur den Namen). */
+export async function toAudio(ref: string): Promise<string> {
+  if (/^[0-9a-f-]{36}$/i.test(ref) || /^[0-9a-f]{32}\.\w+$/.test(ref)) return ref;
+  if (!existsSync(ref)) throw new Error(`${ref}: neither an existing audio file nor a gallery id`);
+  const type = AUDIO_MIME[extname(ref).toLowerCase()];
+  if (!type) throw new Error(`${ref}: unsupported audio type (mp3, wav, m4a, aac, flac, ogg)`);
+  const up = await call<{ path: string }>('/api/audio', { method: 'POST', headers: { 'content-type': type }, body: readFileSync(ref) });
+  return up.path.split(/[\\/]/).pop() ?? up.path;
+}
+
+/** Tondatei für den Schnitt: Musik aus der Galerie legt das Backend als Datei ab, ein Pfad bleibt. */
+export async function toTrack(ref: string): Promise<string> {
+  if (!/^[0-9a-f-]{36}$/i.test(ref)) return ref;
+  return (await call<{ path: string }>(`/api/images/${encodeURIComponent(ref)}/audio-track`, { method: 'POST' })).path;
+}
+
 // gleiche Endungen wie isVideoFile im Server (video-plan.ts)
 const VIDEO_SOURCE = /\.(mp4|mov|mkv|webm|avi|m4v)$/i;
 

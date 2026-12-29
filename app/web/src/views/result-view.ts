@@ -1,5 +1,5 @@
 import type { Generation, Mode, SseEvent } from '@brennglas/shared';
-import { api, imageUrl, videoUrl } from '../api.ts';
+import { api, audioUrl, imageUrl, videoUrl } from '../api.ts';
 import { copyText, h } from '../dom.ts';
 import { lang, t } from '../i18n.ts';
 import { clock, eta, type Tick } from '../progress.ts';
@@ -33,6 +33,12 @@ const STAGES: Record<string, Parameters<typeof t>[0]> = {
   VAEDecode: 'stage.decode',
   VAEDecodeTiled: 'stage.decode',
   SaveImage: 'stage.save',
+  'TextEncodeAceStepAudio1.5': 'stage.compose',
+  VAEEncodeAudio: 'stage.source',
+  LoadAudio: 'stage.source',
+  VAEDecodeAudio: 'stage.audio',
+  SaveAudio: 'stage.saveAudio',
+  DualCLIPLoader: 'stage.load',
   UNETLoader: 'stage.load',
   CLIPLoader: 'stage.load',
   VAELoader: 'stage.load',
@@ -68,6 +74,8 @@ interface Callbacks {
   onVideo?: (g: Generation) => void;
   /** Fehlt, wenn kein Modell ein Video weiterführen kann. */
   onExtend?: (g: Generation) => void;
+  /** Fehlt, wenn kein Modell ein Stück neu einspielen kann. */
+  onCover?: (g: Generation) => void;
   /** Video-Shots: Ergebnis liegt im Zielordner, die Vorschau ist nur der letzte Frame. */
   isVideo?: (g: Generation) => boolean;
   isCutout?: (g: Generation) => boolean;
@@ -79,7 +87,7 @@ interface Callbacks {
   onImageEdit?: (g: Generation) => void;
 }
 
-export function resultView({ onChange, onContinue, onRemix, onUpscale, onCutout, onReference, onFigure, onVideo, onExtend, targetName, isVideo, isCutout, workflowName, onAddCut, onOpenCut, onImageEdit }: Callbacks): ResultView {
+export function resultView({ onChange, onContinue, onRemix, onUpscale, onCutout, onReference, onFigure, onVideo, onExtend, onCover, targetName, isVideo, isCutout, workflowName, onAddCut, onOpenCut, onImageEdit }: Callbacks): ResultView {
   let current: string | null = null;
   let shown: Generation | null = null;
   let lastEventAt = 0;
@@ -95,15 +103,29 @@ export function resultView({ onChange, onContinue, onRemix, onUpscale, onCutout,
     live.classList.toggle('hidden', !url);
     if (url) live.src = url;
     else live.removeAttribute('src');
-    view.el.classList.toggle('hidden', !!url || !player.classList.contains('hidden'));
+    view.el.classList.toggle('hidden', !!url || !player.classList.contains('hidden') || !music.classList.contains('hidden'));
   }
   const hideLive = () => setLive(null);
   const player = h('video', { class: 'player hidden', controls: true, loop: true, playsinline: true, preload: 'metadata' });
-  /** Ein Video-Ergebnis zeigt den Player statt des Bildbetrachters. */
+  const wave = h('img', { alt: '' });
+  const sound = h('audio', { controls: true, preload: 'metadata' });
+  const music = h('div', { class: 'music hidden' }, wave, sound);
+  // Die Länge eines Covers steht nicht im Auftrag, sie kommt mit der Datei
+  sound.addEventListener('loadedmetadata', () => { if (shown?.audio) drawMeta(shown); });
+  /** Ein Video-Ergebnis zeigt den Player statt des Bildbetrachters, Musik ihre Wellenform mit Tonleiste. */
   function setPlayer(g: Generation | null) {
     const on = !!g?.video;
     player.classList.toggle('hidden', !on);
-    view.el.classList.toggle('hidden', on);
+    music.classList.toggle('hidden', !g?.audio);
+    view.el.classList.toggle('hidden', on || !!g?.audio);
+    if (g?.audio) {
+      wave.src = imageUrl(g.id, 'preview');
+      sound.src = audioUrl(g.id);
+    } else if (sound.getAttribute('src')) {
+      sound.pause();
+      sound.removeAttribute('src');
+      sound.load();
+    }
     if (on && g) {
       player.poster = imageUrl(g.id, 'preview');
       player.src = videoUrl(g.id);
@@ -237,7 +259,7 @@ export function resultView({ onChange, onContinue, onRemix, onUpscale, onCutout,
     // Der Prompt steht unten mit Kopieren-Knopf; oben nur, was sonst nirgends steht
     const size = { w: g.width ?? 0, h: g.height ?? 0 };
     status.textContent = isVideo?.(g) ? t('res.videoDone') : g.prompt ? '' : isCutout?.(g) ? t('res.cutoutDone', size) : t('res.upscaled', size);
-    if (!g.video) {
+    if (!g.video && !g.audio) {
       view.setImage(imageUrl(g.id, 'preview'), imageUrl(g.id, 'full'), g.width ?? 0, g.height ?? 0,
         g.hasInput ? imageUrl(g.id, 'input') : undefined);
     }
@@ -248,9 +270,14 @@ export function resultView({ onChange, onContinue, onRemix, onUpscale, onCutout,
       promptBlock(expanded ? t('res.original') : null, g.prompt),
       ...(expanded ? [promptBlock(t('res.expanded'), expanded)] : []));
     caption.classList.toggle('hidden', !g.prompt);
-    const secs = g.durationMs ? `${Math.round(g.durationMs / 1000)} s` : '';
-    meta.textContent = [`${g.width ?? 0}×${g.height ?? 0}`, g.params.seed === undefined ? '' : `seed ${String(g.params.seed)}`, secs].filter(Boolean).join('   ·   ');
+    drawMeta(g);
     renderActions(g);
+  }
+
+  function drawMeta(g: Generation) {
+    const secs = g.durationMs ? `${Math.round(g.durationMs / 1000)} s` : '';
+    const size = !g.audio ? `${g.width ?? 0}×${g.height ?? 0}` : Number.isFinite(sound.duration) ? t('res.length', { s: clock(sound.duration * 1000) }) : '';
+    meta.textContent = [size, g.params.seed === undefined ? '' : `seed ${String(g.params.seed)}`, secs].filter(Boolean).join('   ·   ');
   }
 
   /** Ziel steht im Knopf, damit „Weiter bearbeiten“ nicht still bei einem anderen Modell landet. */
@@ -259,6 +286,14 @@ export function resultView({ onChange, onContinue, onRemix, onUpscale, onCutout,
       const name = targetName?.(from, md);
       return name ? [text, h('small', { class: 'to' }, ` · ${name}`)] : [text];
     };
+    if (g.audio) {
+      return actions.replaceChildren(starButton(g),
+        h('button', { type: 'button', class: 'button ghost', title: t('res.remixTitle'), onclick: () => onRemix(g) }, t('res.remix')),
+        ...(onCover ? [h('button', { type: 'button', class: 'button ghost', title: t('res.coverTitle'), onclick: () => onCover(g) }, ...to(t('res.cover'), 'cover'))] : []),
+        ...(onAddCut ? [h('button', { type: 'button', class: 'button ghost', onclick: () => onAddCut(g) }, t('cut.addTo'))] : []),
+        ...(['mp3', 'ogg'] as const).map((f) => h('a', { class: 'button ghost', href: audioUrl(g.id, f), download: `brennglas-${g.id.slice(0, 8)}.${f}`, title: t(`res.${f}Title`) }, f.toUpperCase())),
+        h('a', { class: 'button', href: audioUrl(g.id), download: `brennglas-${g.id.slice(0, 8)}.flac` }, t('res.downloadVideo', { fmt: 'FLAC' })));
+    }
     if (g.video) {
       const ext = g.params.format === 'webm' ? 'webm' : 'mp4';
       // Ein Schnitt hat keinen Workflow zum Remixen, er öffnet sich im Schnittplatz
@@ -385,6 +420,6 @@ export function resultView({ onChange, onContinue, onRemix, onUpscale, onCutout,
   }
 
   const el = h('section', { class: 'panel result' },
-    status, progress, hint, then.el, live, view.el, player, h('div', { class: 'footer' }, caption, meta, actions), chain);
+    status, progress, hint, then.el, live, view.el, player, music, h('div', { class: 'footer' }, caption, meta, actions), chain);
   return { el, current: () => current, follow, show, onEvent, refreshActions, resync: () => { if (current) catchUp(current); then.resync(); } };
 }

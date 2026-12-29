@@ -7,7 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import sharp from 'sharp';
 import { AUDIO_NAME, CUT_ASPECTS, FX_KINDS, fxActive, GAP_MIN, PROJECT_KINDS, type ProjectKind, gradeActive, parseAudio, parseEffect, parseFrame, parseText, STILL_MAX, STILL_MIN, STILL_MOTIONS, type CutAspect, type StillMotion, MAX_EXTRA_VIEWS, parseClipGrade, parseEditProject, parseGrade, SHEET_IMPORT, sheetTemplateDefault, uploadedSheet } from '@brennglas/shared';
-import type { After, ChainRequest, ClaudeConfig, FigureKind, FigureSheetRequest, GenerateRequest, ImageSource, ModelInfo, ParamValue, UploadResult, WorkflowInfo } from '@brennglas/shared';
+import type { AudioInfo, After, ChainRequest, ClaudeConfig, FigureKind, FigureSheetRequest, GenerateRequest, ImageSource, ModelInfo, ParamValue, UploadResult, WorkflowInfo } from '@brennglas/shared';
 import type { Workflow } from '../comfy/workflow.ts';
 import { concatClips, frameAt, probe, sourceFrame, type ConcatOptions } from '../clips.ts';
 import { dropCut, renderCut } from '../film.ts';
@@ -24,6 +24,7 @@ import { cropRegion, inputPaths, saveInput, saveOutput } from '../images.ts';
 import { exportFileName, exportMissing, exportProject, importProject, storeHashed } from '../project-io.ts';
 import { deleteProject, listProjects, parseProject, projectFile, projectId, projectsDir, projectsUsing, readProject, saveProjectFile, storeProject, writeProject } from '../projects.ts';
 import { BadRequest, type Jobs } from '../jobs.ts';
+import { audioInputPath, exportMusic, isExport, musicInfo } from '../music.ts';
 import { licenseKey, missingFiles, type Model } from '../models.ts';
 import type { Loras } from '../loras.ts';
 import type { VideoJobs } from '../video.ts';
@@ -54,6 +55,8 @@ const AUDIO_EXT: Record<string, string> = {
   'audio/mp4': 'm4a', 'audio/x-m4a': 'm4a', 'audio/aac': 'aac', 'audio/x-aac': 'aac', 'audio/vnd.dlna.adts': 'aac',
   'audio/flac': 'flac', 'audio/x-flac': 'flac', 'audio/ogg': 'ogg',
 };
+
+const audioMime = (file: string) => Object.entries(AUDIO_EXT).find(([, e]) => `.${e}` === extname(file).toLowerCase())?.[0] ?? 'application/octet-stream';
 
 /** Video (oder Ton) mit Range-Anfragen, sonst kann der Player nicht springen. */
 function sendVideo(range: string | undefined, reply: FastifyReply, file: string, type = file.endsWith('.webm') ? 'video/webm' : 'video/mp4') {
@@ -230,8 +233,19 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
     const name = (req.params as { name: string }).name;
     const file = AUDIO_NAME.test(name) ? join(dataDir, 'audio', name) : '';
     if (!file || !existsSync(file)) return reply.code(404).send({ error: 'Music not found' });
-    const ext = name.split('.').pop() ?? '';
-    return sendVideo(req.headers.range, reply, file, Object.entries(AUDIO_EXT).find(([, e]) => e === ext)?.[0] ?? 'application/octet-stream');
+    return sendVideo(req.headers.range, reply, file, audioMime(file));
+  });
+
+  // Tempo und Tonart fürs Cover: eigene Stücke nennen sie aus dem Auftrag, fremde werden ausgewertet
+  app.get('/api/audio-info', async (req, reply): Promise<AudioInfo | FastifyReply> => {
+    const { source } = req.query as { source?: unknown };
+    try {
+      const rel = audioInputPath(source, (id) => getRow(db, id)?.audio_path ?? null, (r) => existsSync(join(dataDir, r)));
+      const row = getRow(db, String(source));
+      return await musicInfo(join(dataDir, rel), row ? toApi(row).params : {});
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message });
+    }
   });
 
   app.post('/api/generate', async (req, reply) => {
@@ -581,6 +595,11 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
     return row?.status === 'done' && row.video_path && existsSync(join(dataDir, row.video_path)) ? join(dataDir, row.video_path) : null;
   };
 
+  const musicOf = (id: string) => {
+    const row = getRow(db, id);
+    return row?.status === 'done' && row.audio_path && existsSync(join(dataDir, row.audio_path)) ? join(dataDir, row.audio_path) : null;
+  };
+
   // Frame eines Video-Felds (Upload-Hash oder Galerie-ID): Bildrate und Länge, mit save als Galerie-Bild zum Bearbeiten (Video zu Video)
   app.post('/api/video-frame', async (req, reply) => {
     const b = (req.body ?? {}) as { source?: unknown; frame?: unknown; save?: unknown };
@@ -681,7 +700,7 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
     const preview = body.preview === true;
     const imageOf = (id: string) => {
       const row = getRow(db, id);
-      return row?.status === 'done' && !row.video_path && row.output_path && existsSync(join(dataDir, row.output_path)) ? join(dataDir, row.output_path) : null;
+      return row?.status === 'done' && !row.video_path && !row.audio_path && row.output_path && existsSync(join(dataDir, row.output_path)) ? join(dataDir, row.output_path) : null;
     };
     const files = ids.map((id, i) => {
       if (edits?.[i]?.gap) return '';
@@ -694,6 +713,7 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
     const fileOf = (ref: unknown, image: boolean): string | null | undefined => {
       if (typeof ref !== 'string' || !ref) return undefined;
       const row = image ? getRow(db, ref) : undefined;
+      if (row?.audio_path) return null;
       if (row?.status === 'done' && row.output_path) return join(dataDir, row.output_path);
       const ok = image ? /\.(png|jpe?g|webp)$/i.test(ref) : /\.(mp3|wav|m4a|aac|flac|ogg)$/i.test(ref);
       return ok && existsSync(ref) && statSync(ref).isFile() ? ref : null;
@@ -812,7 +832,7 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
     const gone = project.layers.flatMap((l) => {
       const out = l.mask && !inputOk(l.mask.id) ? [l.mask.id] : [];
       if (!l.src) return out;
-      const ok = l.src.kind === 'output' ? getRow(db, l.src.id)?.status === 'done' : inputOk(l.src.id);
+      const ok = l.src.kind === 'output' ? ((r) => r?.status === 'done' && !r.audio_path)(getRow(db, l.src.id)) : inputOk(l.src.id);
       return ok ? out : [...out, l.src.id];
     });
     if (gone.length) return reply.code(400).send({ error: `Layer source not found: ${gone.join(', ')}` });
@@ -902,6 +922,30 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
     return sendVideo(req.headers.range, reply, file);
   });
 
+  app.get('/api/images/:id/audio', async (req, reply) => {
+    const file = musicOf((req.params as { id: string }).id);
+    if (!file) return reply.code(404).send({ error: 'Music not found' });
+    const { format } = req.query as { format?: unknown };
+    if (format === undefined) return sendVideo(req.headers.range, reply, file, audioMime(file));
+    if (!isExport(format)) return reply.code(400).send({ error: 'format: mp3 or ogg' });
+    try {
+      return reply.type(audioMime(`x.${format}`)).send(await exportMusic(file, format));
+    } catch (e) {
+      return reply.code(500).send({ error: (e as Error).message });
+    }
+  });
+
+  // Musikstück für die Audiospur: Kopie unter Inhalts-Hash wie beim Hochladen, so überlebt der Schnitt das Löschen in der Galerie
+  app.post('/api/images/:id/audio-track', async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const file = musicOf(id);
+    if (!file) return reply.code(404).send({ error: 'Music not found' });
+    const data = readFileSync(file);
+    const path = join(dataDir, 'audio', `${createHash('sha256').update(data).digest('hex').slice(0, 32)}${extname(file)}`);
+    storeHashed(path, data);
+    return { path, name: `${getRow(db, id)?.prompt.replace(/\s+/g, ' ').trim().slice(0, 60) || id.slice(0, 8)}${extname(file)}` };
+  });
+
   // Ein Frame des Videos als Standbild im Schnitt (live); dieselbe Stelle rendert concatClips per frameAt
   app.get('/api/images/:id/frame', async (req, reply) => {
     const rel = getRow(db, (req.params as { id: string }).id)?.video_path;
@@ -918,8 +962,9 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
 
   // Ausschnitt in voller Auflösung, z. B. damit Claude per MCP Hände und Gesichter prüfen kann
   app.get('/api/images/:id/crop', async (req, reply) => {
-    const rel = getRow(db, (req.params as { id: string }).id)?.output_path;
-    const file = rel ? join(dataDir, rel) : undefined;
+    const row = getRow(db, (req.params as { id: string }).id);
+    if (row?.audio_path) return reply.code(400).send({ error: 'This gallery item is music, not an image' });
+    const file = row?.output_path ? join(dataDir, row.output_path) : undefined;
     if (!file || !existsSync(file)) return reply.code(404).send({ error: 'Image not found' });
     const q = req.query as Record<string, string | undefined>;
     const f = (k: string, d: number) => { const v = Number(q[k]); return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : d; };
@@ -964,7 +1009,7 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
     const shot = row ? toApi(row).params.dst : undefined;
     const dir = typeof shot === 'string' && existsSync(shot) ? shot : join(dataDir, 'images');
     mkdirSync(dir, { recursive: true });
-    const rel = shot === undefined ? row?.output_path : undefined;
+    const rel = shot === undefined ? row?.audio_path ?? row?.output_path : undefined;
     const file = rel && existsSync(join(dataDir, rel)) ? join(dataDir, rel) : null;
     // explorer braucht /select,"pfad" als ein Argument, darum wörtlich übergeben und selbst quoten
     const [cmd, args]: [string, string[]] = process.platform === 'win32'

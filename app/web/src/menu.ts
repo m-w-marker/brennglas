@@ -4,6 +4,7 @@ import type { Mode, ModelInfo } from '@brennglas/shared';
 export const KINDS = {
   image: ['t2i', 'edit'],
   video: ['t2v', 'i2v', 'flf2v', 'chain', 'extend', 'l2v', 'v2v', 'r2v'],
+  music: ['music', 'cover'],
   upscale: ['upscale', 'video', 'interp'],
   cutout: ['cutout'],
 } as const satisfies Record<string, readonly Mode[]>;

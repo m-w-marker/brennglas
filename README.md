@@ -54,6 +54,7 @@ It is also an MCP server, so Claude can direct whole clips for you.
 - [Layout to video](#layout-to-video): a grey 3D animation sets camera and motion, one rendered frame sets the look.
 - Upscaling of images up to 4× and 16K, and of videos and render sequences to 4K or 8K.
 - Background removal (BiRefNet, Lucida) with transparency, also as a layer mask in the image editor.
+- Music with ACE-Step 1.5 XL: 10 s to 10 min at a set length, tempo and key, instrumental or with vocals, and covers that play an existing track in a new style; results go straight into the video editor
 - A video editor for cuts, transitions, trimming, speed, reverse, clip sound with fades and J/L cuts, titles and subtitles, effects (glitch, shake, zoom punch, lens flare, light leak and more), color grading with film grain and vignette, several music and sound clips, logo and end card.
 - An image editor to rework results between generations: layers with masks, blend modes, opacity, hue/saturation and levels adjustment layers, brush and eraser, lasso cut-outs, snapping, crop. Save to the gallery or send straight to an edit model.
 - Projects for both editors: saved as you work, with undo, and exported as one file with everything in it.
@@ -72,6 +73,8 @@ You need Windows 10 or 11, an NVIDIA GPU with 12 GB or more (tested on 24 GB, si
 The installer page: size, recommended RAM and license per model, pick Recommended, All or single models.
 
 Run `install.bat` again to add models. **Updating:** `git pull` (or unpack the new ZIP over the old folder), then `install.bat` once. Your gallery and settings stay.
+
+**Uninstalling:** double click `uninstall.bat` and tick what should go. The program parts are pre-selected; models and your own images, videos and music stay unless you select them, and your own work needs a second confirmation. ComfyUI is never touched.
 
 <details><summary>Manual setup, and what install.bat adds</summary>
 
@@ -195,6 +198,7 @@ The RAM column is estimated from the measured memory use, not tested on a comput
 | RIFE 4.26 | frame interpolation ~6 s (100 frames 1088² → 48 fps) |  | 16 GB (estimated) |
 | BiRefNet | background removal ~1 s (12 MP photo, model loaded) |  | 16 GB (estimated) |
 | Lucida | background removal ~1 s (12 MP photo, model loaded) |  | 16 GB (estimated) |
+| ACE-Step 1.5 XL | music ~29 s, cover ~22 s (60 s of music) |  | 32 GB (estimated) |
 <!-- model-speed:end -->
 
 ## Model files
@@ -407,6 +411,17 @@ Log in, open the model page and accept the license once. Then their links work i
 | File | Folder | Purpose |
 |---|---|---|
 | [lucida.safetensors](https://huggingface.co/Comfy-Org/BiRefNet/resolve/main/background_removal/lucida.safetensors) | `background_removal` | model |
+
+</details>
+
+<details><summary>ACE-Step 1.5 XL</summary>
+
+| File | Folder | Purpose |
+|---|---|---|
+| [acestep_v1.5_xl_sft_bf16.safetensors](https://huggingface.co/Comfy-Org/ace_step_1.5_ComfyUI_files/resolve/main/split_files/diffusion_models/acestep_v1.5_xl_sft_bf16.safetensors) | `diffusion_models` | model |
+| [qwen_0.6b_ace15.safetensors](https://huggingface.co/Comfy-Org/ace_step_1.5_ComfyUI_files/resolve/main/split_files/text_encoders/qwen_0.6b_ace15.safetensors) | `text_encoders` | text encoder |
+| [qwen_4b_ace15.safetensors](https://huggingface.co/Comfy-Org/ace_step_1.5_ComfyUI_files/resolve/main/split_files/text_encoders/qwen_4b_ace15.safetensors) | `text_encoders` | text encoder |
+| [ace_1.5_vae.safetensors](https://huggingface.co/Comfy-Org/ace_step_1.5_ComfyUI_files/resolve/main/split_files/vae/ace_1.5_vae.safetensors) | `vae` | VAE |
 
 </details>
 <!-- model-files:end -->

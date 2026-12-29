@@ -1,16 +1,16 @@
 import { copyFileSync, existsSync, readFileSync, realpathSync, statfsSync, writeFileSync } from 'node:fs';
 import { dirname, join, parse, resolve } from 'node:path';
+import { parseEnv } from 'node:util';
 
 /** Mit dieser ComfyUI-Version sind die Workflows getestet; ältere bekommen ein Update angeboten. */
 export const COMFY_MIN = '0.45.0';
 export const COMFY_RELEASE = 'https://api.github.com/repos/comfyanonymous/ComfyUI/releases/latest';
 export const COMFY_ASSET = 'ComfyUI_windows_portable_nvidia.7z';
 
-export function readEnv(file: string, key: string): string | undefined {
-  if (!existsSync(file)) return undefined;
-  const line = readFileSync(file, 'utf8').split(/\r?\n/).find((l) => l.startsWith(`${key}=`));
-  return line?.slice(key.length + 1).trim() || undefined;
-}
+export const readEnv = (file: string, key: string): string | undefined => envOf(file)[key]?.trim() || undefined;
+
+/** Gelesen wie vom Server (loadEnvFile): Anführungszeichen, Kommentare und Leerzeichen zählen gleich. */
+export const envOf = (file: string): NodeJS.Dict<string> => (existsSync(file) ? parseEnv(readFileSync(file, 'utf8')) : {});
 
 /** Setzt einen Schlüssel; alle anderen Zeilen bleiben, auch Kommentare. Fehlt .env, entsteht sie aus der Vorlage. */
 export function writeEnv(file: string, example: string, key: string, value: string): void {

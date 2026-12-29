@@ -1,0 +1,35 @@
+{
+  "id": "ace15xl",
+  "name": "ACE-Step 1.5 XL",
+  "short": "ACE-Step",
+  "vendor": "ACE Studio, StepFun",
+  "order": 13,
+  "modes": {
+    "music": "ace15xl-music",
+    "cover": "ace15xl-cover"
+  },
+  "brief": {
+    "de": "Musik in fester Länge, Tempo und Tonart, instrumental oder mit Gesang; Cover nach Vorlage",
+    "en": "Music at a set length, tempo and key, instrumental or with vocals; covers from a track"
+  },
+  "license": {
+    "name": "MIT",
+    "url": "https://huggingface.co/ACE-Step/acestep-v15-xl-sft",
+    "commercial": "yes",
+    "summary": {
+      "de": "Freie Nutzung, auch kommerziell; die erzeugte Musik darf laut Modellkarte kommerziell genutzt werden. Ohne Gewähr.",
+      "en": "Free to use, including commercially; according to the model card the generated music may be used commercially. Without warranty."
+    }
+  },
+  "bench": {
+    "speed": {
+      "music": 2.8,
+      "cover": 2.2
+    },
+    "basis": {
+      "de": "60 s Musik",
+      "en": "60 s of music"
+    },
+    "ramGB": 32
+  }
+}

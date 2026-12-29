@@ -207,5 +207,21 @@
   "geometry_estimation/depth_anything_3_mono_large.safetensors": {
     "url": "https://huggingface.co/Comfy-Org/Depth-Anything-3/resolve/main/geometry_estimation/depth_anything_3_mono_large.safetensors",
     "size": 1336748056
+  },
+  "diffusion_models/acestep_v1.5_xl_sft_bf16.safetensors": {
+    "url": "https://huggingface.co/Comfy-Org/ace_step_1.5_ComfyUI_files/resolve/main/split_files/diffusion_models/acestep_v1.5_xl_sft_bf16.safetensors",
+    "size": 9974719930
+  },
+  "text_encoders/qwen_0.6b_ace15.safetensors": {
+    "url": "https://huggingface.co/Comfy-Org/ace_step_1.5_ComfyUI_files/resolve/main/split_files/text_encoders/qwen_0.6b_ace15.safetensors",
+    "size": 1191588248
+  },
+  "text_encoders/qwen_4b_ace15.safetensors": {
+    "url": "https://huggingface.co/Comfy-Org/ace_step_1.5_ComfyUI_files/resolve/main/split_files/text_encoders/qwen_4b_ace15.safetensors",
+    "size": 8379154232
+  },
+  "vae/ace_1.5_vae.safetensors": {
+    "url": "https://huggingface.co/Comfy-Org/ace_step_1.5_ComfyUI_files/resolve/main/split_files/vae/ace_1.5_vae.safetensors",
+    "size": 337431732
   }
 }

@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Brennglas – Uninstaller</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Kein Build, reines JS wie page.html; die Gestaltung setzt uninstall.ts von dort ein. -->
+<style>
+/*installer-css*/
+.danger { border-color: #5a2626; border-left: 3px solid var(--err); }
+.path { font-family: var(--mono); font-size: 12px; color: var(--muted); word-break: break-all; }
+</style>
+</head>
+<body>
+<div class="topbar">
+  <div class="brand">BRENNGLAS<span>Uninstaller</span></div>
+  <div class="lang"><button data-lang="de">DE</button><button data-lang="en">EN</button></div>
+</div>
+<main id="main"><p class="loading">…</p></main>
+<div class="bar hidden" id="bar"><div class="bar-in">
+  <div><div class="sum1" id="sum1"></div><div class="sum2" id="sum2"></div></div>
+  <div class="todo" id="todo"></div>
+  <button class="primary" id="go"></button>
+</div></div>
+<script>
+const T = {
+  de: {
+    intro: 'Entfernt, was du anhakst, und sonst nichts. <b>Deine Bilder, Videos, Musik und Projekte bleiben</b>, solange du sie nicht ausdrücklich wählst.',
+    open: 'Läuft noch: {list}. Bitte die Fenster schließen, sonst sind Dateien gesperrt.', again: 'Neu prüfen',
+    s1: 'Programmteile', prog: 'Programmpakete, ffmpeg und das eigene Node', progWhy: 'Alles, was der Installer in den Brennglas-Ordner geladen hat. install.bat holt es jederzeit wieder.',
+    set: 'Einstellungen (.env)', setWhy: 'ComfyUI-Ordner und, falls eingetragen, dein Hugging-Face-Token.',
+    s2: 'Modelle', s2n: 'liegen im ComfyUI-Ordner; andere ComfyUI-Workflows nutzen sie vielleicht auch', all: 'Alle', none: 'Keine', noModels: 'Keine Modelle von Brennglas gefunden.', noComfy: 'Kein ComfyUI gefunden, darum sind keine Modelle aufgeführt.',
+    part: 'unvollständig', keep: 'Bleibt, weil ein anderes Modell es braucht: {list}', keepOne: '{file} (für {by})',
+    s3: 'Eigene Werke', works: 'Bilder, Videos, Musik, Projekte und Galerie löschen', worksWhy: '{n} Dateien in', sure: 'Ja, meine eigenen Werke endgültig löschen. Sie lassen sich nicht wiederherstellen.', noWorks: 'Keine eigenen Werke gefunden.',
+    link: 'Der Ordner ist eine Verknüpfung nach {p}; gelöscht wird dort.',
+    subLink: 'Nur Verknüpfung, der Inhalt bleibt hier liegen:', foreign: '{n} fremde Dateien oder Ordner darin bleiben liegen, z. B.', unread: 'Nicht lesbar, bleibt unberührt:', comfyWrong: 'In der .env steht ein ComfyUI-Ordner, den es so nicht gibt. Darum sind keine Modelle aufgeführt:', comfyCopies: 'Kopien deiner Bilder und Ergebnisse in ComfyUIs Ordnern input und output bleiben ebenfalls liegen.', wait: 'wird berechnet …',
+    s4: 'Bleibt unberührt', comfy: 'ComfyUI und seine Erweiterungen', cache: 'Zwischenspeicher von pnpm und Corepack im Benutzerordner (nutzen auch andere Programme)',
+    go: 'Entfernen', nothing: 'nichts gewählt', needSure: 'eigene Werke: zweite Bestätigung fehlt', freed: '{gb} werden entfernt', items: '{n} Dateien und Ordner',
+    ask: 'Jetzt entfernen? {gb}', askWorks: 'Das löscht auch deine eigenen Werke.', busy: 'Wird entfernt …',
+    done: 'Fertig', doneErr: 'Fertig, {n} Einträge blieben liegen', doneTxt: '{gb} entfernt.', rest: 'Den restlichen Brennglas-Ordner kannst du jetzt selbst löschen, sobald das Konsolenfenster zu ist:', restData: 'Achtung, darin liegt noch der Datenordner mit Dateien. Vorher sichern, was du behalten willst:', restDataOut: 'Im Datenordner liegen weiter Dateien:', restComfy: 'ComfyUI liegt weiter hier:', restComfyIn: 'Achtung, auch ComfyUI mit seinen Modellen liegt darin:', lost: 'Keine Verbindung. Ist das Konsolenfenster noch offen?',
+  },
+  en: {
+    intro: 'Removes what you tick and nothing else. <b>Your images, videos, music and projects stay</b> unless you select them explicitly.',
+    open: 'Still running: {list}. Please close the windows, otherwise files are locked.', again: 'Check again',
+    s1: 'Program parts', prog: 'Program packages, ffmpeg and the bundled Node', progWhy: 'Everything the installer loaded into the Brennglas folder. install.bat gets it back any time.',
+    set: 'Settings (.env)', setWhy: 'ComfyUI folder and, if entered, your Hugging Face token.',
+    s2: 'Models', s2n: 'stored in the ComfyUI folder; other ComfyUI workflows may use them too', all: 'All', none: 'None', noModels: 'No Brennglas models found.', noComfy: 'No ComfyUI found, so no models are listed.',
+    part: 'incomplete', keep: 'Stays because another model needs it: {list}', keepOne: '{file} (for {by})',
+    s3: 'Your own work', works: 'Delete images, videos, music, projects and the gallery', worksWhy: '{n} files in', sure: 'Yes, permanently delete my own work. It cannot be restored.', noWorks: 'No own work found.',
+    link: 'The folder is a link to {p}; the files there are deleted.',
+    subLink: 'Only the link goes, the content stays here:', foreign: '{n} other files or folders inside stay, e.g.', unread: 'Not readable, stays untouched:', comfyWrong: 'The .env names a ComfyUI folder that does not exist like this, so no models are listed:', comfyCopies: 'Copies of your images and results in the ComfyUI folders input and output stay as well.', wait: 'calculating …',
+    s4: 'Stays untouched', comfy: 'ComfyUI and its extensions', cache: 'pnpm and Corepack caches in the user folder (other programs use them too)',
+    go: 'Remove', nothing: 'nothing selected', needSure: 'own work: second confirmation missing', freed: '{gb} will be removed', items: '{n} files and folders',
+    ask: 'Remove now? {gb}', askWorks: 'This also deletes your own work.', busy: 'Removing …',
+    done: 'Done', doneErr: 'Done, {n} items could not be removed', doneTxt: '{gb} removed.', rest: 'You can now delete the remaining Brennglas folder yourself once the console window is closed:', restData: 'Careful, the data folder with files is still inside. Back up what you want to keep first:', restDataOut: 'The data folder still holds files:', restComfy: 'ComfyUI is still here:', restComfyIn: 'Careful, ComfyUI with its models is inside as well:', lost: 'No connection. Is the console window still open?',
+  },
+};
+const KEY = new URLSearchParams(location.search).get('k') ?? '';
+let L = localStorage.getItem('brennglas.installer.lang') === 'en' ? 'en' : 'de';
+const $ = (id) => document.getElementById(id);
+const t = (k, v = {}) => T[L][k].replace(/\{(\w+)\}/g, (_, x) => v[x] ?? '');
+const tx = (o) => (typeof o === 'string' ? o : o?.[L] ?? o?.en ?? '');
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const gb = (n) => (!n ? '0 MB' : n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : `${Math.max(1, Math.round(n / 1024 ** 2))} MB`);
+let ST = null; let P = null; let END = null; let working = false; let fresh = false; let err = '';
+const S = { program: true, settings: false, works: false, worksSure: false, models: new Set() };
+const wish = () => ({ ...S, models: [...S.models] });
+
+async function api(path, body) {
+  const r = await fetch(path, { headers: { 'x-key': KEY, ...(body ? { 'Content-Type': 'application/json' } : {}) }, ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}) }).catch(() => { throw new Error(t('lost')); });
+  const o = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(o.error ?? `HTTP ${r.status}`);
+  return o;
+}
+const paths = (label, list, cls = 'why') => (list.length ? `<div class="${cls}">${label}${list.map((p) => `<div class="path">${esc(p)}</div>`).join('')}</div>` : '');
+const head = (n, title, note = '') => `<div class="sec-head"><span class="sec-num">${n}</span><span class="sec-title">${title}</span><span class="sec-note">${note}</span></div>`;
+const row = (k, title, why, size) => `<label class="extra"><input type="checkbox" data-k="${k}" ${S[k] ? 'checked' : ''}><div class="what"><div>${title}</div><div class="why">${why}</div></div><span class="size">${size}</span></label>`;
+
+function draw() {
+  document.documentElement.lang = L;
+  document.querySelectorAll('[data-lang]').forEach((b) => b.classList.toggle('on', b.dataset.lang === L));
+  $('bar').classList.toggle('hidden', !ST || !!END);
+  if (END) return drawEnd();
+  if (!ST) return;
+  const kept = P?.kept.length ? `<div class="note">${t('keep', { list: P.kept.map((k) => t('keepOne', { file: esc(k.name), by: k.by.map((id) => esc(tx(ST.models.find((m) => m.id === id)?.name) || id)).join(', ') })).join(' · ') })}</div>` : '';
+  $('main').innerHTML = `<p class="intro">${t('intro')}</p>
+    ${ST.running.length ? `<section><div class="box danger">${t('open', { list: ST.running.join(', ') })} <button id="again" style="margin-left:12px">${t('again')}</button></div></section>` : ''}
+    <section>${head('01', t('s1'))}<div class="box">
+      ${ST.program.any ? row('program', t('prog'), t('progWhy'), gb(ST.program.bytes + ST.program.node)) : ''}
+      ${ST.settings ? row('settings', t('set'), t('setWhy'), '') : ''}</div></section>
+    <section>${head('02', t('s2'), t('s2n'))}
+      ${ST.models.length ? `<div class="tools"><button id="mall">${t('all')}</button><button id="mnone">${t('none')}</button></div><table><tbody>${ST.models.map((m) => `
+        <tr class="m ${S.models.has(m.id) ? 'sel' : ''}" data-id="${esc(m.id)}"><td class="c"><input type="checkbox" ${S.models.has(m.id) ? 'checked' : ''}></td>
+        <td><span class="name">${esc(tx(m.name))}</span>${m.whole ? '' : `<span class="hint">${t('part')}</span>`}</td><td class="size">${gb(m.bytes)}</td></tr>`).join('')}</tbody></table>${kept}`
+        : `<div class="empty">${ST.comfyWrong ? `${t('comfyWrong')} <span class="path">${esc(ST.comfyWrong)}</span>` : t(ST.comfy ? 'noModels' : 'noComfy')}</div>`}</section>
+    <section>${head('03', t('s3'))}${ST.works.any ? `<div class="box danger">
+      ${row('works', t('works'), `${t('worksWhy', { n: ST.works.files.toLocaleString(L) })} <span class="path">${esc(ST.data)}</span>${ST.works.link ? `<div class="warn">${t('link', { p: esc(ST.works.link) })}</div>` : ''}${paths(t('subLink'), ST.works.links.map((x) => x.to), 'warn')}${paths(t('foreign', { n: ST.works.foreign.count }), ST.works.foreign.some)}`, gb(ST.works.bytes))}
+      ${S.works ? `<label class="extra"><input type="checkbox" data-k="worksSure" ${S.worksSure ? 'checked' : ''}><div class="what bad">${t('sure')}</div></label>` : ''}</div>`
+      : `<div class="empty">${t('noWorks')}</div>`}${paths(t('unread'), ST.works.unreadable, 'warn')}</section>
+    <section>${head('04', t('s4'))}<div class="box muted">
+      ${ST.comfy ? `<div>${t('comfy')}: <span class="path">${esc(ST.comfy)}</span></div><div>${t('comfyCopies')}</div>` : ''}<div>${t('cache')}</div></div></section>`;
+  const none = !P?.count;
+  const unsure = S.works && !S.worksSure;
+  $('go').textContent = t('go');
+  $('go').disabled = working || !fresh || none || unsure || ST.running.length > 0;
+  $('sum1').textContent = P ? t('freed', { gb: gb(P.bytes) }) : '';
+  $('sum2').textContent = P ? t('items', { n: P.count }) : '';
+  $('todo').textContent = err || (working ? t('busy') : !fresh ? t('wait') : none ? t('nothing') : unsure ? t('needSure') : '');
+  $('main').querySelectorAll('[data-k]').forEach((c) => { c.disabled = working; c.onchange = () => { S[c.dataset.k] = c.checked; if (!S.works) S.worksSure = false; refresh(); }; });
+  $('main').querySelectorAll('tr.m').forEach((r) => { r.onclick = () => { if (working) return; const id = r.dataset.id; if (!S.models.delete(id)) S.models.add(id); refresh(); }; });
+  if ($('mall')) $('mall').onclick = () => { ST.models.forEach((m) => S.models.add(m.id)); refresh(); };
+  if ($('mnone')) $('mnone').onclick = () => { S.models.clear(); refresh(); };
+  if ($('again')) $('again').onclick = load;
+}
+function drawEnd() {
+  $('main').innerHTML = `<div class="done-head">${END.failed.length ? `<span class="bad">!</span>${t('doneErr', { n: END.failed.length })}` : `<span class="ok">✓</span>${t('done')}`}</div><p>${t('doneTxt', { gb: gb(END.bytes + (END.node ? ST.program.node : 0)) })}</p>
+    ${END.failed.length ? `<pre>${END.failed.map((f) => esc(`${f.path}\n  ${f.error}`)).join('\n')}</pre>` : ''}
+    ${END.rest ? `<section class="box"><div>${t('rest')}</div><div class="path">${esc(END.rest)}</div>${END.dataInside ? paths(t('restData'), [END.data], 'warn') : ''}${END.comfyInside ? paths(t('restComfyIn'), [END.comfy], 'warn') : ''}</section>` : ''}
+    ${END.data && !(END.rest && END.dataInside) ? `<section class="box">${paths(t('restDataOut'), [END.data], '')}</section>` : ''}
+    ${END.links.length ? `<section class="box">${paths(t('subLink'), END.links.map((x) => x.to), '')}</section>` : ''}
+    ${END.comfy && !(END.rest && END.comfyInside) ? `<section class="box"><div>${t('restComfy')}</div><div class="path">${esc(END.comfy)}</div></section>` : ''}`;
+}
+let turn = 0;
+async function refresh() {
+  const mine = ++turn;
+  fresh = false;
+  draw();
+  try { const p = await api('/api/plan', wish()); if (mine === turn) { P = p; err = ''; fresh = true; } } catch (e) { P = null; err = e.message; }
+  if (mine === turn) draw();
+}
+async function load() {
+  try { ST = await api('/api/state'); } catch (e) { $('main').innerHTML = `<p class="bad">${esc(e.message)}</p>`; return; }
+  if (!ST.program.any) S.program = false;
+  await refresh();
+}
+$('go').onclick = async () => {
+  if (!confirm(t('ask', { gb: gb(P.bytes) }) + (S.works ? `\n\n${t('askWorks')}` : ''))) return;
+  working = true; err = ''; draw();
+  try { END = await api('/api/remove', wish()); } catch (e) { err = e.message; }
+  working = false;
+  if (END) draw(); else { const why = err; await load(); err = why; draw(); }
+};
+document.querySelectorAll('[data-lang]').forEach((b) => { b.onclick = () => { L = b.dataset.lang; localStorage.setItem('brennglas.installer.lang', L); draw(); }; });
+load();
+</script>
+</body>
+</html>

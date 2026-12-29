@@ -41,7 +41,7 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
 }
 
 // Fester Port, damit die Seite ihre Sprachwahl behält (localStorage hängt am Port); ist er belegt, nimmt das System einen freien.
-const PORT = 47110;
+export const PORT = 47110;
 
 export async function startServer(routes: Routes, key = randomBytes(16).toString('hex'), want = PORT): Promise<InstallerServer> {
   const clients = new Set<ServerResponse>();

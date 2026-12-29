@@ -4,12 +4,13 @@ import { join } from 'node:path';
 import type { Mode, ModelSpec } from '@brennglas/shared';
 import type { ApiGraph, Workflow } from './comfy/workflow.ts';
 
-const MODES: readonly Mode[] = ['t2i', 'edit', 'upscale', 'video', 't2v', 'i2v', 'flf2v', 'extend', 'l2v', 'v2v', 'r2v', 'prompt', 'cutout', 'interp'];
+const MODES: readonly Mode[] = ['t2i', 'edit', 'upscale', 'video', 't2v', 'i2v', 'flf2v', 'extend', 'l2v', 'v2v', 'r2v', 'prompt', 'cutout', 'interp', 'music', 'cover'];
 
-/** Loader-Node → ComfyUI-Modellordner und das Feld mit dem Dateinamen. */
-const LOADERS: Record<string, { folder: string; field: string }> = {
+/** Loader-Node → ComfyUI-Modellordner und das Feld (oder die Felder) mit dem Dateinamen. */
+const LOADERS: Record<string, { folder: string; field: string | string[] }> = {
   UNETLoader: { folder: 'diffusion_models', field: 'unet_name' },
   CLIPLoader: { folder: 'text_encoders', field: 'clip_name' },
+  DualCLIPLoader: { folder: 'text_encoders', field: ['clip_name1', 'clip_name2'] },
   VAELoader: { folder: 'vae', field: 'vae_name' },
   CheckpointLoaderSimple: { folder: 'checkpoints', field: 'ckpt_name' },
   LoraLoaderModelOnly: { folder: 'loras', field: 'lora_name' },
@@ -49,8 +50,10 @@ export function requiredFiles(api: ApiGraph): ModelFile[] {
   for (const node of Object.values(api)) {
     // Die wählbare LoRA ist Zubehör: ohne sie läuft das Modell, applyLora nimmt den Loader dann heraus
     const loader = node._meta?.title === 'IN_LORA' ? undefined : LOADERS[node.class_type];
-    const name = loader ? node.inputs[loader.field] : undefined;
-    if (loader && typeof name === 'string') files.set(`${loader.folder}/${name}`, { folder: loader.folder, name });
+    for (const field of loader ? [loader.field].flat() : []) {
+      const name = node.inputs[field];
+      if (loader && typeof name === 'string') files.set(`${loader.folder}/${name}`, { folder: loader.folder, name });
+    }
   }
   return [...files.values()];
 }

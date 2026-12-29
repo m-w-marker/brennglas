@@ -807,7 +807,7 @@ export function imageEditView(onToEdit: (g: Generation) => void, cutouts: { name
   }
   function add(g: Generation) {
     error.textContent = '';
-    if (g.video || g.status !== 'done') return void (error.textContent = t('ie.onlyImage'));
+    if (g.video || g.audio || g.status !== 'done') return void (error.textContent = t('ie.onlyImage'));
     guard(bitmap(imageUrl(g.id, 'full')).then((c) => placeImage(c, g.prompt.slice(0, 40) || t('ie.layerImage'), { kind: 'output', id: g.id })));
   }
   function addFile(file: File) {

@@ -16,18 +16,21 @@ const ICON: Partial<Record<Mode, string>> = {
   l2v: '<path d="M12 1l7 4v6l-7 4-7-4V5z"/><path d="M5 5l7 4 7-4M12 9v6"/>',
   v2v: '<rect x="2" y="3" width="8" height="10"/><rect x="14" y="3" width="8" height="10"/><path d="M5 6v4l3-2zM17 6v4l3-2z"/>',
   r2v: '<circle cx="8" cy="5" r="3"/><path d="M2.500 14c0-4 11-4 11 0"/><path d="M18 5v6M15 8h6"/>',
+  music: '<path d="M4 4h16M4 8h16M4 12h9"/>',
+  cover: '<path d="M2 6v4M5 4v8M8 6v4M11 8h4M13 5.500l2.500 2.500-2.500 2.500"/><path d="M18 6v4M21 3v10"/>',
   upscale: '<rect x="4" y="2" width="16" height="12"/><path d="M4 12l5-5 4 4 3-3 4 4"/>',
   video: '<rect x="4" y="2" width="16" height="12"/><path d="M10 5.500v5l4-2.500z"/>',
   interp: '<path d="M2 11c3-8 5 4 8-2s5 4 8-2 3 0 4-1"/>',
 };
-const KIND_KEY = { image: 'menu.image', video: 'menu.video', upscale: 'menu.upscale', cutout: 'menu.cutout' } as const;
+const KIND_KEY = { image: 'menu.image', video: 'menu.video', music: 'menu.music', upscale: 'menu.upscale', cutout: 'menu.cutout' } as const;
 const MODE_KEY = {
   t2i: 'mode.t2i', edit: 'mode.edit', t2v: 'mode.t2v', i2v: 'mode.i2v', flf2v: 'mode.flf2v', chain: 'mode.chain', extend: 'mode.extend', l2v: 'mode.l2v', v2v: 'mode.v2v',
   r2v: 'mode.r2v', upscale: 'mode.upscale', video: 'mode.video', interp: 'mode.interp', cutout: 'mode.cutout', prompt: 'mode.prompt',
+  music: 'mode.music', cover: 'mode.cover',
 } as const satisfies Record<Mode, string>;
 
 /** Neu dazugekommen: grüner Punkt, bis die Art einmal gewählt war. */
-const FRESH: readonly Mode[] = ['chain', 'extend', 'r2v'];
+const FRESH: readonly Mode[] = ['chain', 'extend', 'r2v', 'music', 'cover'];
 const SEEN = 'brennglas.menu.seen';
 
 function icon(mode: Mode): HTMLElement {

@@ -59,6 +59,8 @@ const MIGRATIONS = [
    CREATE UNIQUE INDEX idx_fig_name ON figures(name COLLATE NOCASE);
    UPDATE generations SET workflow = 'sheet'
      WHERE prompt IN ('Eigenes Blatt', 'Blatt aus Fotos') AND comfy_prompt_id IS NULL AND duration_ms = 0 AND refs_json IS NOT NULL;`,
+  // Musik: Tondatei neben der Wellenform in output_path (→ 014-plan_musik)
+  `ALTER TABLE generations ADD COLUMN audio_path TEXT;`,
 ];
 
 export interface RefImage {
@@ -79,6 +81,7 @@ export interface GenRow {
   input_preview_path: string | null;
   refs_json: string | null;
   video_path: string | null;
+  audio_path: string | null;
   series_json: string | null;
   output_path: string | null;
   preview_path: string | null;
@@ -144,6 +147,7 @@ export function toApi(r: GenRow): Generation {
     parentId: r.parent_id,
     hasInput: r.input_preview_path !== null,
     video: r.video_path !== null,
+    audio: r.audio_path !== null,
     refCount: refsOf(r).length,
     width: r.width,
     height: r.height,
@@ -224,12 +228,13 @@ export function finishDone(
     height: number;
     durationMs: number;
     videoPath?: string | null;
+    audioPath?: string | null;
   },
 ): void {
   db.prepare(
     `UPDATE generations SET status = 'done', expanded_prompt = ?, output_path = ?, preview_path = ?,
-       thumb_path = ?, width = ?, height = ?, duration_ms = ?, video_path = ?, error = NULL WHERE id = ?`,
-  ).run(d.expandedPrompt, d.outputPath, d.previewPath, d.thumbPath, d.width, d.height, d.durationMs, d.videoPath ?? null, id);
+       thumb_path = ?, width = ?, height = ?, duration_ms = ?, video_path = ?, audio_path = ?, error = NULL WHERE id = ?`,
+  ).run(d.expandedPrompt, d.outputPath, d.previewPath, d.thumbPath, d.width, d.height, d.durationMs, d.videoPath ?? null, d.audioPath ?? null, id);
 }
 
 export function finishError(db: DB, id: string, error: string, status: 'error' | 'cancelled' = 'error'): void {
@@ -240,9 +245,9 @@ export function finishError(db: DB, id: string, error: string, status: 'error' |
 export function deleteGeneration(db: DB, id: string): string[] | null {
   const r = getRow(db, id);
   if (!r) return null;
-  const own = [r.output_path, r.preview_path, r.thumb_path, r.video_path, r.input_path, r.input_preview_path, ...refsOf(r).flatMap((x) => [x.path, x.preview])]
+  const own = [r.output_path, r.preview_path, r.thumb_path, r.video_path, r.audio_path, r.input_path, r.input_preview_path, ...refsOf(r).flatMap((x) => [x.path, x.preview])]
     .filter((p): p is string => !!p);
-  const used = db.prepare(`SELECT 1 FROM generations WHERE output_path = @p OR preview_path = @p OR thumb_path = @p OR video_path = @p
+  const used = db.prepare(`SELECT 1 FROM generations WHERE output_path = @p OR preview_path = @p OR thumb_path = @p OR video_path = @p OR audio_path = @p
     OR input_path = @p OR input_preview_path = @p OR instr(refs_json, @q) > 0 LIMIT 1`);
   return db.transaction(() => {
     db.prepare('UPDATE generations SET parent_id = NULL WHERE parent_id = ?').run(id);
@@ -290,10 +295,11 @@ export function listGenerations(db: DB, cursor: number | null, limit: number, fi
 /** Ältere Läufe zählten die Wartezeit in der Queue mit und bleiben aus der Statistik draußen (→ plan_modellhilfe.md Phase 2). */
 export const STATS_SINCE = '2026-11-24T20:30:00.000Z';
 
-/** Median der letzten 30 Läufe je Workflow, Stufe (benchStage) und Erweiterung (Bild: enhance, Video: pe). */
+/** Median der letzten 30 Läufe je Workflow, Stufe (benchStage) und Erweiterung (Bild: enhance, Video: pe). Ohne Musik: ihre Zeit
+ *  wächst mit der Länge, ein Median über alle Längen sagte nichts. */
 export function durationStats(db: DB): DurationStats {
   const rows = db.prepare(`SELECT workflow, params_json, duration_ms, input_path, refs_json FROM generations
-    WHERE status = 'done' AND duration_ms > 0 AND created_at >= ? ORDER BY rowid DESC LIMIT 3000`).all(STATS_SINCE) as
+    WHERE status = 'done' AND duration_ms > 0 AND audio_path IS NULL AND created_at >= ? ORDER BY rowid DESC LIMIT 3000`).all(STATS_SINCE) as
     { workflow: string; params_json: string; duration_ms: number; input_path: string | null; refs_json: string | null }[];
   const by = new Map<string, number[]>();
   for (const r of rows) {

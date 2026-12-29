@@ -1,10 +1,11 @@
-import { benchStage, CHAIN_MAX, coverFit, parseStage, type ChainRequest, type DurationStats, type FieldSpec, type Figure, type Text, type GenerateRequest, type Generation, type ImageSource, type Mode, type ModelInfo, type ParamValue, type PromptTemplate, type WorkflowInfo } from '@brennglas/shared';
-import { api, GEN_DRAG, imageUrl, refUrl, videoUrl } from '../api.ts';
+import { AUDIO_NAME, audioName, benchStage, CHAIN_MAX, coverFit, parseStage, type ChainRequest, type DurationStats, type FieldSpec, type Figure, type Text, type GenerateRequest, type Generation, type ImageSource, type Mode, type ModelInfo, type ParamValue, type PromptTemplate, type WorkflowInfo } from '@brennglas/shared';
+import { api, audioUrl, GEN_DRAG, imageUrl, refUrl, videoUrl } from '../api.ts';
 import { fillRange, copyText, h } from '../dom.ts';
 import { lang, t, tx } from '../i18n.ts';
 import { commercialLabel, ensureLicense } from './license.ts';
 import { BENCH_UNIT_MS, MIN_RUNS, afterMs, benchTimes, refFactor, shortDuration } from '../bench.ts';
 import { ASSIST_NO_CAMERA, ASSIST_TARGET, chooseMode, chooseModel, installed, kindOf, MODES, readMemory, withChain, type MenuMemory } from '../menu.ts';
+import { clock } from '../progress.ts';
 import { afterPanel } from './after.ts';
 import { chainEditor, type ChainEditor, type Piece } from './chain.ts';
 import { modelMenu } from './model-menu.ts';
@@ -34,7 +35,7 @@ interface Field {
   set(v: ParamValue | undefined): void;
   /** Video lädt noch hoch: abgesendet ginge der Auftrag still ohne es los. */
   busy?(): boolean;
-  /** Videofelder: Datei übernehmen (Einfügen). */
+  /** Video- und Audiofelder: Datei übernehmen (Einfügen). */
   take?(f: File): void;
   /** Nur Auswahlfelder: Optionen austauschen, der Wert bleibt wenn möglich. */
   setOptions?(options: string[], labels: Record<string, Text>): void;
@@ -79,6 +80,15 @@ interface WorkflowForm {
   chain?: ChainEditor;
   /** Weiterführen: das Video-Feld und, sobald bekannt, Länge und Maße des Videos darin. */
   tail?: { field: Field; info: ClipInfo | null };
+  /** Cover: Tempo und Tonart der Vorlage. */
+  detect?: Detect;
+}
+
+interface Detect {
+  /** Diese Felder behalten ihren Wert, bis die Vorlage wechselt (Remix). */
+  keep(keys: Iterable<string>): void;
+  /** Noch nicht gemessen: weglassen, dann setzt sie das Backend. */
+  pending(): string[];
 }
 
 type ClipInfo = Awaited<ReturnType<typeof api.videoFrame>>;
@@ -89,6 +99,8 @@ export interface InputPanel {
   continueFrom(g: Generation, mode: Mode): void;
   /** Video weiterführen: ins Formular „Weiterführen“ legen. */
   extendFrom(g: Generation): void;
+  /** Musikstück neu einspielen: als Vorlage ins Formular „Cover“, Stil und Tempo gehen mit. */
+  coverFrom(g: Generation): void;
   hasMode(mode: Mode): boolean;
   remix(g: Generation): void;
   /** Ergebnis als weiteres Bild in die Leiste, im Bearbeiten-Modus. */
@@ -318,7 +330,8 @@ function factorField(key: string, spec: FieldSpec): Field & { source(it: Item | 
 }
 
 function textField(key: string, spec: FieldSpec): Field {
-  const input = h('input', { type: 'text', spellcheck: false, placeholder: tx(spec.placeholder) ?? '', value: typeof spec.default === 'string' ? spec.default : '' });
+  const start = { spellcheck: false, placeholder: tx(spec.placeholder) ?? '', value: typeof spec.default === 'string' ? spec.default : '' };
+  const input = spec.multiline ? h('textarea', { rows: 6, ...start }) : h('input', { type: 'text', ...start });
   return {
     el: h('label', {}, lbl(spec, key), input, spec.hint ? h('small', { class: 'opt-hint' }, tx(spec.hint) ?? '') : null),
     // Optional: leer heißt bewusst leer (kein Trigger), nicht „Server, nimm den Standard“
@@ -518,6 +531,7 @@ function imageBar(key: string, spec: FieldSpec, max: number, token: string, onEr
     }
     // Video: das Backend nimmt den gewählten Frame, das Vorschaubild wäre der mittlere – die Kachel zeigt darum das Video auf diesem Frame
     if (gen) return void api.generation(gen).catch(() => null).then(async (g) => {
+      if (g?.audio) return onError(t('snd.notHere'));
       const clip = g?.video ? await api.videoFrame(gen, 0, false).catch(() => undefined) : undefined;
       add({ src: { kind: 'output', id: gen }, url: g?.video ? videoUrl(gen) : imageUrl(gen, 'thumb'), name: t('src.gallery'), ...(clip ? { clip } : {}) });
     });
@@ -649,6 +663,159 @@ function videoField(key: string, spec: FieldSpec, onError: (msg: string) => void
   return { el: h('div', { class: 'field' }, lbl(spec, key), box, fileInput, spec.hint ? h('small', { class: plain ? 'bar-hint' : 'opt-hint' }, tx(spec.hint) ?? '') : null), get: () => value, set, busy: () => loading, take };
 }
 
+const SOUND_NAME = /\.(mp3|wav|m4a|aac|flac|ogg)$/i;
+
+/** Musikstück als Vorlage: Datei (wird sofort hochgeladen, Wert = Dateiname) oder Eintrag der Galerie (Wert = ID). → 014-plan_musik */
+function audioField(key: string, spec: FieldSpec, onError: (msg: string) => void): Field {
+  let value: string | undefined;
+  // Zählt jede Änderung: eine Antwort zu einem inzwischen ersetzten Stück wird verworfen
+  let ticket = 0;
+  let loading = false;
+  const fileInput = h('input', { type: 'file', accept: 'audio/*,.mp3,.wav,.m4a,.aac,.flac,.ogg', class: 'hidden' });
+  const box = h('div', { class: 'imgbar' });
+
+  const changed = () => box.dispatchEvent(new Event('audio-change', { bubbles: true }));
+
+  function render(name = '') {
+    loading = false;
+    changed();
+    if (value === undefined) {
+      const empty = h('div', { class: 'drop', tabindex: 0 }, h('div', { class: 'drop-text' }, h('strong', {}, t('snd.title')), t('snd.sub')));
+      empty.addEventListener('click', () => fileInput.click());
+      empty.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') fileInput.click(); });
+      return box.replaceChildren(empty);
+    }
+    const url = UUID.test(value) ? audioUrl(value) : `/api/audio/${value}`;
+    box.replaceChildren(h('div', { class: 'bar-tile main snd-tile' }, h('span', { class: 'drop-name', title: name }, `♪ ${name}`),
+      h('button', { type: 'button', class: 'drop-clear', title: t('snd.remove'), onclick: () => set(undefined) }, '×'),
+      h('audio', { controls: true, preload: 'metadata', src: url })));
+  }
+
+  function take(f: File | undefined) {
+    if (!f) return;
+    if (!SOUND_NAME.test(f.name)) return onError(t('snd.notAudio'));
+    onError('');
+    value = undefined;
+    const mine = ++ticket;
+    loading = true;
+    changed();
+    box.replaceChildren(h('div', { class: 'drop' }, h('div', { class: 'drop-text' }, t('snd.uploading'))));
+    void api.uploadAudio(f).then(({ path }) => {
+      if (mine !== ticket) return;
+      value = audioName(path) ?? undefined;
+      render(f.name);
+    }).catch((e: Error) => { if (mine === ticket) { onError(e.message); render(); } });
+  }
+
+  function set(v: ParamValue | undefined) {
+    ticket++;
+    value = typeof v === 'string' && (UUID.test(v) || AUDIO_NAME.test(v)) ? v : undefined;
+    render(value ? t(UUID.test(value) ? 'src.gallery' : 'snd.uploaded') : '');
+  }
+
+  box.addEventListener('dragover', (e) => { e.preventDefault(); box.classList.add('over'); });
+  box.addEventListener('dragleave', () => box.classList.remove('over'));
+  box.addEventListener('drop', (e) => {
+    e.preventDefault();
+    box.classList.remove('over');
+    const gen = e.dataTransfer?.getData(GEN_DRAG);
+    if (!gen) return take(e.dataTransfer?.files[0]);
+    void api.generation(gen).then((g) => { if (!g.audio) return onError(t('snd.notAudio')); onError(''); set(gen); }).catch((err: Error) => onError(err.message));
+  });
+  fileInput.addEventListener('change', () => { take(fileInput.files?.[0]); fileInput.value = ''; });
+
+  render();
+  return { el: h('div', { class: 'field' }, lbl(spec, key), box, fileInput, spec.hint ? h('small', { class: 'bar-hint' }, tx(spec.hint) ?? '') : null), get: () => value, set, busy: () => loading, take };
+}
+
+/** Sekunden; kürzere und längere Vorlagen lehnt das Backend ab. */
+const SOURCE_RANGE = { min: 10, max: 600 };
+
+/** Vorlage gewechselt: Tempo und Tonart messen lassen und eintragen; mit falschen Werten löst sich das Cover von ihr. → 014-plan_musik */
+function detectWiring(wf: WorkflowInfo, fields: Map<string, Field>): Detect | undefined {
+  const goals = Object.entries(wf.inputs).flatMap(([key, spec]) => {
+    const field = fields.get(key);
+    return spec.detect && field ? [{ key, spec, field, ...spec.detect }] : [];
+  });
+  const source = fields.get(goals[0]?.of ?? '');
+  if (!source) return undefined;
+  const tempo = goals.find((x) => x.what === 'bpm');
+  const note = h('small', { class: 'bar-hint snd-note hidden' });
+  source.el.append(note);
+  // Zählt jeden Wechsel der Vorlage: die Antwort zu einer früheren wird verworfen
+  let ticket = 0;
+  let waiting = false;
+  /** Selbst eingestellt oder aus einem Remix: bleibt bis zum nächsten Wechsel der Vorlage. */
+  let own = new Set<string>();
+  let exact = 0;
+  let uploading = false;
+  const button = (text: string, title: string, by: number) => ({ by, el: h('button', { type: 'button', class: 'button ghost', title, onclick: () => {
+    if (!tempo) return;
+    // ungerundet merken: ½ und danach ×2 führt sonst von 95 zu 96
+    const now = Number(tempo.field.get());
+    exact = (Math.round(exact) === now ? exact : now) * by;
+    tempo.field.set(Math.round(exact));
+    own.add(tempo.key);
+    limit();
+  } }, text) });
+  const buttons = [button('½', t('snd.half'), 0.5), button('×2', t('snd.double'), 2)];
+  const limit = () => {
+    const v = Number(tempo?.field.get());
+    for (const b of buttons) b.el.disabled = !(v * b.by >= (tempo?.spec.min ?? 0) && v * b.by <= (tempo?.spec.max ?? Infinity));
+  };
+  for (const x of goals) for (const ev of ['input', 'change']) x.field.el.addEventListener(ev, () => { own.add(x.key); limit(); });
+
+  const show = (...parts: (Node | string | null)[]) => {
+    note.replaceChildren(...parts.filter((x) => x !== null));
+    note.classList.toggle('hidden', !note.childNodes.length);
+  };
+  source.el.addEventListener('audio-change', () => {
+    const mine = ++ticket;
+    const value = source.get();
+    // Das Ende des Hochladens ist kein neuer Wechsel: was dabei eingestellt wurde, bleibt
+    if (!uploading || typeof value !== 'string') own = new Set();
+    uploading = source.busy?.() === true;
+    waiting = typeof value === 'string';
+    note.classList.remove('err');
+    if (typeof value !== 'string') return show();
+    show(t('snd.measuring'));
+    void api.audioInfo(value).then((info) => {
+      if (mine !== ticket) return;
+      waiting = false;
+      const found: string[] = [];
+      const unknown: string[] = [];
+      let byTempo = false;
+      for (const x of goals) {
+        const v = x.what === 'bpm' ? info.bpm && Math.round(info.bpm) : info.key;
+        const fits = typeof v === 'number' ? v >= (x.spec.min ?? 0) && v <= (x.spec.max ?? Infinity) : v !== null && !!x.spec.options?.includes(v);
+        if (!v || !fits) { unknown.push(tx(x.spec.label) ?? x.key); continue; }
+        found.push(typeof v === 'number' ? `${v} BPM` : tx(x.spec.optionLabels?.[v]) ?? v);
+        if (x.what === 'bpm') byTempo = true;
+        if (!own.has(x.key)) x.field.set(v);
+      }
+      const { min, max } = SOURCE_RANGE;
+      const outside = info.duration < min || info.duration > max;
+      // Bei Stücken der Galerie stehen Tempo und Tonart im Auftrag, da gibt es nichts zu prüfen
+      const guessed = !UUID.test(value) && found.length > 0;
+      limit();
+      note.classList.toggle('err', outside);
+      show([t('res.length', { s: clock(info.duration * 1000) }), outside ? t('snd.range', { min, max: max / 60 }) : null].filter(Boolean).join('. '),
+        guessed ? h('span', {}, t(byTempo ? 'snd.foundTempo' : 'snd.found', { what: found.join(', ') })) : null,
+        guessed && byTempo ? h('span', { class: 'snd-tempo' }, ...buttons.map((b) => b.el)) : null,
+        unknown.length ? h('span', {}, t('snd.unknown', { what: unknown.join(', ') })) : null);
+    }).catch((e: Error) => {
+      if (mine !== ticket) return;
+      waiting = false;
+      note.classList.add('err');
+      show(e.message);
+    });
+  });
+  return {
+    keep: (keys) => { for (const k of keys) own.add(k); limit(); },
+    pending: () => (waiting ? goals.filter((x) => !own.has(x.key)).map((x) => x.key) : []),
+  };
+}
+
 /** Start-Frame (frameOf): Zeit in der Bildrate der Quelle daneben; den Frame legt das Backend als Galerie-Bild ins Bildfeld, solange dort kein eigenes liegt. */
 function frameWiring(start: Field, video: Field, bar: ImageField | undefined, onError: (msg: string) => void, cover?: { length: Field; margin: number }) {
   const note = h('small', { class: 'opt-hint' });
@@ -754,6 +921,21 @@ const MENU = 'brennglas.menu';
 /** Bis 0.72: ein Modell für alles; gilt nur noch, bis das neue Menü einen eigenen Eintrag hat. */
 const OLD_PICK = 'brennglas.model';
 
+/** Text ↔ Cover: Stil, Tempo, Tonart und Gesang ziehen mit; Eigenes der Art (Länge, Vorlage) bleibt stehen. */
+function moveMusic(from: WorkflowForm, to: WorkflowForm): void {
+  if (from.prompt?.value.trim() && to.prompt) to.prompt.value = from.prompt.value;
+  const open = from.detect?.pending() ?? [];
+  for (const [key, field] of from.fields) {
+    // noch nicht gemessen: im Feld steht die Vorgabe oder der Wert der vorigen Vorlage
+    if (open.includes(key)) continue;
+    // Liegt dort schon eine Vorlage, gelten ihr Tempo und ihre Tonart
+    const of = to.wf.inputs[key]?.detect?.of;
+    if (of && !from.fields.has(of) && to.fields.get(of)?.get() !== undefined) continue;
+    to.fields.get(key)?.set(field.get());
+  }
+  if (from.detect) to.detect?.keep(from.fields.keys());
+}
+
 /** Verfahren gewechselt: Quelle (als Feld, ein laufender Upload hängt daran) und Einstellungen ziehen mit. */
 function moveShot(from: WorkflowForm, to: WorkflowForm): void {
   for (const [key, field] of [...from.fields]) {
@@ -842,6 +1024,12 @@ function buildForm(wf: WorkflowInfo, send: () => void, setError: (msg: string) =
       }
       continue;
     }
+    if (spec.type === 'audio') {
+      const field = audioField(key, spec, setError);
+      fields.set(key, field);
+      section.append(field.el);
+      continue;
+    }
     if (wf.kind === 'video' && key === 'src') {
       const field = sourceField(key, spec, setError);
       fields.set(key, field);
@@ -887,11 +1075,12 @@ function buildForm(wf: WorkflowInfo, send: () => void, setError: (msg: string) =
     bar.el.addEventListener('bar-change', () => f.source(bar.get()[0]));
   }
   const refresh = loraWiring(wf, fields);
+  const detect = detectWiring(wf, fields);
   if (advanced.childElementCount > 0) {
     // Offen: dort stehen meist nur wenige Felder, zugeklappt übersieht man Wesentliches (Nutzer 01.12.2026)
     section.append(h('details', { class: 'adv', open: true }, h('summary', {}, t('form.advanced')), advanced));
   }
-  return prompt || image || wf.kind === 'video' ? { wf, section, prompt, fields, image, figures, refresh, chain, tail } : null;
+  return prompt || image || wf.kind === 'video' ? { wf, section, prompt, fields, image, figures, refresh, chain, tail, detect } : null;
 }
 
 const TRIGGERS = 'brennglas.loraTriggers';
@@ -981,9 +1170,11 @@ export function inputPanel(
   const editFlows = new Set(models.map((m) => m.modes.edit));
   const chainFlows = new Set(models.map((m) => m.modes.chain));
   const helper = models.find((m) => m.modes.prompt);
+  // Der Prompt-Assistent schreibt nur für Bild und Video
+  const musicFlows = new Set(models.flatMap((m) => [m.modes.music, m.modes.cover]));
   const variants = workflows.flatMap((wf) => [{ wf, chained: false }, ...(chainFlows.has(wf.name) ? [{ wf, chained: true }] : [])]);
   for (const { wf, chained } of variants) {
-    const f = buildForm(wf, () => void send(), setError, { sceneable: editFlows.has(wf.name), chained, assist: helper && wf.kind !== 'text' ? () => void openAssist() : undefined });
+    const f = buildForm(wf, () => void send(), setError, { sceneable: editFlows.has(wf.name), chained, assist: helper && wf.kind !== 'text' && !musicFlows.has(wf.name) ? () => void openAssist() : undefined });
     if (!f) continue;
     forms.set(chained ? `${wf.name}#chain` : wf.name, f);
     sections.append(f.section);
@@ -1021,8 +1212,12 @@ export function inputPanel(
   let toolOn = false;
   let tool: Tool | null = null;
 
+  /** Tonleisten ausgeblendeter Formulare verstummen, sonst läuft der Ton unsichtbar weiter. */
+  const hush = (keep?: WorkflowForm) => sections.querySelectorAll('audio').forEach((x) => { if (!keep?.section.contains(x)) x.pause(); });
+
   function openTool(next: Tool) {
     if (tool === next) return;
+    hush();
     closeTool();
     tool = next;
     toolOn = true;
@@ -1091,6 +1286,7 @@ export function inputPanel(
       cut = Math.max(0, moving.items.length + moving.uploads.length - f.image.field.max);
     }
     if (same && active?.wf.kind === 'video' && f.wf.kind === 'video') moveShot(active, f);
+    if (active && f !== active && kindOf(mode) === 'music' && kindOf(md) === 'music') moveMusic(active, f);
     const changed = m !== model;
     mode = md;
     model = m;
@@ -1112,6 +1308,7 @@ export function inputPanel(
     assistRow.classList.toggle('hidden', !text);
     upNote.classList.toggle('hidden', f.wf.kind !== 'video');
     for (const o of forms.values()) o.section.classList.toggle('hidden', o !== f);
+    hush(f);
     f.refresh?.();
     f.chain?.show(f.image?.field.get() ?? []);
     licence.replaceChildren(t('lic.label'), ' ',
@@ -1151,14 +1348,22 @@ export function inputPanel(
   window.addEventListener('paste', (e) => {
     // Eine im Explorer kopierte Videodatei kommt als Datei mit Namen, ein Bild auch als Bildinhalt
     const video = [...(e.clipboardData?.files ?? [])].find((f) => VIDEO_NAME.test(f.name));
+    const sound = [...(e.clipboardData?.files ?? [])].find((f) => SOUND_NAME.test(f.name));
     const item = [...(e.clipboardData?.items ?? [])].find((i) => i.type.startsWith('image/'));
-    if ((!video && !item) || toolOn) return;
+    if ((!video && !sound && !item) || toolOn) return;
     // Text aus Office bringt ein Bild mit; im Textfeld gewinnt der Text
     const target = e.target as HTMLElement | null;
     if (target?.closest('input, textarea') && e.clipboardData?.types.includes('text/plain')) return;
     // Ein Video gehört ins Videofeld des Formulars; ohne eines wird ein Frame daraus
-    const field = video && active ? [...active.fields.values()].find((x) => x.take) : undefined;
+    const form = active;
+    const taker = (audio: boolean) => form && [...form.fields].find(([k, x]) => x.take && (form.wf.inputs[k]?.type === 'audio') === audio)?.[1];
+    const field = video ? taker(false) : undefined;
     if (video && field) { e.preventDefault(); return field.take?.(video); }
+    if (sound) {
+      const into = taker(true);
+      if (into) { e.preventDefault(); into.take?.(sound); }
+      return;
+    }
     if (!active?.image) switchTo('edit');
     if (!active?.image) return;
     e.preventDefault();
@@ -1190,6 +1395,7 @@ export function inputPanel(
     if (!f || !m || busy || submit.disabled) return;
     setError('');
     if (f.image?.field.busy() || [...f.fields.values()].some((x) => x.busy?.())) return setError(t('form.uploading'));
+    if ([...f.fields].some(([k, x]) => f.wf.inputs[k]?.type === 'audio' && !f.wf.inputs[k]?.optional && x.get() === undefined)) return setError(t('snd.need'));
     const text = f.prompt?.value.trim() ?? '';
     if (f.chain) {
       if ((f.image?.field.get().length ?? 0) < 2) return setError(t('chain.need'));
@@ -1219,7 +1425,9 @@ export function inputPanel(
       const n = f.wf.kind === 'video' ? 1 : Number(count.value);
       for (const x of [m, ...after.models()]) if (!(await ensureLicense(x))) return;
       const params: Record<string, ParamValue> = {};
+      const later = f.detect?.pending() ?? [];
       for (const [key, field] of f.fields) {
+        if (later.includes(key)) continue;
         // Ausgeblendet (LoRA aus/ohne Auswahl): Backend nimmt den Default, eine leere Auswahl wäre keine erlaubte Option
         if (field.el.classList.contains('hidden')) continue;
         const v = field.get();
@@ -1288,6 +1496,8 @@ export function inputPanel(
 
   /** Eigene oder geschätzte Zeit, sonst die der RTX 3090; Hochskalierer je 5 s in 1080p, weil der Browser die Quelle nicht kennt. */
   function timeMs(m: ModelInfo, md: Mode, seconds?: number): number | null {
+    // Die Zeit folgt der Länge des Stücks, der Median über alle Längen stimmte nie
+    if (kindOf(md) === 'music') return null;
     if (md === 'video' || md === 'interp') return afterMs(models, stats, m, md, { mp: 2.07, frames: 121 });
     const f = forms.get(formKey(m, md));
     const real = md === 'chain' ? 'flf2v' : md;
@@ -1352,7 +1562,7 @@ export function inputPanel(
       ownLine.textContent = t('bench.mine', { at, s: t('bench.pending', { n: Math.min(times.runs, MIN_RUNS), max: MIN_RUNS }) });
     }
     ownLine.title = t('bench.title');
-    ownLine.classList.toggle('hidden', !(plain || enhanced || wf));
+    ownLine.classList.toggle('hidden', !(plain || enhanced || wf) || kindOf(md) === 'music');
     if (!fresh && Date.now() - statsAt > 20_000) {
       statsAt = Date.now();
       void api.durations().then((s) => { stats = s; if (model) showBench(model, mode, true); }).catch(() => {});
@@ -1388,6 +1598,22 @@ export function inputPanel(
     f.prompt.focus();
   }
 
+  function coverFrom(g: Generation) {
+    switchTo('cover', g);
+    const f = active;
+    if (mode !== 'cover' || !f) return;
+    for (const [key, field] of f.fields) {
+      const spec = f.wf.inputs[key];
+      if (spec?.type === 'audio') field.set(g.id);
+      else if (spec?.random) field.set(undefined); // switchTo hat den Seed des Textformulars mitgebracht
+      else if (g.params[key] !== undefined) field.set(g.params[key]);
+    }
+    if (f.prompt) {
+      f.prompt.value = g.prompt;
+      f.prompt.focus();
+    }
+  }
+
   /** Parameter eines Bildes zurück ins Formular, inklusive Seed – zum Variieren den Seed leeren. */
   function remix(g: Generation) {
     const hit = usable.flatMap((m) => MODES.filter((md) => m.modes[md] === g.workflow).map((md) => ({ m, md })))[0];
@@ -1398,6 +1624,7 @@ export function inputPanel(
     if (f.prompt) f.prompt.value = g.prompt;
     // Fehlt ein Wert (Bild älter als das Feld), gilt der Default – nicht der zufällig gerade eingestellte
     for (const [key, field] of f.fields) field.set(g.params[key] ?? f.wf.inputs[key]?.default);
+    f.detect?.keep(Object.keys(g.params));
     after.set(g.params);
     if (f === active && model) showBench(model, mode, true);
     // Szene aus Figuren: Auswahl und Format zurück, die Leiste trug nur Zusatzbilder
@@ -1446,6 +1673,6 @@ export function inputPanel(
     sections, afterSlot, submitRow, error, pgBox);
   // select() stellt Modell-Zeile, Formular und Absende-Knopf wieder her
   const leaveTool = () => toolOn && select(model?.id, mode);
-  return { el, continueFrom, extendFrom, remix, addReference, hasMode: (md) => modes.includes(md), targetName: (g, md) => targetFor(g, md)?.short ?? null, setFigures, setModels, useFigure, openTool, closeTool: leaveTool,
+  return { el, continueFrom, extendFrom, coverFrom, remix, addReference, hasMode: (md) => modes.includes(md), targetName: (g, md) => targetFor(g, md)?.short ?? null, setFigures, setModels, useFigure, openTool, closeTool: leaveTool,
     refreshTimes: () => { statsAt = 0; if (model) showBench(model, mode); }, clearError: () => setError('') };
 }

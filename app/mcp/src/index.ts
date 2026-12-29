@@ -4,10 +4,10 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { CLIP_GRADE_KEYS, CUT_ASPECTS, FRAME_ZOOM_MAX, FRAME_ZOOM_MIN, FX_KINDS, TEXT_ALIGNS, TEXT_FONTS, TEXT_STYLES, GRADE_KEYS, GRADE_LOOKS, gradeMin, MAX_EXTRA_VIEWS, STILL_MAX, STILL_MIN, STILL_MOTIONS, uploadedSheet } from '@brennglas/shared';
 import type { FieldSpec, Grade, GradeLook, Figure, FigureKind, FigureSheetRequest, Generation, ImageSource, ParamValue, WorkflowInfo } from '@brennglas/shared';
 import { z } from 'zod';
-import { BASE, backend, en, licenceBlock, removeReport, galleryVideoFile, resolveEnum, toSource, toVideo, upscaleKind } from './backend.ts';
+import { BASE, backend, en, licenceBlock, removeReport, galleryVideoFile, resolveEnum, toAudio, toSource, toTrack, toVideo, upscaleKind } from './backend.ts';
 
 // Regie-Anleitung: Claude bekommt sie in jedem Projekt, sobald der Server verbunden ist
-const INSTRUCTIONS = `Brennglas renders images and videos locally on the user's GPU; every result shows up live in the user's gallery.
+const INSTRUCTIONS = `Brennglas renders images, videos and music locally on the user's GPU; every result shows up live in the user's gallery.
 Work like a director when asked for a film, spot or sequence:
 1. Plan a shot list first: per shot the subject, action, camera move, shot size and look. Keep characters, products and
    the setting consistent across shots by repeating the same concrete descriptions.
@@ -41,6 +41,13 @@ Work like a director when asked for a film, spot or sequence:
 Background removal (cut-out with transparency, e.g. a product or person for a montage): generate_media with workflow
 birefnet-cutout (solid objects, products, clean edges) or lucida-cutout (hair, fur, glass and other see-through things; may make
 opaque but bright areas partly transparent), images=[the id]. The result is a PNG with alpha in the gallery.
+Music: generate_media with an ACE-Step workflow (mode music from list_models). Set duration in seconds, bpm, key and meter as fields, not in the
+prompt; the prompt names style, mood and instruments. Instrumental unless vocals=true (then lyrics). Mode cover plays an existing
+track anew: params.source = gallery id or audio file of 10 s to 10 min, same length as the original; only use tracks the user has the rights to.
+bpm and key must match the original or the cover drifts away from it. Leave them out to have them estimated (tempo may come out half or
+double, the key a fifth off); if the user knows them, pass them.
+Tracks run from about 10 s to 10 min; it is no tool for short sound effects. You cannot hear the result: give the user the link and
+let them judge. A track's gallery id works as music or audio file in concat_videos.
 Known LTX limits and what helps:
 - Camera presets are text appended to the prompt, not a camera path. "Tracking shot" is a sideways move; for a subject walking
   towards the camera use "Lead shot (subject walks towards camera)" or "Slow pull out" and say "full body in frame".
@@ -78,7 +85,7 @@ Edit strength (denoise, 0.8 to 1): 1 is the free edit, below that the edit start
 perspective. Around 0.9 turns a 3D render into a photo without rebuilding it; below 0.85 hardly anything changes.
 Call list_models first to see models, fields and option names. Prefer English prompts. Tell the user the gallery ids and links.`;
 
-const server = new McpServer({ name: 'brennglas', version: '0.23.0' }, { instructions: INSTRUCTIONS });
+const server = new McpServer({ name: 'brennglas', version: '0.24.0' }, { instructions: INSTRUCTIONS });
 
 const text = (t: string): CallToolResult => ({ content: [{ type: 'text', text: t }] });
 const fail = (e: unknown): CallToolResult => ({ content: [{ type: 'text', text: (e as Error).message }], isError: true });
@@ -96,6 +103,11 @@ function describeField(key: string, s: FieldSpec): Record<string, unknown> {
   if (s.optionHints && s.options?.every((o) => o && o.length <= 40)) out.optionHints = Object.fromEntries(s.options.map((o) => [o, [en(s.optionLabels?.[o]), en(s.optionHints?.[o])].filter(Boolean).join(' – ')]));
   if (s.hint) out.hint = en(s.hint);
   if (s.type === 'video') out.hint = ['gallery id of a video or absolute path of a local mp4, webm or mov file.', en(s.hint)].filter(Boolean).join(' ');
+  if (s.type === 'audio') out.hint = ['gallery id of a music item or absolute path of a local mp3, wav, m4a, aac, flac or ogg file.', en(s.hint)].filter(Boolean).join(' ');
+  if (s.detect) {
+    delete out.default;
+    out.hint = `Leave out to have it estimated from the original (exact for own gallery tracks); ${s.detect.what === 'bpm' ? 'the estimate may count half or double tempo' : 'the estimate may be a fifth off'}. If the user knows the value, pass it.`;
+  }
   if (s.optional) out.optional = true;
   if (s.advanced) out.advanced = true;
   // LoRA: Trigger je Datei aus Katalog/Metadaten – zeigt Claude, welchen Look eine LoRA macht
@@ -114,8 +126,8 @@ async function report(g: Generation): Promise<CallToolResult> {
   const info = {
     id: g.id, status: g.status, workflow: g.workflow, prompt: g.prompt,
     ...(g.expandedPrompt && g.expandedPrompt !== g.prompt ? { expandedPrompt: g.expandedPrompt } : {}),
-    ...(g.status === 'done' ? { size: `${g.width}x${g.height}`, seconds: g.durationMs ? Math.round(g.durationMs / 1000) : null } : {}),
-    ...(g.status === 'done' ? { image: `${BASE}/api/images/${g.id}/full`, ...(g.video ? { video: `${BASE}/api/images/${g.id}/video` } : {}) } : {}),
+    ...(g.status === 'done' ? { ...(g.audio ? {} : { size: `${g.width}x${g.height}` }), seconds: g.durationMs ? Math.round(g.durationMs / 1000) : null } : {}),
+    ...(g.status === 'done' ? g.audio ? { audio: `${BASE}/api/images/${g.id}/audio`, note: 'The attached picture is only the waveform.' } : { image: `${BASE}/api/images/${g.id}/full`, ...(g.video ? { video: `${BASE}/api/images/${g.id}/video` } : {}) } : {}),
     ...(g.status === 'done' && typeof g.params.filmId === 'string' ? { film: g.params.filmId } : {}),
     ...(g.error ? { error: g.error } : {}),
     ...(g.status === 'queued' || g.status === 'running' ? { hint: 'Still rendering; call wait_for_job with this id.' } : {}),
@@ -159,7 +171,7 @@ async function waitFor(id: string, seconds: number): Promise<Generation> {
 
 server.registerTool('list_models', {
   title: 'List Brennglas models',
-  description: 'Lists the local image and video models with their modes, the workflow name per mode, and every input field (type, default, range, options). '
+  description: 'Lists the local image, video and music models with their modes, the workflow name per mode, and every input field (type, default, range, options). '
     + 'Call this first. Enum options can be passed by their shown name (e.g. camera "Arc left"). Models with "missing" files cannot run. '
     + 'speed is the measured time per mode as a factor (1 = FLUX text to image at 2 MP, about 10 s on an RTX 3090), enhanced = with prompt enhancer; '
     + 'use it to plan waiting times. speed and enhanced hold for speedStage (without it: 2 MP for image models, any setting otherwise); '
@@ -191,7 +203,7 @@ server.registerTool('list_models', {
 });
 
 server.registerTool('generate_media', {
-  title: 'Generate image or video',
+  title: 'Generate image, video or music',
   description: 'Starts a job in Brennglas (it appears live in the user\'s gallery). Pick the workflow from list_models. '
     + 'images: gallery ids or absolute file paths; the first is the main/start image, further ones are references (for first+last frame video, the second is the last frame). '
     + 'Waits up to wait_seconds, then returns the result with a preview image, or the id to pass to wait_for_job. Videos take 30 s to several minutes. '
@@ -225,7 +237,8 @@ server.registerTool('generate_media', {
     for (const [k, v] of Object.entries(params ?? {})) {
       const spec = wf.inputs[k];
       p[k] = spec?.type === 'enum' && typeof v === 'string' ? resolveEnum(spec, v)
-        : spec?.type === 'video' && typeof v === 'string' ? await toVideo(v) : v;
+        : spec?.type === 'video' && typeof v === 'string' ? await toVideo(v)
+        : spec?.type === 'audio' && typeof v === 'string' ? await toAudio(v) : v;
     }
     const sources = await Promise.all((images ?? []).map(toSource));
     const figs = figures?.length ? (await resolveFigures(figures)).map((f) => f.id) : undefined;
@@ -620,7 +633,7 @@ server.registerTool('concat_videos', {
     fade_in: z.number().min(0).max(5).default(0).describe('Seconds of fade from black at the start (picture and sound)'),
     fade_out: z.number().min(0).max(5).default(0).describe('Seconds of fade to black at the end (picture and sound)'),
     format: z.enum(['mp4', 'webm']).default('mp4').describe('mp4 = H.264/AAC, plays everywhere; webm = VP9/Opus, royalty free'),
-    music: z.string().optional().describe('Absolute path of an audio file (mp3, wav, m4a, aac, flac, ogg); trimmed to the clip, fades out at the end'),
+    music: z.string().optional().describe('Gallery id of a music item or absolute path of an audio file (mp3, wav, m4a, aac, flac, ogg); trimmed to the clip, fades out at the end'),
     music_volume: z.number().min(0).max(2).default(0.8).describe('Music level, 1 = unchanged'),
     shot_volume: z.number().min(0).max(1).default(0.35).describe('Level of the shots\' own sounds under the music'),
     logo: z.string().optional().describe('Gallery id or absolute path of a PNG (transparency kept), shown over the whole clip'),
@@ -629,7 +642,7 @@ server.registerTool('concat_videos', {
     endcard: z.string().optional().describe('Gallery id or absolute path of an image appended as the last shot'),
     endcard_seconds: z.number().min(0.5).max(10).default(2).describe('How long the end card is shown'),
     audio: z.array(z.object({
-      file: z.string().describe('Absolute path of an audio file (mp3, wav, m4a, aac, flac, ogg)'),
+      file: z.string().describe('Gallery id of a music item or absolute path of an audio file (mp3, wav, m4a, aac, flac, ogg)'),
       at: z.number().min(0).default(0).describe('Second of the film where it starts'),
       start: z.number().min(0).default(0).describe('Second of the file to start from'),
       end: z.number().min(0).optional().describe('Second of the file to stop at; default the end of the file (or of the film)'),
@@ -711,12 +724,12 @@ server.registerTool('concat_videos', {
     const g = look || grade ? { ...(look ? GRADE_LOOKS[look] : {}), ...Object.fromEntries(Object.entries(grade ?? {}).filter(([, v]) => v !== undefined)) } : null;
     return await report(await backend.concat({
       ids, fade, format, ...(aspect !== 'auto' ? { aspect } : {}), fadeIn: fade_in,
-      ...(audio?.length ? { audio: audio.map((a) => ({ path: a.file, at: a.at, start: a.start, end: a.end ?? null, volume: a.volume, fadeIn: a.fade_in, fadeOut: a.fade_out })) } : {}),
+      ...(audio?.length ? { audio: await Promise.all(audio.map(async (a) => ({ path: await toTrack(a.file), at: a.at, start: a.start, end: a.end ?? null, volume: a.volume, fadeIn: a.fade_in, fadeOut: a.fade_out }))) } : {}),
       ...(texts?.length ? { texts: texts.map(({ fade_in: fi, fade_out: fo, ...x }) => ({ ...x, ...(fi !== undefined ? { fadeIn: fi } : {}), ...(fo !== undefined ? { fadeOut: fo } : {}) })) } : {}), fadeOut: fade_out, ...(edits ? { edits: edits.map(({ fade_in: fi, fade_out: fo, sound_start: ss, sound_end: se, ...e }) => ({ ...e, ...(fi ? { fadeIn: fi } : {}), ...(fo ? { fadeOut: fo } : {}), ...(ss ? { soundStart: ss } : {}), ...(se ? { soundEnd: se } : {}) })) } : {}), ...(g ? { grade: g } : {}),
       ...(effects?.length ? { effects: effects.map(({ fade_in: fi, fade_out: fo, ...x }) => ({ ...x, ...(fi !== undefined ? { fadeIn: fi } : {}), ...(fo !== undefined ? { fadeOut: fo } : {}) })) } : {}),
       ...(fade > 0 && transition !== 'fade' ? { joins: ids.slice(1).map(() => join), endJoin: join } : {}),
       musicVolume: music_volume, shotVolume: shot_volume, logoPosition: logo_position, logoScale: logo_scale,
-      endcardSeconds: endcard_seconds, ...(music ? { music } : {}), ...(logo ? { logo } : {}), ...(endcard ? { endcard } : {}),
+      endcardSeconds: endcard_seconds, ...(music ? { music: await toTrack(music) } : {}), ...(logo ? { logo } : {}), ...(endcard ? { endcard } : {}),
     }));
   } catch (e) {
     return fail(e);
@@ -739,7 +752,7 @@ server.registerTool('list_gallery', {
 }, async ({ limit, search, cursor }) => {
   try {
     const page = await backend.gallery(limit, search, cursor);
-    const lines = page.items.map((g) => `${g.id}  ${g.workflow}  ${g.status}${g.video ? '  video' : ''}  ${g.prompt.slice(0, 100)}`);
+    const lines = page.items.map((g) => `${g.id}  ${g.workflow}  ${g.status}${g.video ? '  video' : g.audio ? '  music' : ''}  ${g.prompt.slice(0, 100)}`);
     if (page.nextCursor !== null) lines.push(`More items: call list_gallery with cursor ${page.nextCursor}`);
     return text(lines.join('\n') || (cursor ? 'No more items.' : 'Gallery is empty.'));
   } catch (e) {

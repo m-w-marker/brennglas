@@ -5,7 +5,7 @@ import sharp from 'sharp';
 import { afterSize, CHAIN_MAX } from '@brennglas/shared';
 import type { After, ChainRequest, GenerateRequest, Health, ImageSource, InputSpec, MemoryStats, ParamValue, QueueItem } from '@brennglas/shared';
 import { headClip, probe, sourceFrame, stereoSource, tailClip } from './clips.ts';
-import type { ComfyClient, ComfyMessage } from './comfy/client.ts';
+import type { ComfyClient, ComfyImageRef, ComfyMessage } from './comfy/client.ts';
 import { addRefs, applyLora, applyParams, defaultTrigger, dropInput, findNodeId, isSampler, refLines, samplerCount, type ApiNode, type Workflow } from './comfy/workflow.ts';
 import { fitParams } from './fit-size.ts';
 import { gpuLoad } from './gpu.ts';
@@ -16,7 +16,8 @@ import type { Join, ShotEdit } from './concat-plan.ts';
 import { broadcast } from './events.ts';
 import { CHAIN_FADE, dropCut, extendFilm, filmMeta, filmShots, renderCut } from './film.ts';
 import { blankPng, finishSheet, scenePrompt } from './figures.ts';
-import { contentHash, cropTo, inputPaths, refForComfy, refPixels, saveInput, saveOutput } from './images.ts';
+import { contentHash, cropTo, inputPaths, refForComfy, refPixels, saveInput, saveOutput, type SavedImage } from './images.ts';
+import { audioInputPath, dropMusic, musicInfo, readSourceAudio, saveMusic, SOURCE_MIN } from './music.ts';
 import { blendTile, limitFor, marginBox, queueTotal, stage1For, TILE_MARGIN, tileGrid } from './upscale-plan.ts';
 import { videoFitError, videoInputPath } from './video-input.ts';
 
@@ -168,6 +169,30 @@ export class Jobs {
         v.clip = () => headClip(file, Number(params[head] ?? wf.map.inputs[head]?.default), info);
       } else if (info.channels > 2) v.rel = await stereoSource(this.dataDir, v.rel).catch((e: Error) => { throw new BadRequest(`${v.key}: ${e.message}`); });
     }
+    const audios: { key: string; value: string; data: Buffer; ext: string }[] = [];
+    for (const [key] of Object.entries(wf.map.inputs).filter(([, s]) => s.type === 'audio')) {
+      try {
+        const rel = audioInputPath(params[key], (x) => getRow(this.db, x)?.audio_path ?? null, (r) => existsSync(join(this.dataDir, r)));
+        const { data, ext, duration } = await readSourceAudio(join(this.dataDir, rel));
+        for (const [k, s] of Object.entries(wf.map.inputs)) {
+          if (s.lengthOf !== key) continue;
+          const [min, max] = [Math.max(SOURCE_MIN, s.min ?? 0), s.max ?? 600];
+          if (duration > max || duration < min) throw new Error(`the track is ${duration.toFixed(1)} s long, ${min} to ${max} s are possible`);
+          params[k] = Math.round(duration * 100) / 100;
+        }
+        const guess = Object.entries(wf.map.inputs).filter(([k, s]) => s.detect?.of === key && params[k] === undefined);
+        const made = getRow(this.db, String(params[key]));
+        const info = guess.length ? await musicInfo(join(this.dataDir, rel), made ? toApi(made).params : {}) : null;
+        for (const [k, s] of guess) {
+          const v = s.detect?.what === 'bpm' ? info?.bpm : info?.key;
+          if (typeof v === 'number') params[k] = Math.min(s.max ?? v, Math.max(s.min ?? v, v));
+          else if (v && s.options?.includes(v)) params[k] = v;
+        }
+        audios.push({ key, value: String(params[key]), data, ext });
+      } catch (e) {
+        throw new BadRequest(`${key}: ${(e as Error).message}`);
+      }
+    }
     for (const [key] of absent) params[key] = 'fehlt.mp4'; // fällt gleich samt Node wieder heraus
     for (const [k, s] of Object.entries(wf.map.inputs)) if (s.givenOf) params[k] = videos.some((v) => v.key === s.givenOf);
     const min = wf.map.refs?.min ?? 0;
@@ -212,6 +237,7 @@ export class Jobs {
       const data = v.clip ? await v.clip() : readFileSync(join(this.dataDir, v.rel));
       params[v.key] = await this.comfy.uploadImage(data, `brennglas_${contentHash(data).slice(0, 20)}${v.clip ? '.mkv' : extname(v.rel)}`);
     }
+    for (const a of audios) params[a.key] = await this.comfy.uploadImage(a.data, `brennglas_${contentHash(a.data).slice(0, 20)}${a.ext}`);
     const refNames: string[] = [];
     const perRef = refPixels(wf.map.refs, refs.length);
     for (const r of refs) {
@@ -231,9 +257,9 @@ export class Jobs {
     applyLora(applied.graph);
     insertGeneration(this.db, {
       id, workflow: req.workflow, prompt,
-      params: { ...(scene ? { ...applied.values, ...scene.params } : applied.values), ...Object.fromEntries(videos.map((v) => [v.key, v.value])), ...meta },
+      params: { ...(scene ? { ...applied.values, ...scene.params } : applied.values), ...Object.fromEntries([...videos, ...audios].map((v) => [v.key, v.value])), ...meta },
       // Szene: Bild 1 ist nur die leere Fläche – kein Vorher-Bild, keine Kette
-      parentId: scene ? null : input?.parentId ?? before?.id ?? null,
+      parentId: scene ? null : input?.parentId ?? before?.id ?? audios.map((a) => getRow(this.db, a.value)?.id)[0] ?? null,
       inputPath: scene ? null : input?.path ?? null, inputPreviewPath: scene ? null : input?.preview ?? null,
       refs: refs.map(({ path, preview }) => ({ path, preview })),
       series: series ? { id: series.id, index: series.index, size: series.size } : null,
@@ -538,6 +564,7 @@ export class Jobs {
     if (s.kind === 'blank' || s.kind === 'video') throw new BadRequest(s.kind === 'blank' ? 'Blank canvas not prepared' : 'Video frame not prepared');
     if (s.kind === 'output') {
       const parent = getRow(this.db, s.id);
+      if (parent?.audio_path) throw new BadRequest('This gallery item is music, not an image');
       if (!parent || parent.status !== 'done' || !parent.output_path || !parent.preview_path) {
         throw new BadRequest('Source image not found or not finished yet');
       }
@@ -905,7 +932,10 @@ export class Jobs {
       if (!wf) return this.fail(pid, `Workflow ${job.workflow} no longer loaded`);
       const imgOut = wf.map.outputs.image;
       const img = imgOut ? entry.outputs[findNodeId(wf.api, imgOut.node)]?.images?.[0] : undefined;
-      if (!img) return this.fail(pid, 'ComfyUI returned no image');
+      const audOut = wf.map.outputs.audio;
+      const aud = audOut ? entry.outputs[findNodeId(wf.api, audOut.node)]?.audio?.[0] : undefined;
+      if (audOut && !aud) return this.fail(pid, 'ComfyUI returned no audio');
+      if (!img && !aud) return this.fail(pid, 'ComfyUI returned no image');
 
       const vidOut = wf.map.outputs.video;
       const vids = vidOut ? entry.outputs[findNodeId(wf.api, vidOut.node)] : undefined;
@@ -918,10 +948,13 @@ export class Jobs {
         mkdirSync(join(this.dataDir, 'videos'), { recursive: true });
         writeFileSync(join(this.dataDir, videoPath), await this.comfy.view(vid));
       }
-      const saved = await saveOutput(this.dataDir, job.id, await this.sheetOutput(job.id, await this.comfy.view(img)));
+      const saved: SavedImage & { audioPath?: string } = aud
+        ? await saveMusic(this.dataDir, job.id, await this.comfy.view(aud), extname(aud.filename))
+        : await saveOutput(this.dataDir, job.id, await this.sheetOutput(job.id, await this.comfy.view(img as ComfyImageRef)));
       const cap = wf.map.outputs.expandedPrompt;
       const text = cap ? entry.outputs[findNodeId(wf.api, cap.node)]?.text?.[0] : undefined;
       // Abgebrochen, während das Ergebnis geholt wurde: sonst wäre es doch fertig, und „Danach“ liefe an
+      if (!this.active.has(pid) && aud) return dropMusic(this.dataDir, job.id, extname(aud.filename));
       if (!this.active.has(pid)) return dropCut(this.dataDir, job.id, videoPath ? extname(videoPath).slice(1) : undefined);
       finishDone(this.db, job.id, { ...saved, videoPath, expandedPrompt: text ?? null, durationMs: Date.now() - job.startedAt });
       this.active.delete(pid);

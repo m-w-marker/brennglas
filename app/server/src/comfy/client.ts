@@ -16,7 +16,7 @@ export interface ComfyImageRef {
 
 export interface HistoryEntry {
   status?: { status_str?: string; messages?: [string, Record<string, unknown>][] };
-  outputs: Record<string, { images?: ComfyImageRef[]; videos?: ComfyImageRef[]; text?: string[] }>;
+  outputs: Record<string, { images?: ComfyImageRef[]; videos?: ComfyImageRef[]; audio?: ComfyImageRef[]; text?: string[] }>;
 }
 
 /** REST + ein WebSocket mit festem clientId, verbindet sich selbst neu. Events: connected, disconnected, message. */

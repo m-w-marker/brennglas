@@ -43,6 +43,11 @@ pollMemory();
 setInterval(pollMemory, 5000);
 
 const freeBtn = h('button', { type: 'button', class: 'top-btn', title: t('vram.title') }, t('vram.free'));
+// Ergebnis und Cover-Vorlage haben je einen Player: es klingt nur der zuletzt gestartete (play steigt nicht auf, darum capture)
+document.addEventListener('play', (e) => {
+  if (!(e.target instanceof HTMLAudioElement) || !e.target.controls) return;
+  for (const a of document.querySelectorAll<HTMLAudioElement>('audio[controls]')) if (a !== e.target) a.pause();
+}, true);
 freeBtn.addEventListener('click', () => {
   freeBtn.disabled = true;
   freeBtn.textContent = t('vram.busy');
@@ -188,6 +193,7 @@ try {
     // Eine Fassung aus „Danach“ geht über ihr Original weiter: hochgerechnet wird erst der ganze Film
     onExtend: models.some((m) => m.modes.extend) ? (g) => void (videoWfs.has(g.workflow) && g.parentId ? api.generation(g.parentId).catch(() => g) : Promise.resolve(g))
       .then((src) => input?.extendFrom(src.video ? src : g)) : undefined,
+    onCover: models.some((m) => m.modes.cover) ? (g) => input?.coverFrom(g) : undefined,
     targetName: (g, md) => input?.targetName(g, md) ?? null,
     // dst: auch Shots früherer Video-Workflows (SeedVR2 bis 0.54) öffnen ihren Zielordner; Fassungen aus „Danach“ haben keinen
     isVideo: (g) => typeof g.params.dst === 'string',
@@ -201,10 +207,11 @@ try {
   showGeneration = (g) => result.show(g);
   figs = figures(workflows, models, (g) => result.show(g), (id) => result.follow(id), (list) => input?.setFigures(list), (id) => input?.useFigure(id));
   // Im Schnitt legt ein Klick auf ein Video oder Bild es hinein oder nimmt es heraus
-  // Video = Filmmodi, Video-Upscale und Schnitt; alles andere zeigt der Filter als Bild
+  // Video = Filmmodi, Video-Upscale und Schnitt, Musik für sich; alles andere zeigt der Filter als Bild
   const isWf = (w: string | undefined): w is string => !!w;
   const groups = {
     video: [...new Set([...models.flatMap((m) => [m.modes.t2v, m.modes.i2v, m.modes.flf2v, m.modes.extend, m.modes.l2v, m.modes.v2v, m.modes.r2v]).filter(isWf), ...videoWfs, 'concat'])],
+    music: models.flatMap((m) => [m.modes.music, m.modes.cover]).filter(isWf),
     models: [...models.map((m) => ({ id: m.id, label: m.short, workflows: Object.values(m.modes).filter(isWf) })),
       { id: 'concat', label: t('gal.concat'), workflows: ['concat'] }, { id: 'imageedit', label: t('gal.imageedit'), workflows: ['imageedit'] },
       { id: 'sheet', label: t('gal.sheet'), workflows: ['sheet'] }],
@@ -219,7 +226,7 @@ try {
     const stages: [View, HTMLElement, HTMLElement][] = [['generate', result.el, genTab], ['cut', cut.stage, cutTab], ['image', edit.stage, imgTab]];
     for (const [k, el, tab] of stages) {
       // Ausgeblendete Player verstummen, sonst läuft der Ton unsichtbar weiter
-      if (k !== v) el.querySelectorAll('video').forEach((x) => x.pause());
+      if (k !== v) el.querySelectorAll<HTMLMediaElement>('video, audio').forEach((x) => x.pause());
       el.classList.toggle('hidden', k !== v);
       tab.classList.toggle('on', k === v);
     }

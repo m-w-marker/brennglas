@@ -25,7 +25,7 @@ async function uploadImage(file: string): Promise<string> {
 
 interface HistoryEntry {
   status?: { status_str?: string; messages?: unknown[] };
-  outputs: Record<string, { images?: { filename: string; subfolder: string; type: string }[]; text?: string[] }>;
+  outputs: Record<string, { images?: { filename: string; subfolder: string; type: string }[]; audio?: { filename: string; subfolder: string; type: string }[]; text?: string[] }>;
 }
 
 try {
@@ -46,7 +46,7 @@ for (const kv of rest) {
 }
 for (const [key, spec] of Object.entries(wf.map.inputs)) {
   const v = params[key];
-  if (spec.type === 'image' && typeof v === 'string') params[key] = await uploadImage(v);
+  if ((spec.type === 'image' || spec.type === 'audio') && typeof v === 'string') params[key] = await uploadImage(v);
 }
 
 defaultTrigger(wf.map, params);
@@ -85,17 +85,19 @@ if (entry.status?.status_str === 'error') {
   process.exit(1);
 }
 
-const imgDir = join(config.dataDir, 'images');
+const audio = wf.map.outputs.audio;
+const imgDir = join(config.dataDir, audio ? 'music' : 'images');
 mkdirSync(imgDir, { recursive: true });
-const images = entry.outputs[findNodeId(graph, wf.map.outputs.image!.node)]?.images ?? [];
-if (images.length === 0) throw new Error('Kein Bild in der Ausgabe von OUT_IMAGE');
+const out = entry.outputs[findNodeId(graph, (audio ?? wf.map.outputs.image)!.node)];
+const images = (audio ? out?.audio : out?.images) ?? [];
+if (images.length === 0) throw new Error('Kein Ergebnis in der Ausgabe');
 for (const img of images) {
   const q = new URLSearchParams({ filename: img.filename, subfolder: img.subfolder, type: img.type });
   const view = await comfy(`/view?${q}`);
-  if (!view.ok) throw new Error(`Bild nicht abrufbar: ${view.status}`);
-  const out = join(imgDir, `${name}-${id}-${img.filename}`);
-  writeFileSync(out, Buffer.from(await view.arrayBuffer()));
-  console.log(`Bild gespeichert: ${out}`);
+  if (!view.ok) throw new Error(`Ergebnis nicht abrufbar: ${view.status}`);
+  const file = join(imgDir, `${name}-${id}-${img.filename}`);
+  writeFileSync(file, Buffer.from(await view.arrayBuffer()));
+  console.log(`Gespeichert: ${file}`);
 }
 
 const cap = wf.map.outputs.expandedPrompt;

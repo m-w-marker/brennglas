@@ -57,7 +57,8 @@ function exportPlan(db: DB, dataDir: string, id: string) {
   for (const gid of refs.ids) {
     if (own.has(gid)) continue;
     const row = getRow(db, gid);
-    const rel = row?.status === 'done' ? row.video_path ?? row.output_path : null;
+    // Musik liegt im Schnitt als Tondatei, nie als Galerie-Bild: ihre Wellenform wäre ein falsches Bild
+    const rel = row?.status === 'done' && !row.audio_path ? row.video_path ?? row.output_path : null;
     if (!row || !rel || !existsSync(join(dataDir, rel))) {
       missing.push(gid.slice(0, 8));
       continue;

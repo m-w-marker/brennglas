@@ -1,0 +1,355 @@
+{
+  "name": "ace15xl-music",
+  "label": {
+    "de": "Musik aus Text",
+    "en": "Text to music"
+  },
+  "submit": {
+    "de": "Musik erzeugen",
+    "en": "Create music"
+  },
+  "inputs": {
+    "prompt": {
+      "node": "IN_PROMPT",
+      "field": "value",
+      "type": "string",
+      "label": {
+        "de": "Musik",
+        "en": "Music"
+      },
+      "placeholder": {
+        "de": "Stil, Stimmung und Instrumente, z. B. „dark ambient, low strings, slow pulse“ – englisch wirkt am besten",
+        "en": "Style, mood and instruments, e.g. “dark ambient, low strings, slow pulse”"
+      }
+    },
+    "duration": {
+      "node": "IN_DURATION",
+      "field": "value",
+      "type": "float",
+      "default": 60,
+      "min": 10,
+      "max": 600,
+      "step": 1,
+      "unit": "s",
+      "label": {
+        "de": "Länge",
+        "en": "Length"
+      }
+    },
+    "bpm": {
+      "node": "IN_MUSIC",
+      "field": "bpm",
+      "type": "int",
+      "default": 120,
+      "min": 40,
+      "max": 220,
+      "step": 1,
+      "unit": "BPM",
+      "label": {
+        "de": "Tempo",
+        "en": "Tempo"
+      }
+    },
+    "key": {
+      "node": "IN_MUSIC",
+      "field": "keyscale",
+      "type": "enum",
+      "default": "C minor",
+      "options": [
+        "C major",
+        "Db major",
+        "D major",
+        "Eb major",
+        "E major",
+        "F major",
+        "F# major",
+        "G major",
+        "Ab major",
+        "A major",
+        "Bb major",
+        "B major",
+        "C minor",
+        "C# minor",
+        "D minor",
+        "Eb minor",
+        "E minor",
+        "F minor",
+        "F# minor",
+        "G minor",
+        "G# minor",
+        "A minor",
+        "Bb minor",
+        "B minor"
+      ],
+      "optionLabels": {
+        "C major": {
+          "de": "C-Dur",
+          "en": "C major"
+        },
+        "Db major": {
+          "de": "Des-Dur",
+          "en": "Db major"
+        },
+        "D major": {
+          "de": "D-Dur",
+          "en": "D major"
+        },
+        "Eb major": {
+          "de": "Es-Dur",
+          "en": "Eb major"
+        },
+        "E major": {
+          "de": "E-Dur",
+          "en": "E major"
+        },
+        "F major": {
+          "de": "F-Dur",
+          "en": "F major"
+        },
+        "F# major": {
+          "de": "Fis-Dur",
+          "en": "F# major"
+        },
+        "G major": {
+          "de": "G-Dur",
+          "en": "G major"
+        },
+        "Ab major": {
+          "de": "As-Dur",
+          "en": "Ab major"
+        },
+        "A major": {
+          "de": "A-Dur",
+          "en": "A major"
+        },
+        "Bb major": {
+          "de": "B-Dur",
+          "en": "Bb major"
+        },
+        "B major": {
+          "de": "H-Dur",
+          "en": "B major"
+        },
+        "C minor": {
+          "de": "c-Moll",
+          "en": "C minor"
+        },
+        "C# minor": {
+          "de": "cis-Moll",
+          "en": "C# minor"
+        },
+        "D minor": {
+          "de": "d-Moll",
+          "en": "D minor"
+        },
+        "Eb minor": {
+          "de": "es-Moll",
+          "en": "Eb minor"
+        },
+        "E minor": {
+          "de": "e-Moll",
+          "en": "E minor"
+        },
+        "F minor": {
+          "de": "f-Moll",
+          "en": "F minor"
+        },
+        "F# minor": {
+          "de": "fis-Moll",
+          "en": "F# minor"
+        },
+        "G minor": {
+          "de": "g-Moll",
+          "en": "G minor"
+        },
+        "G# minor": {
+          "de": "gis-Moll",
+          "en": "G# minor"
+        },
+        "A minor": {
+          "de": "a-Moll",
+          "en": "A minor"
+        },
+        "Bb minor": {
+          "de": "b-Moll",
+          "en": "Bb minor"
+        },
+        "B minor": {
+          "de": "h-Moll",
+          "en": "B minor"
+        }
+      },
+      "label": {
+        "de": "Tonart",
+        "en": "Key"
+      }
+    },
+    "meter": {
+      "node": "IN_MUSIC",
+      "field": "timesignature",
+      "type": "enum",
+      "default": "4",
+      "options": [
+        "2",
+        "3",
+        "4",
+        "6"
+      ],
+      "optionLabels": {
+        "2": {
+          "de": "2/4-Takt",
+          "en": "2/4"
+        },
+        "3": {
+          "de": "3/4-Takt",
+          "en": "3/4"
+        },
+        "4": {
+          "de": "4/4-Takt",
+          "en": "4/4"
+        },
+        "6": {
+          "de": "6/8-Takt",
+          "en": "6/8"
+        }
+      },
+      "label": {
+        "de": "Taktart",
+        "en": "Time signature"
+      }
+    },
+    "vocals": {
+      "node": "IN_VOCALS",
+      "field": "value",
+      "type": "bool",
+      "default": false,
+      "label": {
+        "de": "Mit Gesang",
+        "en": "With vocals"
+      },
+      "hint": {
+        "de": "Aus: reine Instrumentalmusik",
+        "en": "Off: instrumental only"
+      }
+    },
+    "lyrics": {
+      "node": "IN_LYRICS",
+      "field": "value",
+      "type": "string",
+      "default": "",
+      "optional": true,
+      "showIf": "vocals",
+      "multiline": true,
+      "label": {
+        "de": "Liedtext",
+        "en": "Lyrics"
+      },
+      "placeholder": {
+        "de": "[Verse], [Chorus] … als Abschnitte davor",
+        "en": "Mark sections with [Verse], [Chorus] …"
+      }
+    },
+    "language": {
+      "node": "IN_MUSIC",
+      "field": "language",
+      "type": "enum",
+      "default": "en",
+      "options": [
+        "en",
+        "de",
+        "fr",
+        "es",
+        "it",
+        "pt",
+        "ja",
+        "ko",
+        "zh"
+      ],
+      "optionLabels": {
+        "en": {
+          "de": "Englisch",
+          "en": "English"
+        },
+        "de": {
+          "de": "Deutsch",
+          "en": "German"
+        },
+        "fr": {
+          "de": "Französisch",
+          "en": "French"
+        },
+        "es": {
+          "de": "Spanisch",
+          "en": "Spanish"
+        },
+        "it": {
+          "de": "Italienisch",
+          "en": "Italian"
+        },
+        "pt": {
+          "de": "Portugiesisch",
+          "en": "Portuguese"
+        },
+        "ja": {
+          "de": "Japanisch",
+          "en": "Japanese"
+        },
+        "ko": {
+          "de": "Koreanisch",
+          "en": "Korean"
+        },
+        "zh": {
+          "de": "Chinesisch",
+          "en": "Chinese"
+        }
+      },
+      "showIf": "vocals",
+      "label": {
+        "de": "Sprache",
+        "en": "Language"
+      }
+    },
+    "steps": {
+      "node": "IN_SAMPLER",
+      "field": "steps",
+      "type": "int",
+      "default": 50,
+      "min": 20,
+      "max": 100,
+      "step": 5,
+      "advanced": true,
+      "label": {
+        "de": "Schritte",
+        "en": "Steps"
+      }
+    },
+    "cfg": {
+      "node": "IN_SAMPLER",
+      "field": "cfg",
+      "type": "float",
+      "default": 7,
+      "min": 1,
+      "max": 15,
+      "step": 0.5,
+      "advanced": true,
+      "label": {
+        "de": "Prompt-Treue (CFG)",
+        "en": "Prompt strength (CFG)"
+      }
+    },
+    "seed": {
+      "node": "IN_SEED",
+      "field": "value",
+      "type": "int",
+      "random": true,
+      "min": 0,
+      "max": 9007199254740991,
+      "label": "Seed"
+    }
+  },
+  "outputs": {
+    "audio": {
+      "node": "OUT_AUDIO"
+    }
+  }
+}
