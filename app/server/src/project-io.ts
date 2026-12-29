@@ -101,6 +101,12 @@ function exportPlan(db: DB, dataDir: string, id: string) {
   return { name: p.name, entries, manifest, missing };
 }
 
+/** Dateien, die ein Projekt braucht (Name wie im Archiv), und was davon fehlt. */
+export function workSources(db: DB, dataDir: string, id: string): { files: { name: string; path: string }[]; missing: string[] } {
+  const { entries, missing } = exportPlan(db, dataDir, id);
+  return { files: entries, missing };
+}
+
 /** Quellen, die der Stand nennt, die aber fehlen und darum nicht in die Datei kämen (→ P-11). */
 export const exportMissing = (db: DB, dataDir: string, id: string): string[] => exportPlan(db, dataDir, id).missing;
 
@@ -197,7 +203,7 @@ async function importOne(db: DB, dataDir: string, zip: Buffer, onGallery: (id: s
       const saved = await saveOutput(dataDir, g.id, frame);
       const params = swapPaths(g.params ?? {}, [[DATA, `${dataDir.replaceAll('\\', '/')}/`]]);
       // Eintrag erst, wenn die Dateien liegen, und ohne await dazwischen: sonst bliebe bei einem Fehler ein ewig wartender Job
-      insertGeneration(db, { id: g.id, workflow: String(g.workflow), prompt: String(g.prompt ?? ''), params });
+      insertGeneration(db, { id: g.id, workflow: String(g.workflow), prompt: String(g.prompt ?? ''), params, into: null });
       rows.push(g.id);
       finishDone(db, g.id, { ...saved, videoPath, expandedPrompt: null, durationMs: 0 });
     }

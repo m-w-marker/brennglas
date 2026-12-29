@@ -1,4 +1,4 @@
-import type { ProjectInfo, ProjectKind } from '@brennglas/shared';
+import type { CollectionInfo, ProjectInfo, ProjectKind } from '@brennglas/shared';
 import { api, projectExportUrl, projectThumbUrl } from '../api.ts';
 import { h } from '../dom.ts';
 import { lang, t } from '../i18n.ts';
@@ -28,6 +28,8 @@ export interface ProjectHost {
   visible(): boolean;
   /** Tastenkürzel dieses Arbeitsplatzes: Zeilen „Taste\tWirkung“, gezeigt über ⌨ ganz rechts. */
   keys?: string;
+  /** Projekt, in das Neues kommt: seine stehen unter Öffnen zuerst. */
+  active?(): CollectionInfo | null;
 }
 export interface ProjectBar {
   el: HTMLElement;
@@ -35,6 +37,8 @@ export interface ProjectBar {
   changed(): void;
   /** Offenes Projekt sichern und lösen: was danach kommt (aus der Galerie geöffnet), wird ein neues Projekt. false = Sichern schlug fehl, nichts ersetzen. */
   detach(): Promise<boolean>;
+  /** Aus der Liste oder einem Projekt öffnen; Ungesichertes wird vorher gesichert. */
+  open(p: ProjectInfo): Promise<void>;
   /** Beim Start: zuletzt offenes Projekt laden. */
   start(): Promise<void>;
   dirty(): boolean;
@@ -85,7 +89,7 @@ export function projectBar(host: ProjectHost): ProjectBar {
   const btn = (text: string, title: string, fn: () => void) => h('button', { type: 'button', class: 'button ghost', title, onclick: fn }, text);
   const openBtn = btn(`${t('proj.open')} ▾`, t('proj.open'), () => void togglePanel());
   const el = h('div', { class: 'proj-bar' },
-    h('span', { class: 'lbl' }, t('proj.title')), nameBtn, state,
+    h('span', { class: 'lbl' }, t(host.kind === 'cut' ? 'proj.cut' : 'proj.image')), nameBtn, state,
     btn(t('proj.new'), t('proj.new'), () => void newProject()), openBtn,
     btn(t('proj.save'), t('proj.saveKey'), () => void flush(true)),
     btn(t('proj.saveAs'), t('proj.saveAs'), () => void saveAs()), err, panel);
@@ -161,7 +165,7 @@ export function projectBar(host: ProjectHost): ProjectBar {
   };
   const time = (ms: number) => new Date(ms).toLocaleString(lang, { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
   function mark() {
-    nameBtn.textContent = cur?.name ?? t('proj.untitled');
+    nameBtn.textContent = cur?.name ?? t(host.kind === 'cut' ? 'proj.newCut' : 'proj.newImage');
     state.textContent = loose ? t('proj.unsaved') : dirty() ? '●' : savedAt ? t('proj.saved', { t: time(savedAt) }) : '';
     state.title = dirty() ? t('proj.unsaved') : '';
     state.classList.toggle('dirty', loose || dirty());
@@ -437,8 +441,9 @@ export function projectBar(host: ProjectHost): ProjectBar {
       if (f) importFile(f);
     });
     const head = h('div', { class: 'proj-head' }, h('button', { type: 'button', class: 'button ghost', onclick: () => file.click() }, t('proj.import')), file);
+    const into = host.active?.() ?? null;
     if (!list.length) return void panel.replaceChildren(head, h('p', { class: 'cut-hint' }, t('proj.none')));
-    panel.replaceChildren(head, ...list.map((p) => {
+    const row = (p: ProjectInfo) => {
       const del = h('button', { type: 'button', class: 'drop-clear', title: t('proj.delete') }, '×');
       let armed: number | undefined;
       del.addEventListener('click', (e) => {
@@ -452,13 +457,18 @@ export function projectBar(host: ProjectHost): ProjectBar {
         del.disabled = true;
         void (cur?.id === p.id ? removeOpen(p.id) : api.deleteProject(p.id, AbortSignal.timeout(SAVE_TIMEOUT))).then(() => {
           dropBackup(p.id);
-          row.remove();
+          el.remove();
         }, (x: Error) => {
           del.disabled = false;
           note(why(x));
         });
       });
-      const row = h('button', { type: 'button', class: `proj-row${cur?.id === p.id ? ' on' : ''}${p.broken ? ' broken' : ''}`, onclick: () => void open(p) },
+      // schon in einem anderen Projekt oder in keinem: ins aktive legen
+      const add = into && !p.broken && !p.collections?.includes(into.id) ? h('button', { type: 'button', class: 'proj-add', title: t('proj.addTo', { name: into.name }), onclick: (e: Event) => {
+        e.stopPropagation();
+        void api.addToCollection(into.id, [{ kind: 'work', id: p.id }]).then(() => add?.remove(), (x: Error) => note(x.message));
+      } }, '＋') : null;
+      const el = h('button', { type: 'button', class: `proj-row${cur?.id === p.id ? ' on' : ''}${p.broken ? ' broken' : ''}`, onclick: () => void open(p) },
         p.thumb ? h('img', { src: projectThumbUrl(p.id, p.updated), alt: '' }) : h('span', { class: 'proj-nothumb' }),
         h('span', { class: 'proj-row-text' }, h('strong', {}, p.name), h('span', { class: 'cut-hint' }, p.broken ? t('proj.broken') : time(p.updated))),
         // download: ohne verließe der Klick die Seite (Rückfrage „Seite verlassen?“), fehlende Quellen werden genannt (→ P-07, P-11)
@@ -467,9 +477,14 @@ export function projectBar(host: ProjectHost): ProjectBar {
           void api.projectExportCheck(p.id).then((r) => {
             if (r.missing.length) note(t('proj.exportMissing', { n: r.missing.length, names: r.missing.join(', ') }));
           }, () => {});
-        } }, '⇩')]), del);
-      return row;
-    }));
+        } }, '⇩')]), add, del);
+      return el;
+    };
+    const own = into ? list.filter((p) => p.collections?.includes(into.id)) : [];
+    const rest = list.filter((p) => !own.includes(p));
+    const headline = (text: string) => h('p', { class: 'proj-group' }, text);
+    panel.replaceChildren(head, ...(into ? [headline(t('proj.inColl', { name: into.name })), ...(own.length ? own.map(row) : [h('p', { class: 'cut-hint' }, t('proj.noneHere'))]),
+      ...(rest.length ? [headline(t('proj.others'))] : [])] : []), ...rest.map(row));
   }
   /** Projekt aus einer .brennglas-Datei: fehlende Medien kommen in die Galerie, dann öffnet es. */
   function importFile(f: File) {
@@ -532,7 +547,7 @@ export function projectBar(host: ProjectHost): ProjectBar {
 
   mark();
   return {
-    el, changed, start, flush: () => flush(), dirty,
+    el, changed, open, start, flush: () => flush(), dirty,
     leave() {
       if (loading || !dirty()) return false;
       if (removing) forget();

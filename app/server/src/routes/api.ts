@@ -14,7 +14,7 @@ import { dropCut, renderCut } from '../film.ts';
 import { frameCount, saveVideoInput, videoInputPath } from '../video-input.ts';
 import { isVideoFile, videoStem } from '../video-plan.ts';
 import { PlanError, TRANSITIONS, type CutFormat, type Join, type ShotEdit, type Transition } from '../concat-plan.ts';
-import {
+import { activeCollection,
   deleteFigure, deleteGeneration, figureUsing, finishDone, getChain, getFigure, getRow, insertFigure, insertGeneration, listFigures, listGenerations,
   licenseAcked, refsOf, setFavorite, setLicenseAck, toApi, durationStats, updateFigure, usedWorkflows, type DB,
 } from '../db.ts';
@@ -22,6 +22,8 @@ import { makeSheet as makeSheetOf, SheetError, sheetProblem } from '../figures.t
 import { addClient, broadcast } from '../events.ts';
 import { cropRegion, inputPaths, saveInput, saveOutput } from '../images.ts';
 import { exportFileName, exportMissing, exportProject, importProject, storeHashed } from '../project-io.ts';
+import { copyCollection } from '../collection-copy.ts';
+import { addItems, CollectionError, collectionWorks, createCollection, deleteCollection, forgetWork, getCollection, listCollections, parseRefs, removeItems, renameCollection, setActive, usedBefore, withCollections, workSaved, type KindOf, type Members } from '../collections.ts';
 import { deleteProject, listProjects, parseProject, projectFile, projectId, projectsDir, projectsUsing, readProject, saveProjectFile, storeProject, writeProject } from '../projects.ts';
 import { BadRequest, type Jobs } from '../jobs.ts';
 import { audioInputPath, exportMusic, isExport, musicInfo } from '../music.ts';
@@ -248,6 +250,13 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
     }
   });
 
+  /** Projekt aus einem Auftrag; unbekannt = Fehler, sonst landete das Ergebnis still woanders. */
+  const collectionOf = (raw: unknown): string | undefined => {
+    if (raw === undefined) return undefined;
+    if (typeof raw !== 'string' || !getCollection(db, raw)) throw new BadRequest('collection: project not found');
+    return raw;
+  };
+
   app.post('/api/generate', async (req, reply) => {
     const body = req.body as Partial<GenerateRequest> | undefined;
     if (typeof body?.workflow !== 'string' || (body.prompt !== undefined && typeof body.prompt !== 'string')) {
@@ -258,12 +267,13 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
       if (video?.owns(body.workflow)) {
         if (body.figures?.length) return reply.code(400).send({ error: 'Video upscale cannot place figures in scenes' });
         if (body.after) return reply.code(400).send({ error: 'after is only for generated images and videos' });
-        return { id: video.create(body.workflow, params) };
+        return { id: video.create(body.workflow, params, collectionOf(body.collection)) };
       }
       const figures = Array.isArray(body.figures) ? body.figures.filter((x): x is string => typeof x === 'string') : undefined;
       const aspect = typeof body.aspect === 'number' ? body.aspect : undefined;
+      const collection = collectionOf(body.collection);
       const id = await jobs.create({
-        workflow: body.workflow, prompt: body.prompt, params, images: parseImages(body.images), series: body.series, figures, aspect, after: parseAfter(body.after),
+        workflow: body.workflow, prompt: body.prompt, params, images: parseImages(body.images), series: body.series, figures, aspect, after: parseAfter(body.after), ...(collection ? { collection } : {}),
       });
       return { id };
     } catch (e) {
@@ -274,7 +284,8 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
   app.post('/api/chain', async (req, reply) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
     try {
-      return await jobs.createChain(parseChain(body));
+      const collection = collectionOf(body.collection);
+      return await jobs.createChain({ ...parseChain(body), ...(collection ? { collection } : {}) });
     } catch (e) {
       return reply.code(e instanceof BadRequest ? 400 : 502).send({ error: (e as Error).message });
     }
@@ -292,6 +303,8 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
 
   /** Blatt-Auftrag prüfen, bauen lässt ihn figures.ts (makeSheet). → plan_figurenblatt */
   async function makeSheet(body: Partial<FigureSheetRequest>): Promise<string> {
+    // vor den Fotos festhalten: bis sie bereit sind, kann ein anderes Projekt aktiv sein
+    const into = activeCollection(db);
     const kind = parseKind(body.kind);
     const map = typeof body.workflow === 'string' ? workflows.get(body.workflow)?.map : undefined;
     if (!map || !('prompt' in map.inputs) || !map.refs?.token || map.refs.max < 1) {
@@ -335,9 +348,9 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
         params: mp ? { megapixels: mp } : {},
       }, {
         samplesDir: config.samplesDir, read: (s) => jobs.readSource(s),
-        importImage: (png, d) => jobs.importImage(png, d),
+        importImage: (png, d) => jobs.importImage(png, d, into),
         saveInput: async (png) => (await saveInput(dataDir, png)).inputId,
-        create: (req, meta) => jobs.create(req, meta),
+        create: (req, meta) => jobs.create(req, meta, undefined, into),
       });
     } catch (e) {
       throw e instanceof SheetError ? new BadRequest(e.message) : e;
@@ -423,12 +436,12 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
   });
 
   app.get('/api/generations', async (req) => {
-    const q = req.query as { cursor?: string; limit?: string; q?: string; fav?: string; wf?: string; nowf?: string };
+    const q = req.query as { cursor?: string; limit?: string; q?: string; fav?: string; wf?: string; nowf?: string; col?: string };
     const cursor = q.cursor ? Number(q.cursor) : null;
     const limit = Math.min(Math.max(Number(q.limit) || 40, 1), 200);
     const list = (s: string | undefined) => (typeof s === 'string' ? s.split(',').filter(Boolean) : undefined);
     return listGenerations(db, Number.isFinite(cursor) ? cursor : null, limit,
-      { q: q.q, favorite: q.fav === '1', workflows: list(q.wf), notWorkflows: list(q.nowf) });
+      { q: q.q, favorite: q.fav === '1', workflows: list(q.wf), notWorkflows: list(q.nowf), collection: q.col });
   });
 
   app.get('/api/generations/workflows', async () => usedWorkflows(db));
@@ -451,7 +464,7 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
     // Ein Projekt nutzt den Eintrag: nur mit force (die Oberfläche fragt nach), das Projekt öffnet dann mit Lücke
     const using = projectsUsing(dataDir, id);
     if (using.length && (req.query as { force?: string }).force !== '1') {
-      return reply.code(409).send({ error: `Used in project ${using.map((n) => `"${n}"`).join(', ')}`, projects: using });
+      return reply.code(409).send({ error: `Used in ${using.map((n) => `"${n}"`).join(', ')}`, projects: using });
     }
     // Erst die DB, dann die Dateien: bricht das Löschen ab, bleibt höchstens eine verwaiste Datei, nie ein Eintrag ohne Bild.
     // Uploads, die ein Projekt noch nennt (Ebenen), bleiben liegen; die eigenen Dateien (Name = id) gehen auch mit force
@@ -470,7 +483,7 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
   // --- Projekte (→ plan_projekte) ---
   app.get('/api/projects', async (req) => {
     const kind = (req.query as { kind?: string }).kind;
-    return listProjects(dataDir, PROJECT_KINDS.includes(kind as ProjectKind) ? (kind as ProjectKind) : undefined);
+    return withCollections(db, listProjects(dataDir, PROJECT_KINDS.includes(kind as ProjectKind) ? (kind as ProjectKind) : undefined));
   });
   app.get('/api/projects/:id', async (req, reply) => {
     const id = (req.params as { id: string }).id;
@@ -506,7 +519,12 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
       // ohne Vorschaubild speichern, der Stand zählt
     }
     // ab hier ohne await: Prüfen und Schreiben dürfen sich nicht mit einem zweiten Sichern verschränken
-    return { id, ...storeProject(dataDir, p, thumb, typeof b.from === 'string' ? b.from : undefined) };
+    const from = typeof b.from === 'string' ? b.from : undefined;
+    const isNew = !existsSync(join(projectsDir(dataDir), `${id}.json`));
+    const before = usedBefore(db, dataDir, id);
+    const saved = storeProject(dataDir, p, thumb, from);
+    if (saved.newer === undefined) attach(id, isNew ? { from } : null, before);
+    return { id, ...saved };
   });
   // Ebenen-Pixel der Bildbearbeitung (PNG); die Antwort ist der Name, den der Stand als { kind: 'project', id } nennt
   app.post('/api/projects/:id/files', { bodyLimit: MAX_UPLOAD }, async (req, reply) => {
@@ -540,10 +558,15 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
   app.post('/api/projects/import', { bodyLimit: MAX_IMPORT }, async (req, reply) => {
     if (!Buffer.isBuffer(req.body)) return reply.code(415).send({ error: 'Expects a .brennglas file' });
     try {
-      return await importProject(db, dataDir, req.body, (id) => {
+      const into = activeCollection(db);
+      const fresh: string[] = [];
+      const r = await importProject(db, dataDir, req.body, (id) => fresh.push(id));
+      attach(r.id, { into });
+      for (const id of fresh) {
         const row = getRow(db, id);
         if (row) broadcast({ type: 'done', generation: toApi(row) });
-      });
+      }
+      return r;
     } catch (e) {
       return reply.code(400).send({ error: (e as Error).message });
     }
@@ -555,10 +578,67 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
     const p = readProject(dataDir, id);
     if (!p) return reply.code(404).send({ error: 'Project not found' });
     writeProject(dataDir, { ...p, name: name.trim().slice(0, 120), updated: Date.now() });
+    attach(id, null, usedBefore(db, dataDir, id));
     return { ok: true };
   });
   app.delete('/api/projects/:id', async (req, reply) => {
-    return deleteProject(dataDir, (req.params as { id: string }).id) ? { ok: true } : reply.code(400).send({ error: 'Bad project id' });
+    const id = (req.params as { id: string }).id;
+    if (!deleteProject(dataDir, id)) return reply.code(400).send({ error: 'Bad project id' });
+    if (forgetWork(db, id)) broadcast({ type: 'collections' });
+    return { ok: true };
+  });
+
+  // --- Projekte als Sammlung (→ 016-plan_projekte) ---
+  const kindOf: KindOf = (wf) => {
+    const map = workflows.get(wf)?.map;
+    return wf === 'concat' || map?.kind === 'video' || map?.outputs.video ? 'video' : map?.outputs.audio ? 'music' : 'image';
+  };
+  /** Gesichertes Werk in sein Projekt; ein Fehler dabei darf das Sichern nie als gescheitert melden. */
+  function attach(id: string, isNew: Parameters<typeof workSaved>[3], before: string[] = []): void {
+    try {
+      const members = workSaved(db, dataDir, id, isNew, before);
+      if (members) broadcast({ type: 'collections', members });
+    } catch (e) {
+      console.error('Zuordnung zum Projekt:', (e as Error).message);
+    }
+  }
+  const collections = () => listCollections(db, dataDir, kindOf);
+  /** Ausführen, melden, die neue Liste zurückgeben. */
+  const change = (reply: FastifyReply, fn: () => Members | string | void) => {
+    try {
+      const r = fn();
+      broadcast({ type: 'collections', ...(r && typeof r === 'object' ? { members: r } : {}) });
+      return { ...(typeof r === 'string' ? { id: r } : {}), collections: collections() };
+    } catch (e) {
+      return reply.code(e instanceof CollectionError ? 400 : 500).send({ error: (e as Error).message });
+    }
+  };
+  const idOf = (req: { params: unknown }) => (req.params as { id: string }).id;
+  app.get('/api/collections', async () => collections());
+  app.post('/api/collections', async (req, reply) => {
+    const b = (req.body ?? {}) as { name?: unknown; active?: unknown };
+    return change(reply, () => createCollection(db, b.name, b.active !== false));
+  });
+  app.put('/api/collections/active', async (req, reply) => {
+    const id = (req.body as { id?: unknown } | undefined)?.id;
+    if (id !== null && typeof id !== 'string') return reply.code(400).send({ error: 'id expected, null for no project' });
+    return change(reply, () => setActive(db, id));
+  });
+  app.patch('/api/collections/:id', async (req, reply) => change(reply, () => renameCollection(db, idOf(req), (req.body as { name?: unknown } | undefined)?.name)));
+  app.delete('/api/collections/:id', async (req, reply) => change(reply, () => { if (!deleteCollection(db, idOf(req))) throw new CollectionError('Project not found'); }));
+  app.get('/api/collections/:id/works', async (req) => withCollections(db, collectionWorks(db, dataDir, idOf(req))));
+  app.post('/api/collections/:id/add', async (req, reply) => change(reply, () => addItems(db, dataDir, idOf(req), parseRefs((req.body as { items?: unknown } | undefined)?.items))));
+  app.post('/api/collections/:id/remove', async (req, reply) => change(reply, () => removeItems(db, idOf(req), parseRefs((req.body as { items?: unknown } | undefined)?.items))));
+  app.post('/api/collections/:id/copy', async (req, reply) => {
+    const b = (req.body ?? {}) as { dst?: unknown; lang?: unknown };
+    const id = idOf(req);
+    try {
+      return await copyCollection(db, dataDir, id, {
+        dst: b.dst, lang: b.lang === 'de' ? 'de' : 'en', kindOf, progress: (done, total) => broadcast({ type: 'copy', id, done, total }),
+      });
+    } catch (e) {
+      return reply.code(e instanceof CollectionError ? 400 : 500).send({ error: (e as Error).message });
+    }
   });
 
   app.patch('/api/generations/:id', async (req, reply) => {
@@ -778,12 +858,14 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
         const plan = await concatClips(files as string[], options, join(dir, `${id}.mp4`));
         return { url: `/api/concat/preview/${id}`, duration: plan.duration };
       } catch (e) {
-        return reply.code(e instanceof PlanError ? 400 : 502).send({ error: (e as Error).message });
+        return reply.code(e instanceof PlanError || e instanceof BadRequest ? 400 : 502).send({ error: (e as Error).message });
       }
     }
     const shots = ids.filter(Boolean);
     const started = Date.now();
     try {
+      // vor dem Rendern festhalten: bis es fertig ist, kann ein anderes Projekt aktiv sein
+      const into = collectionOf(body.collection) ?? activeCollection(db);
       const saved = await renderCut(dataDir, id, files as string[], options);
       const extra = [options.grade && 'Grading', !mute.music && (music || audio.length) && 'Musik', texts.length && 'Text', fxOn.length && 'Effekten', logo && 'Logo', endcard && 'Endkarte'].filter(Boolean).join(', ');
       insertGeneration(db, {
@@ -802,7 +884,7 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
           ...(options.logo ? { logo: String(body.logo), logoPosition: position, logoScale: options.logo.scale } : {}),
           ...(options.endcard ? { endcard: String(body.endcard), endcardSeconds: options.endcard.seconds } : {}),
         },
-        parentId: shots[0] ?? null,
+        parentId: shots[0] ?? null, into,
       });
       finishDone(db, id, { ...saved, expandedPrompt: null, durationMs: Date.now() - started });
       const row = getRow(db, id);
@@ -810,7 +892,7 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
       return row ? toApi(row) : { id };
     } catch (e) {
       if (!getRow(db, id)) dropCut(dataDir, id, format);
-      return reply.code(e instanceof PlanError ? 400 : 502).send({ error: (e as Error).message });
+      return reply.code(e instanceof PlanError || e instanceof BadRequest ? 400 : 502).send({ error: (e as Error).message });
     }
   });
 
@@ -837,12 +919,13 @@ export function registerApi(app: FastifyInstance, { db, jobs, video, workflows, 
     });
     if (gone.length) return reply.code(400).send({ error: `Layer source not found: ${gone.join(', ')}` });
     const id = randomUUID();
+    const into = activeCollection(db);
     try {
       const saved = await saveOutput(dataDir, id, readFileSync(join(dataDir, paths.inputPath)));
       insertGeneration(db, {
         id, workflow: 'imageedit', prompt: `Bildbearbeitung aus ${project.layers.length} Ebenen`,
         params: { project: JSON.stringify(project) },
-        parentId: project.layers.find((l) => l.src?.kind === 'output')?.src?.id ?? null,
+        parentId: project.layers.find((l) => l.src?.kind === 'output')?.src?.id ?? null, into,
       });
       finishDone(db, id, { ...saved, expandedPrompt: null, durationMs: 0 });
       const row = getRow(db, id);

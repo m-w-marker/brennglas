@@ -1,10 +1,10 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import { CLIP_GRADE_KEYS, CUT_ASPECTS, FRAME_ZOOM_MAX, FRAME_ZOOM_MIN, FX_KINDS, TEXT_ALIGNS, TEXT_FONTS, TEXT_STYLES, GRADE_KEYS, GRADE_LOOKS, gradeMin, MAX_EXTRA_VIEWS, STILL_MAX, STILL_MIN, STILL_MOTIONS, uploadedSheet } from '@brennglas/shared';
+import { CLIP_GRADE_KEYS, COLLECTION_NAME_MAX, CUT_ASPECTS, FRAME_ZOOM_MAX, FRAME_ZOOM_MIN, FX_KINDS, TEXT_ALIGNS, TEXT_FONTS, TEXT_STYLES, GRADE_KEYS, GRADE_LOOKS, gradeMin, MAX_EXTRA_VIEWS, STILL_MAX, STILL_MIN, STILL_MOTIONS, uploadedSheet } from '@brennglas/shared';
 import type { FieldSpec, Grade, GradeLook, Figure, FigureKind, FigureSheetRequest, Generation, ImageSource, ParamValue, WorkflowInfo } from '@brennglas/shared';
 import { z } from 'zod';
-import { BASE, backend, en, licenceBlock, removeReport, galleryVideoFile, resolveEnum, toAudio, toSource, toTrack, toVideo, upscaleKind } from './backend.ts';
+import { BASE, backend, en, findProject, intoProject, licenceBlock, removeReport, galleryVideoFile, resolveEnum, toAudio, toProject, toSource, toTrack, toVideo, upscaleKind } from './backend.ts';
 
 // Regie-Anleitung: Claude bekommt sie in jedem Projekt, sobald der Server verbunden ist
 const INSTRUCTIONS = `Brennglas renders images, videos and music locally on the user's GPU; every result shows up live in the user's gallery.
@@ -83,9 +83,12 @@ automatically (set loraTrigger to override, "" for none). Style LoRAs on Krea 2 
 (Consistency keeps edits pixel-aligned, Outpaint fills gray padding).
 Edit strength (denoise, 0.8 to 1): 1 is the free edit, below that the edit starts from the original and keeps layout and
 perspective. Around 0.9 turns a 3D render into a photo without rebuilding it; below 0.85 hardly anything changes.
+Projects group everything of one piece of work (gallery items, the user's cuts and image edits). New results go into the active project;
+list_projects shows it. If the user names a project for a film or series, set it once with set_project instead of repeating it per job,
+and tell them. add_to_project sorts in what already exists.
 Call list_models first to see models, fields and option names. Prefer English prompts. Tell the user the gallery ids and links.`;
 
-const server = new McpServer({ name: 'brennglas', version: '0.24.0' }, { instructions: INSTRUCTIONS });
+const server = new McpServer({ name: 'brennglas', version: '0.25.0' }, { instructions: INSTRUCTIONS });
 
 const text = (t: string): CallToolResult => ({ content: [{ type: 'text', text: t }] });
 const fail = (e: unknown): CallToolResult => ({ content: [{ type: 'text', text: (e as Error).message }], isError: true });
@@ -223,9 +226,10 @@ server.registerTool('generate_media', {
       + 'on an empty canvas; needs an edit workflow, prompt = the scene only, images become further references'),
     aspect: z.union([z.string(), z.number()]).optional().describe('Scene format with figures, e.g. "16:9" (default), "9:16", "4:5"'),
     wait_seconds: z.number().min(0).max(600).default(90).describe('Seconds to wait for the result before returning the id; 0 = start only, then use wait_for_job'),
+    project: z.string().optional().describe('Project (name or id) the result goes into; without it the active project of the user, see list_projects'),
   },
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-}, async ({ workflow, prompt, params, images, figures, aspect, wait_seconds }) => {
+}, async ({ workflow, prompt, params, images, figures, aspect, wait_seconds, project }) => {
   try {
     const { models, byName } = await catalogue();
     const wf = byName.get(workflow);
@@ -244,7 +248,7 @@ server.registerTool('generate_media', {
     const figs = figures?.length ? (await resolveFigures(figures)).map((f) => f.id) : undefined;
     if (!figs && aspect !== undefined) throw new Error('aspect only applies with figures; for text to image use the size fields of the model');
     const { id } = await backend.generate({
-      workflow, prompt, params: p, ...(sources.length ? { images: sources } : {}),
+      workflow, prompt, params: p, ...await intoProject(project), ...(sources.length ? { images: sources } : {}),
       ...(figs ? { figures: figs, aspect: aspect === undefined ? 16 / 9 : parseAspect(aspect) } : {}),
     });
     return await report(await waitFor(id, wait_seconds));
@@ -276,10 +280,12 @@ server.registerTool('upscale_media', {
     video: z.enum(['mp4', 'prores', 'none']).default('mp4').describe('Video only: file written next to the frames; none = frames only'),
     frames: z.enum(['jpg', 'png16', 'png8']).default('jpg').describe('Video only: format of the single frames; png16 for grading, about 4x larger'),
     wait_seconds: z.number().min(0).max(600).default(180).describe('Seconds to wait for the result; 0 = start only, then use wait_for_job or get_item'),
+    project: z.string().optional().describe('Project (name or id) the result goes into; without it the active project of the user, see list_projects'),
   },
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-}, async ({ source, long_edge, method, factor, strength, dst, video, frames, wait_seconds }) => {
+}, async ({ source, long_edge, method, factor, strength, dst, video, frames, wait_seconds, project }) => {
   try {
+    const into = await intoProject(project);
     const models = await backend.models();
     const file = upscaleKind(source) === 'video';
     const galleryVideo = !file && /^[0-9a-f-]{36}$/i.test(source) && (await backend.generation(source)).video;
@@ -295,7 +301,7 @@ server.registerTool('upscale_media', {
       const src = file ? source : await galleryVideoFile(source);
       const params: Record<string, ParamValue> = { src, dst, still: frames, format: video === 'none' ? 'png' : video,
         ...(long_edge ? { size: long_edge } : {}), ...(factor ? { multiplier: factor } : {}) };
-      const { id } = await backend.generate({ workflow: vwf, params });
+      const { id } = await backend.generate({ workflow: vwf, params, ...into });
       return await report(await waitFor(id, wait_seconds));
     }
     if (dst) throw new Error('dst only applies to videos; an upscaled image goes to the gallery');
@@ -306,7 +312,7 @@ server.registerTool('upscale_media', {
     if (m.missing?.length) throw new Error(`${m.short} is not installed, missing: ${m.missing.join(', ')}`);
     if (strength !== undefined && img !== 'seedvr2') throw new Error('strength only applies to seedvr2');
     const params: Record<string, ParamValue> = { ...(long_edge ? { target: long_edge } : {}), ...(strength === undefined ? {} : { strength }) };
-    const { id } = await backend.generate({ workflow: m.modes.upscale, params, images: [await toSource(source)] });
+    const { id } = await backend.generate({ workflow: m.modes.upscale, params, images: [await toSource(source)], ...into });
     return await report(await waitFor(id, wait_seconds));
   } catch (e) {
     return fail(e);
@@ -623,6 +629,7 @@ server.registerTool('concat_videos', {
     + 'Renders right away (seconds to a few minutes) and returns '
     + 'the new gallery id with a preview; fails if an id is unknown, an image has no edits still, or a music/logo file cannot be read.',
   inputSchema: {
+    project: z.string().optional().describe('Project (name or id) the result goes into; without it the active project of the user, see list_projects'),
     ids: z.array(z.string()).min(1).max(30).describe('Gallery ids of finished videos or images, in playing order (one is enough to trim, grade, add sound or reframe a single shot); the same id may appear several '
       + 'times, e.g. two parts of one shot with different start/end in edits (a split) or a frozen frame between them'),
     aspect: z.enum(CUT_ASPECTS).default('auto').describe('Format of the film: auto = the first video\x27s; 16:9, 9:16 (vertical), 1:1 keep the first '
@@ -718,12 +725,12 @@ server.registerTool('concat_videos', {
         + 'vignette and grain 0 to 1. Subtle values (0.1 to 0.4) look best; grain makes the file 2 to 3 times larger'),
   },
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-}, async ({ ids, aspect, fade, transition, fade_in, fade_out, format, music, music_volume, shot_volume, logo, logo_position, logo_scale, endcard, endcard_seconds, audio, texts, effects, edits, look, grade }) => {
+}, async ({ ids, aspect, fade, transition, fade_in, fade_out, format, music, music_volume, shot_volume, logo, logo_position, logo_scale, endcard, endcard_seconds, audio, texts, effects, edits, look, grade, project }) => {
   try {
     const join = { duration: fade, type: transition };
     const g = look || grade ? { ...(look ? GRADE_LOOKS[look] : {}), ...Object.fromEntries(Object.entries(grade ?? {}).filter(([, v]) => v !== undefined)) } : null;
     return await report(await backend.concat({
-      ids, fade, format, ...(aspect !== 'auto' ? { aspect } : {}), fadeIn: fade_in,
+      ids, fade, format, ...await intoProject(project), ...(aspect !== 'auto' ? { aspect } : {}), fadeIn: fade_in,
       ...(audio?.length ? { audio: await Promise.all(audio.map(async (a) => ({ path: await toTrack(a.file), at: a.at, start: a.start, end: a.end ?? null, volume: a.volume, fadeIn: a.fade_in, fadeOut: a.fade_out }))) } : {}),
       ...(texts?.length ? { texts: texts.map(({ fade_in: fi, fade_out: fo, ...x }) => ({ ...x, ...(fi !== undefined ? { fadeIn: fi } : {}), ...(fo !== undefined ? { fadeOut: fo } : {}) })) } : {}), fadeOut: fade_out, ...(edits ? { edits: edits.map(({ fade_in: fi, fade_out: fo, sound_start: ss, sound_end: se, ...e }) => ({ ...e, ...(fi ? { fadeIn: fi } : {}), ...(fo ? { fadeOut: fo } : {}), ...(ss ? { soundStart: ss } : {}), ...(se ? { soundEnd: se } : {}) })) } : {}), ...(g ? { grade: g } : {}),
       ...(effects?.length ? { effects: effects.map(({ fade_in: fi, fade_out: fo, ...x }) => ({ ...x, ...(fi !== undefined ? { fadeIn: fi } : {}), ...(fo !== undefined ? { fadeOut: fo } : {}) })) } : {}),
@@ -747,14 +754,80 @@ server.registerTool('list_gallery', {
     limit: z.number().min(1).max(50).default(10).describe('How many items per page, newest first'),
     search: z.string().optional().describe('Only items whose prompt or expanded prompt contains this text'),
     cursor: z.number().int().optional().describe('Cursor from the last line of the previous page, for the next older items'),
+    project: z.string().optional().describe('Only items of this project (name or id, see list_projects)'),
   },
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-}, async ({ limit, search, cursor }) => {
+}, async ({ limit, search, cursor, project }) => {
   try {
-    const page = await backend.gallery(limit, search, cursor);
+    const page = await backend.gallery(limit, search, cursor, project === undefined ? undefined : (await toProject(project)).id);
     const lines = page.items.map((g) => `${g.id}  ${g.workflow}  ${g.status}${g.video ? '  video' : g.audio ? '  music' : ''}  ${g.prompt.slice(0, 100)}`);
     if (page.nextCursor !== null) lines.push(`More items: call list_gallery with cursor ${page.nextCursor}`);
-    return text(lines.join('\n') || (cursor ? 'No more items.' : 'Gallery is empty.'));
+    return text(lines.join('\n') || (cursor ? 'No more items.' : project !== undefined || search ? 'No matching items.' : 'Gallery is empty.'));
+  } catch (e) {
+    return fail(e);
+  }
+});
+
+server.registerTool('list_projects', {
+  title: 'List projects',
+  description: 'A project groups gallery items (images, videos, music) and the user\'s saved cuts and image edits of one piece of work; an item can be in several. '
+    + 'Lists all projects, last changed first, with name, id, what they hold and which one is active. New results go into the active project, '
+    + 'also those you start, unless generate_media, upscale_media or concat_videos name another one. For the items of a project use list_gallery with project.',
+  inputSchema: {},
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+}, async () => {
+  try {
+    const list = await backend.projects();
+    const lines = list.map((p) => `${p.name}  ${p.id}${p.active ? '  ACTIVE' : ''}  ${Object.entries(p.counts).filter(([, n]) => n).map(([k, n]) => `${n} ${k}`).join(', ') || 'empty'}`);
+    return text(lines.length ? lines.join('\n') + (list.some((p) => p.active) ? '' : '\nNo project is active, new results only go to the gallery.') : 'No projects yet; set_project with create true makes one.');
+  } catch (e) {
+    return fail(e);
+  }
+});
+
+server.registerTool('set_project', {
+  title: 'Choose or create the active project',
+  description: 'Sets the project that new results go into, for everything started from now on by you or the user (jobs already queued keep theirs). '
+    + 'With create true a missing project is created first. Without project nothing is active and results only go to the gallery. '
+    + 'This changes the user\'s own setting, so do it when they ask to work on a project; for a single job use the project field of generate_media instead. '
+    + 'Fails if the project does not exist and create is false. Renaming and deleting projects is left to the user in Brennglas.',
+  inputSchema: {
+    project: z.string().max(COLLECTION_NAME_MAX).optional().describe('Name or id of the project; leave out for no project'),
+    create: z.boolean().default(false).describe('Create the project if there is none with this name'),
+  },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+}, async ({ project, create }) => {
+  try {
+    if (project === undefined) {
+      await backend.activateProject(null);
+      return text('No project is active now, new results only go to the gallery.');
+    }
+    const known = findProject(await backend.projects(), project);
+    if (!known && create) await backend.createProject(project);
+    const p = await toProject(project);
+    if (!p.active) await backend.activateProject(p.id);
+    return text(`New results go into the project "${p.name}" (${p.id}).`);
+  } catch (e) {
+    return fail(e);
+  }
+});
+
+server.registerTool('add_to_project', {
+  title: 'Add items to a project or take them out',
+  description: 'Puts existing gallery items into a project, or with remove true takes them out of it. Only the grouping changes: '
+    + 'the items stay in the gallery and in other projects, nothing is deleted. Unknown ids are skipped. Fails if the project does not exist.',
+  inputSchema: {
+    project: z.string().describe('Name or id of the project, see list_projects'),
+    ids: z.array(z.string()).min(1).max(200).describe('Gallery ids, see list_gallery'),
+    remove: z.boolean().default(false).describe('Take the items out instead of adding them'),
+  },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+}, async ({ project, ids, remove }) => {
+  try {
+    const p = await toProject(project);
+    await backend.projectItems(p.id, ids, remove ? 'remove' : 'add');
+    const now = await toProject(p.id);
+    return text(`${remove ? 'Removed from' : 'Added to'} "${p.name}". It now holds ${now.counts.image} images, ${now.counts.video} videos, ${now.counts.music} music tracks.`);
   } catch (e) {
     return fail(e);
   }

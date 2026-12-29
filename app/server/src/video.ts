@@ -98,7 +98,7 @@ export class VideoJobs {
     return this.wfs.has(workflow);
   }
 
-  create(workflow: string, params: Record<string, ParamValue>): string {
+  create(workflow: string, params: Record<string, ParamValue>, into?: string): string {
     const wf = this.wfs.get(workflow);
     if (!wf) throw new BadRequest(`${workflow} is not a video workflow`);
     const job = wf.map.job ?? {};
@@ -165,7 +165,7 @@ export class VideoJobs {
     values.dst = dst;
 
     const id = randomUUID();
-    insertGeneration(this.db, { id, workflow: wf.map.name, prompt: `${src} → ${dst}`, params: values });
+    insertGeneration(this.db, { id, workflow: wf.map.name, prompt: `${src} → ${dst}`, params: values, into });
     this.waiting.push(id);
     broadcast({ type: 'status', id, status: 'queued' });
     this.onQueue();
@@ -180,7 +180,7 @@ export class VideoJobs {
     if (!row?.video_path || !wf) throw new Error('No finished video or unknown workflow');
     const size: Record<string, ParamValue> = upscale ? { size: afterSize(Math.max(row.width ?? 0, row.height ?? 0), wf.map.scale ?? 1) } : {};
     insertGeneration(this.db, {
-      id, workflow: wf.map.name, prompt: row.prompt, parentId: sourceId,
+      id, workflow: wf.map.name, prompt: row.prompt, parentId: sourceId, into: { like: sourceId },
       params: { src: sourceId, still: 'jpg', format: 'mp4', ...size, ...(upscale && interp ? { afterInterp: interp } : {}) },
     });
     this.waiting.push(id);

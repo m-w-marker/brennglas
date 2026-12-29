@@ -38,7 +38,7 @@ export async function seedSamples(db: DB, dataDir: string, samplesDir: string): 
     const png = await sharp(readFileSync(join(samplesDir, s.file))).png().toBuffer();
     const saved = await saveOutput(dataDir, id, png);
     db.transaction(() => {
-      insertGeneration(db, { id, workflow: s.workflow, prompt: s.prompt, params: { ...s.params, prompt: s.prompt } });
+      insertGeneration(db, { id, workflow: s.workflow, prompt: s.prompt, params: { ...s.params, prompt: s.prompt }, into: null });
       finishDone(db, id, { expandedPrompt: null, ...saved, durationMs: 0 });
     })();
   }
@@ -100,7 +100,7 @@ export async function seedFigures(db: DB, dataDir: string, samplesDir: string): 
     const id = randomUUID();
     const portraitRef = { path: portrait.inputPath, preview: portrait.inputPreviewPath };
     rows.push(() => {
-      insertGeneration(db, { id: sheetId, workflow: f.workflow, prompt: f.sheetPrompt, params: { prompt: f.sheetPrompt }, refs: [portraitRef] });
+      insertGeneration(db, { id: sheetId, workflow: f.workflow, prompt: f.sheetPrompt, params: { prompt: f.sheetPrompt }, refs: [portraitRef], into: null });
       finishDone(db, sheetId, { expandedPrompt: null, ...sheet, durationMs: 0 });
       insertFigure(db, { id, name: f.name, kind: f.kind, sheetId });
     });
@@ -112,7 +112,7 @@ export async function seedFigures(db: DB, dataDir: string, samplesDir: string): 
     const saved = await saveOutput(dataDir, id, await sharp(readFileSync(join(samplesDir, sc.file))).png().toBuffer());
     rows.push(() => {
       insertGeneration(db, {
-        id, workflow: sc.workflow, prompt: sc.prompt, refs: figs.flatMap((f) => f.refs),
+        id, workflow: sc.workflow, prompt: sc.prompt, refs: figs.flatMap((f) => f.refs), into: null,
         params: { ...sc.params, prompt: sc.prompt, figures: figs.map((f) => f.id).join(','), aspect: sc.aspect },
       });
       finishDone(db, id, { expandedPrompt: null, ...saved, durationMs: 0 });

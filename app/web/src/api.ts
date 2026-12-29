@@ -1,4 +1,4 @@
-import type { AudioInfo, ChainRequest, ClaudeConfig, DurationStats, EditProject, Figure, FigureRequest, FigureSheetRequest, GenerateRequest, Generation, GenerationFilter, Health, MemoryStats, ModelInfo, Page, ProjectInfo, ProjectKind, QueueItem, SseEvent, Text, UploadResult, WorkflowInfo } from '@brennglas/shared';
+import type { AudioInfo, ChainRequest, ClaudeConfig, CollectionInfo, CollectionRef, CopyResult, DurationStats, EditProject, Figure, FigureRequest, FigureSheetRequest, GenerateRequest, Generation, GenerationFilter, Health, MemoryStats, ModelInfo, Page, ProjectInfo, ProjectKind, QueueItem, SseEvent, Text, UploadResult, WorkflowInfo } from '@brennglas/shared';
 
 /** Der Typ kommt aus der Windows-Registry und ist uneinheitlich (.aac = audio/vnd.dlna.adts); die Endung entscheidet. */
 function audioType(file: File): string {
@@ -38,6 +38,11 @@ async function json<T>(res: Response): Promise<T> {
 /** Bytes der laufenden keepalive-Anfragen (Grenze 64 KiB für alle zusammen). */
 let keepBytes = 0;
 
+const send = <T>(method: string, url: string, body: unknown) =>
+  fetch(url, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => json<T>(r));
+/** Jede Änderung an Projekten antwortet mit der neuen Liste. */
+type Changed = { collections: CollectionInfo[] };
+
 export const api = {
   workflows: () => fetch('/api/workflows').then((r) => json<WorkflowInfo[]>(r)),
   models: () => fetch('/api/models').then((r) => json<ModelInfo[]>(r)),
@@ -60,6 +65,7 @@ export const api = {
     if (cursor) q.set('cursor', String(cursor));
     if (filter.q) q.set('q', filter.q);
     if (filter.favorite) q.set('fav', '1');
+    if (filter.collection) q.set('col', filter.collection);
     if (filter.workflows) q.set('wf', filter.workflows.join(','));
     if (filter.notWorkflows?.length) q.set('nowf', filter.notWorkflows.join(','));
     return fetch(`/api/generations?${q}`).then((r) => json<Page<Generation>>(r));
@@ -83,6 +89,15 @@ export const api = {
     }
     return json<{ ok: true }>(r);
   }),
+  collections: () => fetch('/api/collections').then((r) => json<CollectionInfo[]>(r)),
+  createCollection: (name: string) => send<Changed & { id: string }>('POST', '/api/collections', { name }),
+  renameCollection: (id: string, name: string) => send<Changed>('PATCH', `/api/collections/${id}`, { name }),
+  deleteCollection: (id: string) => fetch(`/api/collections/${id}`, { method: 'DELETE' }).then((r) => json<Changed>(r)),
+  activateCollection: (id: string | null) => send<Changed>('PUT', '/api/collections/active', { id }),
+  addToCollection: (id: string, items: CollectionRef[]) => send<Changed>('POST', `/api/collections/${id}/add`, { items }),
+  removeFromCollection: (id: string, items: CollectionRef[]) => send<Changed>('POST', `/api/collections/${id}/remove`, { items }),
+  collectionWorks: (id: string) => fetch(`/api/collections/${id}/works`).then((r) => json<ProjectInfo[]>(r)),
+  copyCollection: (id: string, dst: string, lang: string) => send<CopyResult>('POST', `/api/collections/${id}/copy`, { dst, lang }),
   projects: (kind: ProjectKind) => fetch(`/api/projects?kind=${kind}`).then((r) => json<ProjectInfo[]>(r)),
   project: (id: string) => fetch(`/api/projects/${id}`).then((r) => json<{ id: string; kind: ProjectKind; name: string; updated: number; state: unknown; seq?: number }>(r)),
   /** leaving: beim Verlassen der Seite; keepalive übersteht das Entladen, geht aber nur bis 64 KB.
@@ -168,6 +183,8 @@ export const refUrl = (id: string, n: number) => `/api/images/${id}/ref/${n}`;
 export const GEN_DRAG = 'application/x-brennglas-generation';
 /** Zusätzlich bei Musik: während des Ziehens sind nur die Typen lesbar, nicht der Inhalt. */
 export const MUSIC_DRAG = 'application/x-brennglas-music';
+/** Alle gewählten Kacheln als JSON-Liste, für Ziele, die mehrere nehmen (Projekte). */
+export const GENS_DRAG = 'application/x-brennglas-generations';
 
 /** EventSource verbindet sich bei Abbruch selbst neu; was in der Lücke gesendet wurde, holt onReconnect nach. */
 export function subscribe(onEvent: (ev: SseEvent) => void, onReconnect: () => void = () => {}): void {

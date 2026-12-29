@@ -57,7 +57,8 @@ It is also an MCP server, so Claude can direct whole clips for you.
 - Music with ACE-Step 1.5 XL: 10 s to 10 min at a set length, tempo and key, instrumental or with vocals, and covers that play an existing track in a new style; results go straight into the video editor
 - A video editor for cuts, transitions, trimming, speed, reverse, clip sound with fades and J/L cuts, titles and subtitles, effects (glitch, shake, zoom punch, lens flare, light leak and more), color grading with film grain and vignette, several music and sound clips, logo and end card.
 - An image editor to rework results between generations: layers with masks, blend modes, opacity, hue/saturation and levels adjustment layers, brush and eraser, lasso cut-outs, snapping, crop. Save to the gallery or send straight to an edit model.
-- Projects for both editors: saved as you work, with undo, and exported as one file with everything in it.
+- Projects: keep the images, videos, music and cuts of one piece of work together, choose where new results go, and copy everything into a folder with readable names.
+- Both editors save as you work, with undo, and export a cut or image as one file with everything in it.
 - A prompt assistant that writes good English prompts from short notes in any language.
 - Gallery with search and series, live preview, queue. English and German interface.
 
@@ -133,7 +134,7 @@ Replace `<brennglas folder>` with your path, every backslash twice. With your ow
 }
 ```
 
-Tools: `generate_media`, `upscale_media` (images up to 4× and 16k, videos up to 8K), `wait_for_job`, `get_item`, `cancel_job`, `inspect_image` (full resolution crops), `list_figures`, `create_figure`, `update_figure` and `delete_figure` (characters), `extract_last_frame`, `concat_videos` (cut, transitions, trim, speed, reverse, grading, effects, titles, music, logo, end card), `list_models`, `list_gallery`, `delete_item`, `enhance_prompt`. The server also gives Claude a short directing guide.
+Tools: `generate_media`, `upscale_media` (images up to 4× and 16k, videos up to 8K), `wait_for_job`, `get_item`, `cancel_job`, `inspect_image` (full resolution crops), `list_figures`, `create_figure`, `update_figure` and `delete_figure` (characters), `extract_last_frame`, `concat_videos` (cut, transitions, trim, speed, reverse, grading, effects, titles, music, logo, end card), `list_models`, `list_gallery`, `list_projects`, `set_project` and `add_to_project` (projects), `delete_item`, `enhance_prompt`. The server also gives Claude a short directing guide.
 
 If the tools do not show up, Settings → Developer shows the log; usually a path has single backslashes or Brennglas is not running.
 Other local (stdio) MCP clients such as Codex CLI or LM Studio should work but are not tested. Brennglas only listens on your own computer.

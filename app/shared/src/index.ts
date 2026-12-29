@@ -299,6 +299,8 @@ export interface Generation {
   createdAt: string;
   /** Teil einer Serie (mehrere Varianten auf einen Klick), index ab 1. */
   series: SeriesRef | null;
+  /** Projekte, in denen der Eintrag liegt (IDs, → 016-plan_projekte). */
+  collections: string[];
 }
 
 export interface SeriesRef {
@@ -325,6 +327,8 @@ export interface GenerateRequest {
   /** Seitenverhältnis der Szene (Breite/Höhe), nur mit figures; Standard 16:9. */
   aspect?: number;
   after?: After;
+  /** Projekt fürs Ergebnis; ohne Angabe das aktive. */
+  collection?: string;
 }
 
 /** „Danach“: Workflows, die der Server am fertigen Ergebnis rechnet – erst hochskalieren, dann Zwischenbilder (nur Video).
@@ -345,6 +349,7 @@ export interface ChainRequest {
   params?: Record<string, ParamValue>;
   /** Gilt für den Film, nicht für jedes Stück. */
   after?: After;
+  collection?: string;
 }
 
 export const CHAIN_MAX = 12;
@@ -457,6 +462,34 @@ export interface GenerationFilter {
   workflows?: string[];
   /** Diese Workflows ausblenden (Art „Bilder“ = alles außer Video). */
   notWorkflows?: string[];
+  /** Nur Einträge dieses Projekts. */
+  collection?: string;
+}
+
+/** Projekt = Sammlung aus Galerie-Einträgen und Werken (Schnitte, Bildbearbeitungen), → 016-plan_projekte.
+ *  Im Code „collection“, weil „project“ schon die Datei eines Schnitts oder einer Bildbearbeitung meint. */
+export interface CollectionInfo {
+  id: string;
+  name: string;
+  /** Neues landet hier; höchstens ein Projekt ist aktiv. */
+  active: boolean;
+  updated: string;
+  counts: { image: number; video: number; music: number; cut: number; edit: number };
+  /** Bis zu drei Titelbilder, neueste zuerst. */
+  covers: { kind: 'gen' | 'work'; id: string; updated?: number }[];
+}
+export type CollectionKind = 'gen' | 'work';
+export interface CollectionRef { kind: CollectionKind; id: string }
+export const COLLECTION_NAME_MAX = 80;
+
+/** Ergebnis von „Alles in einen Ordner kopieren“. */
+export interface CopyResult {
+  folder: string;
+  copied: number;
+  /** Lag schon vom letzten Mal dort. */
+  kept: number;
+  /** Quellen, die fehlen oder sich nicht lesen ließen. */
+  missing: string[];
 }
 
 /** Antwort von /api/audio-info: gemessen, bei eigenen Stücken aus dem Auftrag; null = nicht erkennbar. */
@@ -491,7 +524,10 @@ export type SseEvent =
   | { type: 'favorite'; id: string; favorite: boolean }
   | { type: 'deleted'; id: string }
   /** Eine Figur wurde angelegt, geändert oder gelöscht (auch per MCP). */
-  | { type: 'figures' };
+  | { type: 'figures' }
+  /** Projekte geändert; members = neue Zugehörigkeit der betroffenen Galerie-Einträge. */
+  | { type: 'collections'; members?: Record<string, string[]> }
+  | { type: 'copy'; id: string; done: number; total: number };
 
 /** Bildbearbeitung → plan_bildbearbeitung: Projekt = Ebenen mit Quellen, gespeichert in den params des Ergebnisses. */
 export const BLEND_MODES = ['normal', 'multiply', 'screen', 'overlay', 'soft-light', 'color-dodge'] as const;
@@ -1325,7 +1361,7 @@ export const PROJECT_KINDS = ['cut', 'image'] as const;
 export type ProjectKind = (typeof PROJECT_KINDS)[number];
 /** Formatstand der Projektdatei; ältere werden beim Laden hochgerechnet (Schnitt: sane, Bildbearbeitung: parseEditProject). */
 export const PROJECT_VERSION = 1;
-export interface ProjectInfo { id: string; kind: ProjectKind; name: string; updated: number; thumb: boolean; broken?: boolean }
+export interface ProjectInfo { id: string; kind: ProjectKind; name: string; updated: number; thumb: boolean; broken?: boolean; collections?: string[] }
 
 /** Rückgängig/Wiederholen über Schnappschüsse (Text, damit nichts nachträglich mitverändert wird); group = selber Vorgang, kein neuer Schritt. */
 export function cutHistory(initial: string, limit = 200) {

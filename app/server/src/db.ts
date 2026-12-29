@@ -61,7 +61,26 @@ const MIGRATIONS = [
      WHERE prompt IN ('Eigenes Blatt', 'Blatt aus Fotos') AND comfy_prompt_id IS NULL AND duration_ms = 0 AND refs_json IS NOT NULL;`,
   // Musik: Tondatei neben der Wellenform in output_path (→ 014-plan_musik)
   `ALTER TABLE generations ADD COLUMN audio_path TEXT;`,
+  // Projekte (→ 016-plan_projekte): ordnen nur zu; location bleibt leer bis Phase 4. ref = Galerie-ID oder ID einer Projektdatei
+  `CREATE TABLE collections (
+     id          TEXT PRIMARY KEY,
+     name        TEXT NOT NULL,
+     location    TEXT,
+     active      INTEGER NOT NULL DEFAULT 0,
+     created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+     updated_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+   );
+   CREATE TABLE collection_items (
+     collection_id  TEXT NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+     kind           TEXT NOT NULL,
+     ref            TEXT NOT NULL,
+     added_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+     PRIMARY KEY (collection_id, kind, ref)
+   );
+   CREATE INDEX idx_coll_ref ON collection_items(kind, ref);`,
 ];
+
+const GEN_COLS = `rowid, *, (SELECT json_group_array(collection_id) FROM collection_items WHERE kind = 'gen' AND ref = generations.id) AS collections_json`;
 
 export interface RefImage {
   path: string;
@@ -93,6 +112,7 @@ export interface GenRow {
   favorite: number;
   duration_ms: number | null;
   created_at: string;
+  collections_json: string | null;
 }
 
 /** Übernimmt die DB unter altem Namen einmalig als Kopie; die alte Datei bleibt als Sicherung. */
@@ -156,6 +176,7 @@ export function toApi(r: GenRow): Generation {
     durationMs: r.duration_ms,
     createdAt: r.created_at,
     series: seriesOf(r),
+    collections: (parseJson(r.collections_json) as string[] | undefined) ?? [],
   };
 }
 
@@ -164,6 +185,14 @@ function seriesOf(r: GenRow): SeriesRef | null {
   return v && typeof v.id === 'string' && Number.isInteger(v.index) && Number.isInteger(v.size) ? { id: v.id, index: v.index as number, size: v.size as number } : null;
 }
 
+/** Projekt eines neuen Eintrags: ID, null = keins, like = dieselben wie ein anderer Eintrag. */
+export type Into = string | null | { like: string };
+
+export function activeCollection(db: DB): string | null {
+  return (db.prepare('SELECT id FROM collections WHERE active = 1 LIMIT 1').get() as { id: string } | undefined)?.id ?? null;
+}
+
+/** Ohne into gilt das aktive Projekt. Was der Server selbst nachschiebt, braucht like: inzwischen kann gewechselt worden sein. */
 export function insertGeneration(
   db: DB,
   g: {
@@ -176,13 +205,21 @@ export function insertGeneration(
     inputPreviewPath?: string | null;
     refs?: RefImage[];
     series?: SeriesRef | null;
+    into?: Into;
   },
 ): void {
-  db.prepare(
-    `INSERT INTO generations (id, workflow, status, prompt, params_json, parent_id, input_path, input_preview_path, refs_json, series_json)
-     VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(g.id, g.workflow, g.prompt, JSON.stringify(g.params), g.parentId ?? null, g.inputPath ?? null, g.inputPreviewPath ?? null,
-    g.refs?.length ? JSON.stringify(g.refs) : null, g.series ? JSON.stringify(g.series) : null);
+  const into = g.into === undefined ? activeCollection(db) : g.into;
+  db.transaction(() => {
+    db.prepare(
+      `INSERT INTO generations (id, workflow, status, prompt, params_json, parent_id, input_path, input_preview_path, refs_json, series_json)
+       VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(g.id, g.workflow, g.prompt, JSON.stringify(g.params), g.parentId ?? null, g.inputPath ?? null, g.inputPreviewPath ?? null,
+      g.refs?.length ? JSON.stringify(g.refs) : null, g.series ? JSON.stringify(g.series) : null);
+    // SELECT statt VALUES: ein inzwischen gelöschtes Projekt darf den Auftrag nicht scheitern lassen
+    if (typeof into === 'string') db.prepare("INSERT INTO collection_items (collection_id, kind, ref) SELECT id, 'gen', ? FROM collections WHERE id = ?").run(g.id, into);
+    else if (into) db.prepare("INSERT INTO collection_items (collection_id, kind, ref) SELECT collection_id, 'gen', ? FROM collection_items WHERE kind = 'gen' AND ref = ?").run(g.id, into.like);
+    db.prepare("UPDATE collections SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id IN (SELECT collection_id FROM collection_items WHERE kind = 'gen' AND ref = ?)").run(g.id);
+  })();
 }
 
 // Eine kaputte Zeile darf nicht die ganze Galerie-Seite mitreißen.
@@ -251,6 +288,7 @@ export function deleteGeneration(db: DB, id: string): string[] | null {
     OR input_path = @p OR input_preview_path = @p OR instr(refs_json, @q) > 0 LIMIT 1`);
   return db.transaction(() => {
     db.prepare('UPDATE generations SET parent_id = NULL WHERE parent_id = ?').run(id);
+    db.prepare("DELETE FROM collection_items WHERE kind = 'gen' AND ref = ?").run(id);
     db.prepare('DELETE FROM generations WHERE id = ?').run(id);
     return [...new Set(own)].filter((p) => used.get({ p, q: JSON.stringify(p) }) === undefined);
   })();
@@ -261,7 +299,7 @@ export function setFavorite(db: DB, id: string, favorite: boolean): boolean {
 }
 
 export function getRow(db: DB, id: string): GenRow | undefined {
-  return db.prepare('SELECT rowid, * FROM generations WHERE id = ?').get(id) as GenRow | undefined;
+  return db.prepare(`SELECT ${GEN_COLS} FROM generations WHERE id = ?`).get(id) as GenRow | undefined;
 }
 
 export function listGenerations(db: DB, cursor: number | null, limit: number, filter: GenerationFilter = {}): Page<Generation> {
@@ -284,8 +322,12 @@ export function listGenerations(db: DB, cursor: number | null, limit: number, fi
     where.push(`workflow NOT IN (${marks(filter.notWorkflows)})`);
     args.push(...filter.notWorkflows);
   }
+  if (filter.collection) {
+    where.push("id IN (SELECT ref FROM collection_items WHERE kind = 'gen' AND collection_id = ?)");
+    args.push(filter.collection);
+  }
   const rows = db
-    .prepare(`SELECT rowid, * FROM generations WHERE ${where.join(' AND ')} ORDER BY rowid DESC LIMIT ?`)
+    .prepare(`SELECT ${GEN_COLS} FROM generations WHERE ${where.join(' AND ')} ORDER BY rowid DESC LIMIT ?`)
     .all(...args, limit + 1) as GenRow[];
   const more = rows.length > limit;
   const page = rows.slice(0, limit);
@@ -321,7 +363,7 @@ export function usedWorkflows(db: DB): string[] {
 
 export function listUnfinished(db: DB): GenRow[] {
   return db
-    .prepare(`SELECT rowid, * FROM generations WHERE status IN ('queued', 'running') ORDER BY rowid`)
+    .prepare(`SELECT ${GEN_COLS} FROM generations WHERE status IN ('queued', 'running') ORDER BY rowid`)
     .all() as GenRow[];
 }
 

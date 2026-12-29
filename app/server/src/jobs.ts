@@ -10,7 +10,7 @@ import { addRefs, applyLora, applyParams, defaultTrigger, dropInput, findNodeId,
 import { fitParams } from './fit-size.ts';
 import { gpuLoad } from './gpu.ts';
 import {
-  finishDone, finishError, getFigure, getRow, insertGeneration, listUnfinished, refsOf, setComfyId, setStatus, toApi, type DB, type GenRow,
+  activeCollection, finishDone, finishError, getFigure, getRow, insertGeneration, listUnfinished, refsOf, setComfyId, setStatus, toApi, type DB, type GenRow, type Into,
 } from './db.ts';
 import type { Join, ShotEdit } from './concat-plan.ts';
 import { broadcast } from './events.ts';
@@ -111,7 +111,13 @@ export class Jobs {
   }
 
   /** meta: Angaben nur für die Galerie und das Nachbearbeiten (Figurenblatt), nicht für den Graphen. */
-  async create(req: GenerateRequest, meta: Record<string, ParamValue> = {}, id: string = randomUUID()): Promise<string> {
+  /** Das Projekt beim Bestellen: Hochladen dauert, inzwischen kann ein anderes aktiv sein. */
+  private intoOf(id: string | undefined): string | null {
+    if (id !== undefined && !this.db.prepare('SELECT 1 FROM collections WHERE id = ?').get(id)) throw new BadRequest('collection: project not found');
+    return id ?? activeCollection(this.db);
+  }
+
+  async create(req: GenerateRequest, meta: Record<string, ParamValue> = {}, id: string = randomUUID(), into: Into = this.intoOf(req.collection)): Promise<string> {
     const wf = this.workflows.get(req.workflow);
     if (!wf) throw new BadRequest(`Unknown workflow ${req.workflow}`);
     if (wf.map.kind === 'video') throw new BadRequest(`${req.workflow} runs as a video job`);
@@ -256,7 +262,7 @@ export class Jobs {
     }
     applyLora(applied.graph);
     insertGeneration(this.db, {
-      id, workflow: req.workflow, prompt,
+      id, workflow: req.workflow, prompt, into,
       params: { ...(scene ? { ...applied.values, ...scene.params } : applied.values), ...Object.fromEntries([...videos, ...audios].map((v) => [v.key, v.value])), ...meta },
       // Szene: Bild 1 ist nur die leere Fläche – kein Vorher-Bild, keine Kette
       parentId: scene ? null : input?.parentId ?? before?.id ?? audios.map((a) => getRow(this.db, a.value)?.id)[0] ?? null,
@@ -291,7 +297,8 @@ export class Jobs {
   }
 
   /** Bilderkette: je Bildpaar ein Auftrag mit Start- und Endbild. Alles wird geprüft, bevor der erste in die Warteschlange geht. */
-  async createChain({ workflow, images: raw, clips, params = {}, after }: ChainRequest): Promise<{ ids: string[]; filmId: string | null }> {
+  async createChain({ workflow, images: raw, clips, params = {}, after, collection }: ChainRequest): Promise<{ ids: string[]; filmId: string | null }> {
+    const into = this.intoOf(collection);
     const wf = this.workflows.get(workflow);
     if (!wf?.map.outputs.video || wf.map.refs?.min !== 1 || wf.map.refs.max !== 1) throw new BadRequest(`${workflow} does not take a first and a last frame`);
     if (raw.length < 2 || raw.length > CHAIN_MAX) throw new BadRequest(`An image chain needs 2 to ${CHAIN_MAX} images`);
@@ -311,7 +318,7 @@ export class Jobs {
     });
     if (!(Number(params.aspect) > 0)) await this.sameShape(images, files);
     const [first] = jobs;
-    if (first && jobs.length === 1) return { ids: [await this.create({ ...first, images, ...(after ? { after } : {}) })], filmId: null };
+    if (first && jobs.length === 1) return { ids: [await this.create({ ...first, images, ...(after ? { after } : {}) }, {}, randomUUID(), into)], filmId: null };
     const ids = jobs.map(() => randomUUID());
     const filmId = randomUUID();
     const meta = { ...(after ? this.afterMeta(wf, after) : {}), ...filmMeta(filmId, ids, ids.map(() => ({})), ids.slice(1).map(() => ({ duration: CHAIN_FADE }))) };
@@ -320,7 +327,7 @@ export class Jobs {
     try {
       for (const [i, job] of jobs.entries()) {
         try {
-          await this.create({ ...job, images: images.slice(i, i + 2), series: { id: filmId, index: i + 1, size: ids.length } }, meta, ids[i]);
+          await this.create({ ...job, images: images.slice(i, i + 2), series: { id: filmId, index: i + 1, size: ids.length } }, meta, ids[i], into);
         } catch (e) {
           if (i) await this.cancel(ids[i - 1] as string).catch(() => {});
           throw e;
@@ -363,7 +370,7 @@ export class Jobs {
     const shots = filmShots(params);
     if (typeof id !== 'string' || getRow(this.db, id) || shots.some((x) => getRow(this.db, x)?.status !== 'done')) return;
     insertGeneration(this.db, {
-      id, workflow: 'concat', prompt: `Schnitt aus ${shots.length} Shots`, parentId: shots[0] ?? null,
+      id, workflow: 'concat', prompt: `Schnitt aus ${shots.length} Shots`, parentId: shots[0] ?? null, into: { like: row.id },
       params: {
         shots: shots.join(','), fade: 0, format: 'mp4', edits: String(filmEdits), joins: String(filmJoins), film: true,
         ...(afterId === undefined ? {} : { afterId }), ...(afterUpscale === undefined ? {} : { afterUpscale }), ...(afterInterp === undefined ? {} : { afterInterp }),
@@ -449,12 +456,12 @@ export class Jobs {
       const spec = map.inputs.target;
       const edge = Math.max(row.width ?? 0, row.height ?? 0);
       const target: Record<string, ParamValue> = spec ? { target: afterSize(edge, map.scale ?? 1, { default: Number(spec.default), max: spec.max ?? Infinity }) } : {};
-      await this.create({ workflow: upscale, params: target, images: [{ kind: 'output', id: row.id }] }, {}, id);
+      await this.create({ workflow: upscale, params: target, images: [{ kind: 'output', id: row.id }] }, {}, id, { like: row.id });
     } catch (e) {
       const error = (e as Error).message;
       // create hat den Fehler schon eingetragen und gemeldet, oder das Original ist inzwischen gelöscht
       if (getRow(this.db, id) || !getRow(this.db, row.id)) return;
-      insertGeneration(this.db, { id, workflow: upscale ?? interp ?? row.workflow, prompt: row.prompt, params: {}, parentId: row.id });
+      insertGeneration(this.db, { id, workflow: upscale ?? interp ?? row.workflow, prompt: row.prompt, params: {}, parentId: row.id, into: { like: row.id } });
       finishError(this.db, id, error);
       broadcast({ type: 'error', id, error });
       broadcast({ type: 'status', id, status: 'error' });
@@ -590,14 +597,14 @@ export class Jobs {
   }
 
   /** Fertiges Bild ohne ComfyUI als Galerie-Eintrag, z. B. ein Figurenblatt aus Fotos; refs wie bei einem Blatt-Job. */
-  async importImage(png: Buffer, d: { workflow: string; prompt: string; refs: ImageSource[] }): Promise<string> {
+  async importImage(png: Buffer, d: { workflow: string; prompt: string; refs: ImageSource[] }, into: Into = activeCollection(this.db)): Promise<string> {
     const refs = d.refs.map((s) => {
       const { path, preview } = this.resolveSource(s, false);
       return { path, preview };
     });
     const id = randomUUID();
     const saved = await saveOutput(this.dataDir, id, png);
-    insertGeneration(this.db, { id, workflow: d.workflow, prompt: d.prompt, params: { prompt: d.prompt }, refs });
+    insertGeneration(this.db, { id, workflow: d.workflow, prompt: d.prompt, params: { prompt: d.prompt }, refs, into });
     finishDone(this.db, id, { ...saved, expandedPrompt: null, durationMs: 0 });
     const row = getRow(this.db, id);
     if (row) broadcast({ type: 'done', generation: toApi(row) });

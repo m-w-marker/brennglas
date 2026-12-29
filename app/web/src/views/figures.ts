@@ -36,7 +36,7 @@ export function figures(
   const empty = h('p', { class: 'fig-empty' }, t('fig.empty'));
   const upErr = h('p', { class: 'form-error' });
   list.append(add);
-  const el = h('div', { class: 'figures' }, list, upErr, empty, file);
+  const el = h('div', { class: 'figures gal-scroll' }, list, upErr, empty, file);
   let all: Figure[] = [];
 
   // Nur Modelle, deren Bearbeiten-Workflow Referenzbilder nimmt; FLUX zuerst (H3-Lizenz schließt die EU aus)

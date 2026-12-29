@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { extname, isAbsolute, join } from 'node:path';
-import type { FieldSpec, Figure, FigureKind, FigureRequest, FigureSheetRequest, GenerateRequest, Generation, ImageSource, ModelInfo, Page, Text, UploadResult, WorkflowInfo } from '@brennglas/shared';
+import type { CollectionInfo, FieldSpec, Figure, FigureKind, FigureRequest, FigureSheetRequest, GenerateRequest, Generation, ImageSource, ModelInfo, Page, Text, UploadResult, WorkflowInfo } from '@brennglas/shared';
 
 /** Spricht nur mit dem eigenen Backend, nie direkt mit ComfyUI. */
 export const BASE = (process.env.BRENNGLAS_URL ?? 'http://127.0.0.1:3000').replace(/\/$/, '');
@@ -80,8 +80,13 @@ export const backend = {
     }
     return r;
   },
-  gallery: (limit: number, q?: string, cursor?: number) =>
-    call<Page<Generation>>(`/api/generations?${new URLSearchParams({ limit: String(limit), ...(q ? { q } : {}), ...(cursor ? { cursor: String(cursor) } : {}) })}`),
+  projects: () => call<CollectionInfo[]>('/api/collections'),
+  createProject: (name: string) => call<{ id: string }>('/api/collections', json({ name })),
+  activateProject: (id: string | null) => call<unknown>('/api/collections/active', { ...json({ id }), method: 'PUT' }),
+  projectItems: (id: string, ids: string[], how: 'add' | 'remove') =>
+    call<unknown>(`/api/collections/${encodeURIComponent(id)}/${how}`, json({ items: ids.map((x) => ({ kind: 'gen', id: x })) })),
+  gallery: (limit: number, q?: string, cursor?: number, collection?: string) =>
+    call<Page<Generation>>(`/api/generations?${new URLSearchParams({ limit: String(limit), ...(q ? { q } : {}), ...(cursor ? { cursor: String(cursor) } : {}), ...(collection ? { col: collection } : {}) })}`),
   async crop(id: string, r: { x: number; y: number; w: number; h: number }): Promise<string> {
     const q = new URLSearchParams({ x: String(r.x), y: String(r.y), w: String(r.w), h: String(r.h) });
     const res = await fetch(`${BASE}/api/images/${encodeURIComponent(id)}/crop?${q}`).catch(() => null);
@@ -94,6 +99,19 @@ export const backend = {
     return res?.ok ? Buffer.from(await res.arrayBuffer()).toString('base64') : null;
   },
 };
+
+/** Wie der Server Namen ablegt, ohne doppelte Leerzeichen; dazu ohne Groß/klein. */
+const nameKey = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
+export const findProject = (list: CollectionInfo[], ref: string) => list.find((p) => p.id === ref) ?? list.find((p) => nameKey(p.name) === nameKey(ref));
+/** Projekt per Name oder ID. */
+export async function toProject(ref: string): Promise<CollectionInfo> {
+  const list = await backend.projects();
+  const hit = findProject(list, ref);
+  if (!hit) throw new Error(`No project "${ref}". ${list.length ? `Projects: ${list.map((p) => p.name).join(', ')}` : 'There are no projects yet'}; set_project with create true makes a new one`);
+  return hit;
+}
+/** Feld project eines Auftrags; ohne Angabe entscheidet das aktive Projekt. */
+export const intoProject = async (ref: string | undefined): Promise<{ collection?: string }> => (ref === undefined ? {} : { collection: (await toProject(ref)).id });
 
 export interface RemoveResult { deleted: string[]; failed: { id: string; error: string }[]; stopped: string | null }
 

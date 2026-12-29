@@ -4,6 +4,7 @@ import { api, projectFileUrl, subscribe } from './api.ts';
 import { h } from './dom.ts';
 import { lang, setLang, t, tx } from './i18n.ts';
 import { openClaudeHelp } from './views/claude-help.ts';
+import { collections } from './views/collections.ts';
 import { cutView } from './views/cut.ts';
 import { figures, type Figures } from './views/figures.ts';
 import { gallery, type Gallery } from './views/gallery.ts';
@@ -117,6 +118,11 @@ try {
   // Freistellen in der Bildbearbeitung: installierte Modelle, BiRefNet zuerst (order)
   const cutouts = models.filter((m) => m.modes.cutout && !m.missing?.length).map((m) => ({ name: m.short, workflow: m.modes.cutout as string }));
   const edit = imageEditView((g) => input?.continueFrom(g, 'edit'), cutouts);
+  // Schnitt oder Bildbearbeitung aus einem Projekt: an seinem Arbeitsplatz öffnen, das Offene wird vorher gesichert
+  const colls = collections((p) => {
+    input?.openTool(tools[p.kind]);
+    void (p.kind === 'cut' ? cutBar : editBar).open(p);
+  });
   // Projekte (→ plan_projekte): je Arbeitsplatz eine Leiste oben, automatisch gesichert
   const today = () => new Date().toLocaleDateString(lang, { day: '2-digit', month: '2-digit' });
   const cutBar = projectBar({
@@ -127,7 +133,7 @@ try {
     urgent: () => (cut.project.isEmpty() ? null : { state: cut.project.state() }),
     reset: () => { cut.project.reset(); input?.clearError(); },
     isEmpty: () => cut.project.isEmpty(),
-    defaultName: () => t('proj.cutName', { d: today() }),
+    defaultName: () => t('proj.cutName', { d: today() }), active: colls.active,
   });
   cut.project.watch(() => cutBar.changed());
   const editBar = projectBar({
@@ -141,7 +147,7 @@ try {
     isEmpty: () => edit.isEmpty(),
     missing: (names) => edit.missingFiles(names),
     urgent: () => edit.urgent(),
-    defaultName: () => t('proj.imageName', { d: today() }),
+    defaultName: () => t('proj.imageName', { d: today() }), active: colls.active,
   });
   edit.watch(() => editBar.changed());
   cut.stage.prepend(cutBar.el);
@@ -220,7 +226,7 @@ try {
     if (view === 'cut') return void (g.status === 'done' && cut.toggle(g));
     if (view === 'image') return edit.add(g);
     result.show(g);
-  }, badgeMap, figs, (g) => toCut(g), groups);
+  }, badgeMap, figs, (g) => toCut(g), groups, colls);
   function showView(v: View) {
     view = v;
     const stages: [View, HTMLElement, HTMLElement][] = [['generate', result.el, genTab], ['cut', cut.stage, cutTab], ['image', edit.stage, imgTab]];
@@ -271,7 +277,7 @@ try {
     .then((hl) => { setComfy(hl.comfy); queue.setCount(hl.queueRunning + hl.queuePending); })
     .catch(() => setComfy(false));
   syncHealth();
-  await Promise.all([gal.load(), figs.load()]);
+  await Promise.all([gal.load(), figs.load(), colls.load()]);
   // Nach dem Neuladen gleich dem laufenden Job folgen, sonst fehlt der Abbrechen-Knopf; ein wartender ist neuer und stünde vorn
   const recent = (await api.generations(null, {}, 20).catch(() => null))?.items ?? [];
   const open = recent.find((g) => g.status === 'running') ?? recent.find((g) => g.status === 'queued');
